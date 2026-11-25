@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="GemiPulse Logo">
+  <defs>
+    <linearGradient id="gp-bg" x1="16" y1="14" x2="112" y2="114" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E1B4B"/>
+      <stop offset="55%" stop-color="#0F172A"/>
+      <stop offset="100%" stop-color="#090D1A"/>
+    </linearGradient>
+    <linearGradient id="gp-rim" x1="14" y1="14" x2="114" y2="114" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="50%" stop-color="#6366F1"/>
+      <stop offset="100%" stop-color="#A78BFA"/>
+    </linearGradient>
+    <linearGradient id="gp-star" x1="30" y1="22" x2="98" y2="92" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E0F2FE"/>
+      <stop offset="38%" stop-color="#38BDF8"/>
+      <stop offset="76%" stop-color="#818CF8"/>
+      <stop offset="100%" stop-color="#C084FC"/>
+    </linearGradient>
+    <linearGradient id="gp-pulse" x1="22" y1="84" x2="106" y2="84" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="50%" stop-color="#F8FAFC"/>
+      <stop offset="100%" stop-color="#A78BFA"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Rounded cosmic badge: high contrast on both light and dark sidebars -->
+  <rect x="12" y="12" width="104" height="104" rx="28" fill="url(#gp-bg)" stroke="url(#gp-rim)" stroke-width="5"/>
+
+  <!-- Iconic 4-point Gemini star -->
+  <path d="M64 22 C66.5 44.5 76.5 54.5 99 57 C76.5 59.5 66.5 69.5 64 92 C61.5 69.5 51.5 59.5 29 57 C51.5 54.5 61.5 44.5 64 22 Z" fill="url(#gp-star)"/>
+  <!-- Bright inner star core -->
+  <path d="M64 41 C65.4 51 70 55.6 80 57 C70 58.4 65.4 63 64 73 C62.6 63 58 58.4 48 57 C58 55.6 62.6 51 64 41 Z" fill="#FFFFFF" fill-opacity="0.9"/>
+
+  <!-- Subtle companion micro-sparkle -->
+  <path d="M93 26 C94 31 96 33 101 34 C96 35 94 37 93 42 C92 37 90 35 85 34 C90 33 92 31 93 26 Z" fill="#7DD3FC"/>
+
+  <!-- Telemetry pulse wave across lower foreground (cutout halo + sharp stroke for 16-24px clarity) -->
+  <path d="M22 92 L41 92 L50 75 L60 102 L71 68 L80 92 L106 92" fill="none" stroke="#090D1A" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M22 92 L41 92 L50 75 L60 102 L71 68 L80 92 L106 92" fill="none" stroke="url(#gp-pulse)" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

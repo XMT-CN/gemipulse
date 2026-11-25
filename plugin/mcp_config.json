@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "gemipulse": {
+      "command": "bash",
+      "args": [
+        "${PLUGIN_ROOT}/bin/run-mcp.sh",
+        "--data_dir=${PLUGIN_DATA}"
+      ]
+    }
+  }
+}

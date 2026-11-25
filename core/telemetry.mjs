@@ -1,0 +1,2315 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { DEFAULT_CONFIG_DIR, ensureMigratedConfigDir } from "./config-dir.mjs";
+import {
+  clearConvDbCache,
+  loadAllConvDbEntries,
+  pruneConvDbCache,
+  readConversationDbMetrics,
+} from "./conv-db.mjs";
+import { getPoolById, resolveModelInfo } from "./model-catalog.mjs";
+import { PRICING_DISCLAIMER, estimateCallCost, loadPricingTable } from "./pricing.mjs";
+
+export const DEFAULT_ANTIGRAVITY_DIR = path.join(os.homedir(), ".gemini", "antigravity");
+export { DEFAULT_CONFIG_DIR };
+
+const MAX_TRANSCRIPT_CACHE_SIZE = 1024;
+const transcriptCache = new Map();
+const summariesDbCache = new Map();
+const dateFormatterCache = new Map();
+const timeFormatterCache = new Map();
+
+function statSafe(targetPath) {
+  try {
+    return fs.statSync(targetPath);
+  } catch {
+    return null;
+  }
+}
+
+function setTranscriptLru(filePath, entry) {
+  if (transcriptCache.has(filePath)) {
+    transcriptCache.delete(filePath);
+  }
+  transcriptCache.set(filePath, entry);
+  if (transcriptCache.size > MAX_TRANSCRIPT_CACHE_SIZE) {
+    const oldestKey = transcriptCache.keys().next().value;
+    transcriptCache.delete(oldestKey);
+  }
+}
+
+export function getDefaultTimeZone() {
+  return Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Shanghai";
+}
+
+function getDateFormatter(timeZone) {
+  let fmt = dateFormatterCache.get(timeZone);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat("en-CA", {
+      timeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    });
+    dateFormatterCache.set(timeZone, fmt);
+  }
+  return fmt;
+}
+
+function getTimeFormatter(timeZone) {
+  let fmt = timeFormatterCache.get(timeZone);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hourCycle: "h23",
+    });
+    timeFormatterCache.set(timeZone, fmt);
+  }
+  return fmt;
+}
+
+/**
+ * Format an epoch millisecond timestamp as YYYY-MM-DD in the given time zone.
+ */
+export function formatLocalDate(ms, timeZone = getDefaultTimeZone()) {
+  const parts = getDateFormatter(timeZone).formatToParts(ms);
+  let y = "0000";
+  let m = "01";
+  let d = "01";
+  for (const p of parts) {
+    if (p.type === "year") y = p.value;
+    else if (p.type === "month") m = p.value;
+    else if (p.type === "day") d = p.value;
+  }
+  return `${y}-${m}-${d}`;
+}
+
+/**
+ * Format an epoch millisecond timestamp as "MM-DD HH:mm:ss" in the given time zone.
+ */
+export function formatDisplayTime(ms, timeZone = getDefaultTimeZone()) {
+  const parts = getTimeFormatter(timeZone).formatToParts(ms);
+  let month = "01";
+  let day = "01";
+  let hour = "00";
+  let minute = "00";
+  let second = "00";
+  for (const p of parts) {
+    if (p.type === "month") month = p.value;
+    else if (p.type === "day") day = p.value;
+    else if (p.type === "hour") hour = p.value;
+    else if (p.type === "minute") minute = p.value;
+    else if (p.type === "second") second = p.value;
+  }
+  return `${month}-${day} ${hour}:${minute}:${second}`;
+}
+
+function formatHourInTimeZone(ms, timeZone = getDefaultTimeZone()) {
+  const parts = getTimeFormatter(timeZone).formatToParts(ms);
+  for (const p of parts) {
+    if (p.type === "hour") {
+      const h = Number.parseInt(p.value, 10);
+      if (h >= 0 && h <= 23) return h;
+    }
+  }
+  return 0;
+}
+
+/**
+ * Shift a YYYY-MM-DD date string by deltaDays using pure UTC calendar math.
+ */
+export function addCalendarDays(ymd, deltaDays) {
+  const [y, m, d] = ymd.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + deltaDays));
+  const yy = String(dt.getUTCFullYear()).padStart(4, "0");
+  const mm = String(dt.getUTCMonth() + 1).padStart(2, "0");
+  const dd = String(dt.getUTCDate()).padStart(2, "0");
+  return `${yy}-${mm}-${dd}`;
+}
+
+function calendarDaysBetweenInclusive(startYmd, endYmd) {
+  if (!isValidYmd(startYmd) || !isValidYmd(endYmd)) return 1;
+  const [sy, sm, sd] = startYmd.split("-").map(Number);
+  const [ey, em, ed] = endYmd.split("-").map(Number);
+  const startUtc = Date.UTC(sy, sm - 1, sd);
+  const endUtc = Date.UTC(ey, em - 1, ed);
+  const diffDays = Math.round((endUtc - startUtc) / 86400_000) + 1;
+  return Math.max(1, diffDays);
+}
+
+function isValidYmd(str) {
+  return typeof str === "string" && /^\d{4}-\d{2}-\d{2}$/.test(str);
+}
+
+/**
+ * Resolve date boundaries for today, 7d, 30d, all, or custom YYYY-MM-DD ranges.
+ */
+export function resolveDateRange(range = "today", options = {}) {
+  const timeZone = options.timeZone || getDefaultTimeZone();
+  const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
+  const today = formatLocalDate(nowMs, timeZone);
+  const normalizedRange = ["today", "7d", "30d", "all", "custom"].includes(range)
+    ? range
+    : "today";
+
+  if (normalizedRange === "today") {
+    return { range: "today", start: today, end: today };
+  }
+  if (normalizedRange === "7d") {
+    return { range: "7d", start: addCalendarDays(today, -6), end: today };
+  }
+  if (normalizedRange === "30d") {
+    return { range: "30d", start: addCalendarDays(today, -29), end: today };
+  }
+  if (normalizedRange === "custom") {
+    let start = isValidYmd(options.from) ? options.from : isValidYmd(options.to) ? options.to : today;
+    let end = isValidYmd(options.to) ? options.to : start;
+    if (start > end) {
+      [start, end] = [end, start];
+    }
+    return { range: "custom", start, end };
+  }
+
+  // "all"
+  const turns = Array.isArray(options.allTurns) ? options.allTurns : [];
+  if (turns.length === 0) {
+    return { range: "all", start: today, end: today };
+  }
+  let minDate = turns[0].localDate;
+  let maxDate = turns[0].localDate;
+  for (let i = 1; i < turns.length; i++) {
+    const d = turns[i].localDate;
+    if (d < minDate) minDate = d;
+    if (d > maxDate) maxDate = d;
+  }
+  return { range: "all", start: minDate, end: maxDate };
+}
+
+/**
+ * Clear all in-memory transcript, summaries DB, and conversation DB parse caches (cold reset).
+ */
+export function clearTelemetryCache() {
+  transcriptCache.clear();
+  summariesDbCache.clear();
+  clearConvDbCache();
+}
+
+/**
+ * Fast incremental refresh: prune deleted files while preserving unchanged (size, mtimeMs) cache entries.
+ */
+export function refreshTelemetryCache() {
+  for (const filePath of [...transcriptCache.keys()]) {
+    if (!statSafe(filePath)) {
+      transcriptCache.delete(filePath);
+    }
+  }
+  for (const dbPath of [...summariesDbCache.keys()]) {
+    if (!statSafe(dbPath)) {
+      summariesDbCache.delete(dbPath);
+    }
+  }
+  pruneConvDbCache();
+}
+
+/**
+ * Format an epoch millisecond timestamp as a short Chinese relative duration.
+ */
+export function formatRelativeTime(ms, nowMs = Date.now()) {
+  if (!Number.isFinite(ms) || ms <= 0) return "—";
+  const diffSec = Math.max(0, Math.floor((nowMs - ms) / 1000));
+  if (diffSec < 60) return "刚刚";
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前`;
+  if (diffSec < 30 * 86400) return `${Math.floor(diffSec / 86400)} 天前`;
+  return `${Math.floor(diffSec / (30 * 86400))} 月前`;
+}
+
+function parseWorkspaceLabel(rawWorkspaceUris) {
+  if (typeof rawWorkspaceUris !== "string" || !rawWorkspaceUris.trim()) {
+    return "default-workspace";
+  }
+  try {
+    const arr = JSON.parse(rawWorkspaceUris);
+    if (!Array.isArray(arr) || arr.length === 0) return "default-workspace";
+    const first = String(arr[0] || "").trim();
+    if (!first) return "default-workspace";
+    let clean = first.replace(/^file:\/\//i, "");
+    try {
+      clean = decodeURIComponent(clean);
+    } catch {
+      // keep raw path
+    }
+    clean = clean.replace(/\/+$/, "");
+    const base = path.posix.basename(clean);
+    return base || "default-workspace";
+  } catch {
+    return "default-workspace";
+  }
+}
+
+function parseSqliteTimestamp(value) {
+  if (!value || typeof value !== "string") return 0;
+  const iso = value.trim().replace(" ", "T");
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) && ms > 0 ? ms : 0;
+}
+
+function querySummariesFromConnection(db) {
+  const summaryById = new Map();
+  const parentMap = new Map();
+
+  let cols = new Set();
+  try {
+    cols = new Set(
+      db.prepare("PRAGMA table_info(conversation_summaries)").all().map((c) => c.name)
+    );
+  } catch {
+    // ignore
+  }
+  const hasWorkspaceUris = cols.has("workspace_uris");
+  const hasPreview = cols.has("preview");
+
+  const rows = db
+    .prepare(
+      `SELECT conversation_id, title, step_count, last_modified_time,
+              ${hasPreview ? "preview," : ""}
+              ${hasWorkspaceUris ? "workspace_uris," : ""}
+              status, source, agent_name, parent_conversation_id, nesting_depth,
+              not_fully_idle, killed, last_user_input_time
+       FROM conversation_summaries`
+    )
+    .all();
+
+  for (const row of rows) {
+    const id = row.conversation_id;
+    if (!id) continue;
+    summaryById.set(id, {
+      conversationId: id,
+      title: typeof row.title === "string" ? row.title.trim() : "",
+      preview: hasPreview && typeof row.preview === "string" ? row.preview.trim() : "",
+      workspace: hasWorkspaceUris ? parseWorkspaceLabel(row.workspace_uris) : "default-workspace",
+      stepCount: Number(row.step_count) || 0,
+      lastModifiedMs: parseSqliteTimestamp(row.last_modified_time),
+      status: typeof row.status === "string" ? row.status : "",
+      source: typeof row.source === "string" ? row.source : "",
+      agentName: typeof row.agent_name === "string" ? row.agent_name.trim() : "",
+      parentConversationId:
+        typeof row.parent_conversation_id === "string" ? row.parent_conversation_id.trim() : "",
+      nestingDepth: Number(row.nesting_depth) || 0,
+      notFullyIdle: Boolean(row.not_fully_idle),
+      killed: Boolean(row.killed),
+      lastUserInputMs: parseSqliteTimestamp(row.last_user_input_time),
+    });
+  }
+
+  try {
+    const parentRows = db
+      .prepare("SELECT conversation_id, parent_id FROM conversation_parents")
+      .all();
+    for (const row of parentRows) {
+      if (row.conversation_id && row.parent_id) {
+        parentMap.set(row.conversation_id, row.parent_id);
+      }
+    }
+  } catch {
+    // Table may not exist in older or minimal fixture databases.
+  }
+
+  return { summaryById, parentMap };
+}
+
+/**
+ * Read conversation metadata and parent edges from conversation_summaries.db using read-only SQLite,
+ * cached by (mtimeMs, size, walMtimeMs, walSize). Never uses unsafe immutable=1 on live WAL DBs.
+ */
+export function readConversationSummaries(dbPath) {
+  if (!dbPath) {
+    return { summaryById: new Map(), parentMap: new Map() };
+  }
+  const st = statSafe(dbPath);
+  if (!st || !st.isFile()) {
+    return { summaryById: new Map(), parentMap: new Map() };
+  }
+
+  const walSt = statSafe(`${dbPath}-wal`);
+  const sig = `${st.mtimeMs}:${st.size}:${walSt ? walSt.mtimeMs : 0}:${walSt ? walSt.size : 0}`;
+  const cached = summariesDbCache.get(dbPath);
+  if (cached && cached.sig === sig) {
+    return cached.data;
+  }
+
+  let db;
+  try {
+    db = new DatabaseSync(dbPath, { readOnly: true });
+    const data = querySummariesFromConnection(db);
+    summariesDbCache.set(dbPath, { sig, data });
+    return data;
+  } catch {
+    return cached ? cached.data : { summaryById: new Map(), parentMap: new Map() };
+  } finally {
+    if (db) {
+      try {
+        db.close();
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+function extractCleanUserPrompt(content, maxLen = 48) {
+  if (typeof content !== "string" || !content) return "";
+  let text = content;
+  const reqMatch = text.match(/<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/i);
+  if (reqMatch) {
+    text = reqMatch[1];
+  } else {
+    text = text.replace(/<ADDITIONAL_METADATA>[\s\S]*$/i, "");
+  }
+  const singleLine = text.replace(/\s+/g, " ").trim();
+  if (!singleLine) return "";
+  return singleLine.length > maxLen ? `${singleLine.slice(0, maxLen - 1)}…` : singleLine;
+}
+
+function extractSenderUuid(content) {
+  if (typeof content !== "string") return "";
+  const match = content.match(/\bsender=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b/i);
+  return match ? match[1] : "";
+}
+
+function stripOuterQuotes(value) {
+  if (typeof value !== "string") return "";
+  return value.trim().replace(/^["']+|["']+$/g, "");
+}
+
+const COMMAND_WRAPPERS = new Set(["sudo", "env", "time", "command", "nohup", "nice", "caffeinate"]);
+const SHELL_NOISE = new Set([
+  "if", "then", "else", "elif", "fi", "for", "in", "do", "done",
+  "while", "until", "case", "esac", "true", "false", "cd", "export",
+  "{", "}", "(", ")", "[", "]", "[[", "]]", ":", ".",
+]);
+
+function extractCommandNamesFromLine(rawCmdLine) {
+  const clean = stripOuterQuotes(rawCmdLine);
+  if (!clean) return [];
+  const out = [];
+  const segments = clean.split(/\s*(?:&&|\|\||;|\|)\s*/);
+  for (const seg of segments) {
+    const tokens = seg.trim().split(/\s+/).filter(Boolean);
+    let idx = 0;
+    while (idx < tokens.length) {
+      const tok = stripOuterQuotes(tokens[idx]);
+      if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tok) || COMMAND_WRAPPERS.has(tok)) {
+        idx++;
+        continue;
+      }
+      const cmd = path.posix.basename(tok);
+      if (cmd && !SHELL_NOISE.has(cmd) && /^[A-Za-z0-9][A-Za-z0-9._+-]*$/.test(cmd)) {
+        out.push(cmd);
+      }
+      break;
+    }
+  }
+  return out;
+}
+
+function extractToolDetails(toolCalls) {
+  const tools = [];
+  const skills = [];
+  const commands = [];
+  if (!Array.isArray(toolCalls) || toolCalls.length === 0) {
+    return { tools, skills, commands };
+  }
+  for (const tc of toolCalls) {
+    if (!tc || typeof tc.name !== "string" || !tc.name) continue;
+    tools.push(tc.name);
+
+    if (tc.name === "read_file" && tc.args && typeof tc.args === "object") {
+      const filePath = stripOuterQuotes(String(tc.args.Path ?? tc.args.path ?? ""));
+      const skillMatch = filePath.match(/(?:^|\/)skills\/([^/]+)\/SKILL\.md$/i);
+      if (skillMatch && skillMatch[1]) {
+        skills.push(skillMatch[1]);
+      }
+    } else if (tc.name === "run_command" && tc.args && typeof tc.args === "object") {
+      const cmdLine = String(tc.args.CommandLine ?? tc.args.commandLine ?? "");
+      for (const cmd of extractCommandNamesFromLine(cmdLine)) {
+        commands.push(cmd);
+      }
+    }
+  }
+  return { tools, skills, commands };
+}
+
+/**
+ * Parse a single transcript.jsonl file, caching the result by (mtimeMs, size, timeZone).
+ */
+export function parseTranscriptFile(filePath, timeZone = getDefaultTimeZone()) {
+  const stat = statSafe(filePath);
+  if (!stat || !stat.isFile()) {
+    return null;
+  }
+
+  const cached = transcriptCache.get(filePath);
+  if (
+    cached &&
+    cached.mtimeMs === stat.mtimeMs &&
+    cached.size === stat.size &&
+    cached.timeZone === timeZone
+  ) {
+    setTranscriptLru(filePath, cached);
+    return cached.data;
+  }
+
+  let raw;
+  try {
+    raw = fs.readFileSync(filePath, "utf8");
+  } catch {
+    return null;
+  }
+
+  const lines = raw.split("\n");
+  let firstLineIdx = -1;
+  let lastLineIdx = -1;
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i].trim()) {
+      firstLineIdx = i;
+      break;
+    }
+  }
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (lines[i].trim()) {
+      lastLineIdx = i;
+      break;
+    }
+  }
+
+  let firstStepIsSystemMessage = false;
+  let firstUserPrompt = "";
+  let lastUserPrompt = "";
+  let senderHint = "";
+  let lastStep = null;
+  let lastStepMs = 0;
+  let prevStepMs = 0;
+  let lastTokPerSec = 0;
+  const turns = [];
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (!line) continue;
+
+    const isFirst = i === firstLineIdx;
+    const isLast = i === lastLineIdx;
+    const mayBePlanner = line.includes("PLANNER_RESPONSE");
+    const mayBeUserOrSystem = line.includes("USER_INPUT") || line.includes("SYSTEM_MESSAGE");
+    const needStepTiming =
+      line.includes("created_at") && (isFirst || isLast || mayBePlanner || i === lastLineIdx - 1);
+
+    if (!isFirst && !isLast && !mayBePlanner && !mayBeUserOrSystem && !needStepTiming) {
+      continue;
+    }
+
+    let obj;
+    try {
+      obj = JSON.parse(line);
+    } catch {
+      continue;
+    }
+
+    const stepMs = typeof obj.created_at === "string" ? Date.parse(obj.created_at) : NaN;
+    const createdAtMs = Number.isFinite(stepMs) && stepMs > 0 ? stepMs : 0;
+
+    if (isFirst) {
+      firstStepIsSystemMessage =
+        obj.type === "SYSTEM_MESSAGE" || obj.source === "SYSTEM";
+      if (firstStepIsSystemMessage && typeof obj.content === "string") {
+        senderHint = extractSenderUuid(obj.content);
+      }
+    }
+
+    if (obj.type === "USER_INPUT") {
+      const prompt = extractCleanUserPrompt(obj.content, 76);
+      if (prompt) {
+        if (!firstUserPrompt) firstUserPrompt = prompt.length > 48 ? `${prompt.slice(0, 47)}…` : prompt;
+        lastUserPrompt = prompt;
+      }
+    }
+
+    if (obj.type === "PLANNER_RESPONSE") {
+      const inputTokens = Math.max(0, Number(obj.input_tokens) || 0);
+      const cacheReadTokens = Math.max(0, Number(obj.cache_read_tokens) || 0);
+      const outputTokens = Math.max(0, Number(obj.output_tokens) || 0);
+      const totalTokens = inputTokens + cacheReadTokens + outputTokens;
+      const denom = inputTokens + cacheReadTokens;
+      const cacheRate = denom > 0 ? cacheReadTokens / denom : 0;
+      const { tools, skills, commands } = extractToolDetails(obj.tool_calls);
+      const model = typeof obj.model === "string" && obj.model.trim() ? obj.model.trim() : "unknown";
+
+      let turnDurationSec = 0;
+      if (createdAtMs > 0 && prevStepMs > 0 && createdAtMs >= prevStepMs) {
+        const dtSec = (createdAtMs - prevStepMs) / 1000;
+        if (dtSec > 0 && dtSec <= 300) {
+          turnDurationSec = Number(dtSec.toFixed(3));
+        }
+        if (outputTokens > 0 && dtSec >= 0.5 && dtSec <= 300) {
+          lastTokPerSec = Number((outputTokens / dtSec).toFixed(1));
+        }
+      }
+
+      const turn = {
+        stepIndex: Number.isFinite(obj.step_index) ? obj.step_index : turns.length,
+        createdAtMs,
+        localDate: createdAtMs > 0 ? formatLocalDate(createdAtMs, timeZone) : "1970-01-01",
+        timeStr: createdAtMs > 0 ? formatDisplayTime(createdAtMs, timeZone) : "01-01 00:00:00",
+        _tz: timeZone,
+        model,
+        inputTokens,
+        cacheReadTokens,
+        outputTokens,
+        totalTokens,
+        cacheRate,
+        tools,
+        skills,
+        commands,
+        turnDurationSec,
+        hasContent: typeof obj.content === "string" && obj.content.length > 0,
+        status: typeof obj.status === "string" ? obj.status : "DONE",
+      };
+      turns.push(turn);
+    }
+
+    if (createdAtMs > 0) {
+      prevStepMs = createdAtMs;
+      if (createdAtMs >= lastStepMs) {
+        lastStepMs = createdAtMs;
+      }
+    }
+
+    if (isLast) {
+      lastStep = {
+        type: typeof obj.type === "string" ? obj.type : "",
+        source: typeof obj.source === "string" ? obj.source : "",
+        status: typeof obj.status === "string" ? obj.status : "",
+        createdAtMs,
+        tools: extractToolDetails(obj.tool_calls).tools,
+        hasContent: typeof obj.content === "string" && obj.content.length > 0,
+      };
+    }
+  }
+
+  const parsed = {
+    mtimeMs: stat.mtimeMs,
+    firstStepIsSystemMessage,
+    firstUserPrompt,
+    lastUserPrompt,
+    senderHint,
+    lastStepMs,
+    lastStep,
+    lastTokPerSec,
+    turns,
+  };
+
+  setTranscriptLru(filePath, {
+    mtimeMs: stat.mtimeMs,
+    size: stat.size,
+    timeZone,
+    data: parsed,
+  });
+
+  return parsed;
+}
+
+function resolveRootConversation(convId, convMap, summaryById, parentMap) {
+  const visited = new Set([convId]);
+  let currentId = convId;
+
+  while (true) {
+    const summary = summaryById.get(currentId);
+    const conv = convMap.get(currentId);
+    let nextParent =
+      summary?.parentConversationId || parentMap.get(currentId) || "";
+
+    if (!nextParent && conv?.firstStepIsSystemMessage && conv.senderHint) {
+      if (summaryById.has(conv.senderHint) || convMap.has(conv.senderHint)) {
+        nextParent = conv.senderHint;
+      }
+    }
+
+    if (!nextParent || visited.has(nextParent)) {
+      break;
+    }
+    visited.add(nextParent);
+    currentId = nextParent;
+  }
+
+  return currentId;
+}
+
+/**
+ * Load all local conversations, resolve main/subagent relationships, and collect turns.
+ */
+export function loadTelemetrySnapshot(options = {}) {
+  const antigravityDir = options.antigravityDir || DEFAULT_ANTIGRAVITY_DIR;
+  const dbPath = options.dbPath || path.join(antigravityDir, "conversation_summaries.db");
+  const brainDir = options.brainDir || path.join(antigravityDir, "brain");
+  const configDir = options.configDir || DEFAULT_CONFIG_DIR;
+  ensureMigratedConfigDir(configDir);
+  const timeZone = options.timeZone || getDefaultTimeZone();
+  const pricingTable = options.pricingTable || loadPricingTable(configDir);
+
+  const { summaryById, parentMap } = readConversationSummaries(dbPath);
+  const dbEntriesMap = loadAllConvDbEntries(antigravityDir);
+  const transcriptMap = new Map();
+  const convMap = new Map();
+
+  let entries = [];
+  if (fs.existsSync(brainDir)) {
+    try {
+      entries = fs.readdirSync(brainDir, { withFileTypes: true });
+    } catch {
+      entries = [];
+    }
+  }
+
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const convId = entry.name;
+    const logPath = path.join(brainDir, convId, ".system_generated", "logs", "transcript.jsonl");
+    const parsed = parseTranscriptFile(logPath, timeZone);
+    if (!parsed) continue;
+    transcriptMap.set(convId, parsed);
+  }
+
+  const allConvIds = new Set([...dbEntriesMap.keys(), ...transcriptMap.keys()]);
+  for (const convId of allConvIds) {
+    const parsed = transcriptMap.get(convId) || null;
+    const dbEntry = dbEntriesMap.get(convId) || null;
+    const dbCalls = dbEntry?.calls || null;
+    if (!parsed && (!dbCalls || dbCalls.length === 0)) continue;
+    convMap.set(convId, {
+      conversationId: convId,
+      firstStepIsSystemMessage: parsed?.firstStepIsSystemMessage || false,
+      firstUserPrompt: parsed?.firstUserPrompt || "",
+      lastUserPrompt: parsed?.lastUserPrompt || "",
+      senderHint: parsed?.senderHint || "",
+      lastStepMs: parsed?.lastStepMs || 0,
+      lastStep: parsed?.lastStep || null,
+      lastTokPerSec: parsed?.lastTokPerSec || 0,
+      turns: parsed?.turns || [],
+      dbCalls,
+      dbBirthtimeMs: dbEntry ? dbEntry.birthtimeMs : Number.MAX_SAFE_INTEGER,
+      dbMtimeMs: dbEntry ? dbEntry.mtimeMs : Number.MAX_SAFE_INTEGER,
+    });
+  }
+
+  const orderedConvIds = [...convMap.keys()].sort((aId, bId) => {
+    const a = convMap.get(aId);
+    const b = convMap.get(bId);
+    if (a.dbBirthtimeMs !== b.dbBirthtimeMs) return a.dbBirthtimeMs - b.dbBirthtimeMs;
+    if (a.dbMtimeMs !== b.dbMtimeMs) return a.dbMtimeMs - b.dbMtimeMs;
+    return aId.localeCompare(bId);
+  });
+
+  const seenBlobHashes = new Set();
+  const allTurns = [];
+  const conversations = new Map();
+
+  for (const convId of orderedConvIds) {
+    const parsed = convMap.get(convId);
+    const summary = summaryById.get(convId);
+    const directParentId =
+      summary?.parentConversationId || parentMap.get(convId) || "";
+    const nestingDepth = summary?.nestingDepth ?? 0;
+    const isSubagent =
+      nestingDepth > 0 ||
+      Boolean(directParentId) ||
+      Boolean(parsed.firstStepIsSystemMessage);
+
+    const rootConversationId = resolveRootConversation(
+      convId,
+      convMap,
+      summaryById,
+      parentMap
+    );
+    const rootSummary = summaryById.get(rootConversationId);
+    const rootConv = convMap.get(rootConversationId);
+
+    const rootTitle =
+      rootSummary?.title ||
+      summary?.title ||
+      rootConv?.firstUserPrompt ||
+      parsed.firstUserPrompt ||
+      (summary?.agentName ? `Subagent (${summary.agentName})` : "") ||
+      rootConversationId.slice(0, 8);
+
+    const workspace =
+      rootSummary?.workspace ||
+      summary?.workspace ||
+      "default-workspace";
+
+    let fusedTurns;
+    if (parsed.dbCalls && parsed.dbCalls.length > 0) {
+      const dbCalls = parsed.dbCalls;
+      const tTurns = parsed.turns || [];
+      const N = dbCalls.length;
+      const K = tTurns.length;
+      const alignedCount = Math.min(N, K);
+      const dbStartIdx = N - alignedCount;
+      const tStartIdx = K - alignedCount;
+
+      const convSeenHashes = new Set();
+      fusedTurns = [];
+      for (let i = 0; i < N; i++) {
+        const c = dbCalls[i];
+        // Skip byte-identical gen_metadata rows cloned from an earlier conversation on Fork /btw.
+        if (c.blobHash && seenBlobHashes.has(c.blobHash)) {
+          continue;
+        }
+        if (c.blobHash) {
+          convSeenHashes.add(c.blobHash);
+        }
+
+        const tTurn = i >= dbStartIdx ? tTurns[tStartIdx + (i - dbStartIdx)] : null;
+        const createdAtMs =
+          c.timestampSource === "fallback" && tTurn && tTurn.createdAtMs > 0
+            ? tTurn.createdAtMs
+            : c.createdAtMs;
+        const model =
+          c.model && c.model !== "unknown"
+            ? c.model
+            : tTurn?.model && tTurn.model !== "unknown"
+              ? tTurn.model
+              : "unknown";
+        const denom = c.inputTokens + c.cacheReadTokens;
+        const cost = estimateCallCost(
+          {
+            model,
+            inputTokens: c.inputTokens,
+            outputTokens: c.outputTokens,
+            cacheReadTokens: c.cacheReadTokens,
+          },
+          pricingTable
+        );
+
+        fusedTurns.push({
+          stepIndex: tTurn ? tTurn.stepIndex : c.idx,
+          createdAtMs,
+          localDate: createdAtMs > 0 ? formatLocalDate(createdAtMs, timeZone) : "1970-01-01",
+          timeStr: createdAtMs > 0 ? formatDisplayTime(createdAtMs, timeZone) : "01-01 00:00:00",
+          _tz: timeZone,
+          model,
+          inputTokens: c.inputTokens,
+          cacheReadTokens: c.cacheReadTokens,
+          outputTokens: c.outputTokens,
+          thinkingTokens: c.thinkingTokens,
+          textOutputTokens: c.textOutputTokens,
+          totalTokens: c.totalTokens,
+          cacheRate: denom > 0 ? c.cacheReadTokens / denom : 0,
+          tools: tTurn ? [...tTurn.tools] : [],
+          skills: tTurn ? [...tTurn.skills] : [],
+          commands: tTurn ? [...tTurn.commands] : [],
+          userPrompt: tTurn ? (parsed.lastUserPrompt || parsed.firstUserPrompt || "") : "",
+          hasContent: tTurn ? tTurn.hasContent : c.textOutputTokens > 0,
+          status: tTurn ? tTurn.status : "DONE",
+          costUsd: cost.costUsd,
+          cacheSavedUsd: cost.cacheSavedUsd || 0,
+          priced: cost.priced,
+          ttftSec: c.ttftSec || 0,
+          streamingSec: c.streamingSec || 0,
+          toolRuns: c.toolRuns || 0,
+          toolIntervalsMs: Array.isArray(c.toolIntervalsMs) ? c.toolIntervalsMs : [],
+          turnDurationSec: tTurn?.turnDurationSec || 0,
+          source: "sqlite",
+        });
+      }
+
+      for (const h of convSeenHashes) {
+        seenBlobHashes.add(h);
+      }
+
+      if (tStartIdx > 0 && fusedTurns.length > 0) {
+        const targetTurn = fusedTurns[0];
+        for (let u = 0; u < tStartIdx; u++) {
+          const extra = tTurns[u];
+          if (extra.tools?.length) targetTurn.tools.push(...extra.tools);
+          if (extra.skills?.length) targetTurn.skills.push(...extra.skills);
+          if (extra.commands?.length) targetTurn.commands.push(...extra.commands);
+        }
+      }
+    } else {
+      fusedTurns = parsed.turns.map((turn) => {
+        const cost = estimateCallCost(turn, pricingTable);
+        return {
+          ...turn,
+          userPrompt: parsed.lastUserPrompt || parsed.firstUserPrompt || "",
+          costUsd: cost.costUsd,
+          cacheSavedUsd: cost.cacheSavedUsd || 0,
+          priced: cost.priced,
+        };
+      });
+    }
+
+    const lastDbCallMs =
+      parsed.dbCalls && parsed.dbCalls.length > 0 && fusedTurns.length > 0
+        ? fusedTurns[fusedTurns.length - 1].createdAtMs
+        : 0;
+
+    const convRecord = {
+      conversationId: convId,
+      rootConversationId,
+      rootTitle,
+      workspace,
+      title: summary?.title || rootTitle,
+      lastMessage: parsed.lastUserPrompt || summary?.preview || parsed.firstUserPrompt || "",
+      stepCount: summary?.stepCount || fusedTurns.length,
+      isSubagent,
+      parentConversationId: directParentId,
+      firstUserPrompt: parsed.firstUserPrompt || "",
+      status: summary?.status || "",
+      killed: summary?.killed || false,
+      agentName: summary?.agentName || "",
+      lastModifiedMs: Math.max(summary?.lastModifiedMs || 0, parsed.lastStepMs || 0, lastDbCallMs),
+      lastStepMs: parsed.lastStepMs || lastDbCallMs || summary?.lastModifiedMs || 0,
+      lastStep: parsed.lastStep,
+      lastTokPerSec: parsed.lastTokPerSec,
+      turns: fusedTurns,
+    };
+    conversations.set(convId, convRecord);
+
+    for (const turn of fusedTurns) {
+      allTurns.push({
+        ...turn,
+        conversationId: convId,
+        rootConversationId,
+        conversationTitle: rootTitle,
+        workspace,
+        isSubagent,
+        parentConversationId: directParentId,
+        firstUserPrompt: parsed.firstUserPrompt || "",
+      });
+    }
+  }
+
+  return {
+    antigravityDir,
+    configDir,
+    timeZone,
+    pricingTable,
+    conversations,
+    allTurns,
+    summaryById,
+  };
+}
+
+function reprojectTurnsToTimeZone(allTurns, timeZone) {
+  return allTurns.map((t) => {
+    if (!Number.isFinite(t.createdAtMs) || t.createdAtMs <= 0 || t._tz === timeZone) {
+      return t;
+    }
+    return {
+      ...t,
+      localDate: formatLocalDate(t.createdAtMs, timeZone),
+      timeStr: formatDisplayTime(t.createdAtMs, timeZone),
+      _tz: timeZone,
+    };
+  });
+}
+
+function summarizeTurns(turns) {
+  let inputTokens = 0;
+  let cacheReadTokens = 0;
+  let outputTokens = 0;
+  let mainTurns = 0;
+  let subagentTurns = 0;
+  let toolCallCount = 0;
+  let estimatedCostUsd = 0;
+  let cacheSavedUsdSum = 0;
+  let unpricedTurns = 0;
+  const sessionIds = new Set();
+  const toolCounts = new Map();
+
+  for (const t of turns) {
+    inputTokens += t.inputTokens;
+    cacheReadTokens += t.cacheReadTokens;
+    outputTokens += t.outputTokens;
+    estimatedCostUsd += t.costUsd || 0;
+    cacheSavedUsdSum += t.cacheSavedUsd || 0;
+    if (t.priced === false) unpricedTurns++;
+    if (t.isSubagent) subagentTurns++;
+    else mainTurns++;
+    sessionIds.add(t.rootConversationId);
+    for (const toolName of t.tools) {
+      toolCallCount++;
+      toolCounts.set(toolName, (toolCounts.get(toolName) || 0) + 1);
+    }
+  }
+
+  const totalTokens = inputTokens + cacheReadTokens + outputTokens;
+  const totalTurns = turns.length;
+  const cacheDenom = inputTokens + cacheReadTokens;
+  const cacheHitRate = cacheDenom > 0 ? cacheReadTokens / cacheDenom : 0;
+  const avgPerTurn = totalTurns > 0 ? totalTokens / totalTurns : 0;
+  const cacheSavedUsd = Number(cacheSavedUsdSum.toFixed(4));
+
+  const topTools = [...toolCounts.entries()]
+    .map(([name, count]) => ({ name, count }))
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
+    .slice(0, 12);
+
+  return {
+    kpi: {
+      totalTokens,
+      avgPerTurn,
+      cacheHitRate,
+      cacheReadTokens,
+      cacheSavedUsd,
+      inputTokens,
+      outputTokens,
+      mainTurns,
+      subagentTurns,
+      totalTurns,
+      sessionCount: sessionIds.size,
+      toolCallCount,
+      estimatedCostUsd,
+      unpricedTurns,
+      costDisclaimer: PRICING_DISCLAIMER,
+    },
+    topTools,
+  };
+}
+
+function buildAgentSplit(turns) {
+  let mainTurns = 0;
+  let subagentTurns = 0;
+  let mainTokens = 0;
+  let subagentTokens = 0;
+  let mainCostUsd = 0;
+  let subagentCostUsd = 0;
+
+  for (const t of turns) {
+    if (t.isSubagent) {
+      subagentTurns += 1;
+      subagentTokens += t.totalTokens || 0;
+      subagentCostUsd += t.costUsd || 0;
+    } else {
+      mainTurns += 1;
+      mainTokens += t.totalTokens || 0;
+      mainCostUsd += t.costUsd || 0;
+    }
+  }
+
+  return {
+    mainTurns,
+    subagentTurns,
+    mainTokens,
+    subagentTokens,
+    mainCostUsd: Number(mainCostUsd.toFixed(4)),
+    subagentCostUsd: Number(subagentCostUsd.toFixed(4)),
+  };
+}
+
+function buildQuotaSummaryObject(pools) {
+  const list = Array.isArray(pools) ? pools : [];
+  const gemini = list.find((p) => p.id === "gemini") || null;
+  const claude = list.find((p) => p.id === "claudeGpt") || null;
+  return {
+    planTier: gemini?.planTier || claude?.planTier || "ultra",
+    pools: {
+      gemini,
+      claude,
+      claudeGpt: claude,
+    },
+  };
+}
+
+function buildSessionsPage(turns, page, pageSize) {
+  const byRoot = new Map();
+
+  for (const t of turns) {
+    let agg = byRoot.get(t.rootConversationId);
+    if (!agg) {
+      agg = {
+        conversationId: t.rootConversationId,
+        title: t.conversationTitle,
+        turns: 0,
+        mainTurns: 0,
+        subagentTurns: 0,
+        inputTokens: 0,
+        cacheReadTokens: 0,
+        outputTokens: 0,
+        totalTokens: 0,
+        estimatedCostUsd: 0,
+        toolCount: 0,
+        lastActiveMs: 0,
+        lastActiveTime: t.timeStr,
+      };
+      byRoot.set(t.rootConversationId, agg);
+    }
+    agg.turns += 1;
+    if (t.isSubagent) agg.subagentTurns += 1;
+    else agg.mainTurns += 1;
+    agg.inputTokens += t.inputTokens;
+    agg.cacheReadTokens += t.cacheReadTokens;
+    agg.outputTokens += t.outputTokens;
+    agg.totalTokens += t.totalTokens;
+    agg.estimatedCostUsd += t.costUsd || 0;
+    agg.toolCount += t.tools.length;
+    if (t.createdAtMs >= agg.lastActiveMs) {
+      agg.lastActiveMs = t.createdAtMs;
+      agg.lastActiveTime = t.timeStr;
+    }
+  }
+
+  const allSessions = [...byRoot.values()]
+    .map((s) => {
+      const denom = s.inputTokens + s.cacheReadTokens;
+      return {
+        conversationId: s.conversationId,
+        title: s.title,
+        turns: s.turns,
+        mainTurns: s.mainTurns,
+        subagentTurns: s.subagentTurns,
+        totalTokens: s.totalTokens,
+        estimatedCostUsd: s.estimatedCostUsd,
+        cacheRate: denom > 0 ? s.cacheReadTokens / denom : 0,
+        inputTokens: s.inputTokens,
+        cacheReadTokens: s.cacheReadTokens,
+        outputTokens: s.outputTokens,
+        toolCount: s.toolCount,
+        lastActiveTime: s.lastActiveTime,
+        lastActiveMs: s.lastActiveMs,
+      };
+    })
+    .sort((a, b) => b.totalTokens - a.totalTokens || b.lastActiveMs - a.lastActiveMs);
+
+  const total = allSessions.length;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const safePage = Math.min(Math.max(1, page), totalPages);
+  const startIdx = (safePage - 1) * pageSize;
+
+  return {
+    total,
+    page: safePage,
+    pageSize,
+    totalPages,
+    items: allSessions.slice(startIdx, startIdx + pageSize),
+  };
+}
+
+function buildCallsPage(turns, page, pageSize) {
+  const sorted = [...turns].sort((a, b) => b.createdAtMs - a.createdAtMs || b.stepIndex - a.stepIndex);
+  const total = sorted.length;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const safePage = Math.min(Math.max(1, page), totalPages);
+  const startIdx = (safePage - 1) * pageSize;
+
+  return {
+    total,
+    page: safePage,
+    pageSize,
+    totalPages,
+    items: sorted.slice(startIdx, startIdx + pageSize).map((t) => ({
+      time: t.timeStr,
+      createdAtMs: t.createdAtMs,
+      conversationId: t.conversationId,
+      rootConversationId: t.rootConversationId,
+      conversationTitle: t.conversationTitle,
+      isSubagent: t.isSubagent,
+      totalTokens: t.totalTokens,
+      costUsd: t.costUsd || 0,
+      cacheSavedUsd: Number((t.cacheSavedUsd || 0).toFixed(4)),
+      model: t.model,
+      cacheRate: t.cacheRate,
+      inputTokens: t.inputTokens,
+      cacheReadTokens: t.cacheReadTokens,
+      outputTokens: t.outputTokens,
+      tools: t.tools,
+    })),
+  };
+}
+
+function weekdayMon0(ymd) {
+  const [y, m, d] = ymd.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return (dt.getUTCDay() + 6) % 7;
+}
+
+function createUsageBucket(fields) {
+  return {
+    ...fields,
+    totalTokens: 0,
+    activeTokens: 0,
+    inputTokens: 0,
+    cacheReadTokens: 0,
+    outputTokens: 0,
+    mainTokens: 0,
+    subagentTokens: 0,
+    costUsd: 0,
+    cacheSavedUsd: 0,
+    turns: 0,
+    sessionSet: new Set(),
+    modelMap: new Map(),
+  };
+}
+
+function accumulateTurnIntoBucket(b, t) {
+  b.totalTokens += t.totalTokens;
+  b.inputTokens += t.inputTokens;
+  b.cacheReadTokens += t.cacheReadTokens;
+  b.outputTokens += t.outputTokens;
+  b.activeTokens += t.inputTokens + t.outputTokens;
+  if (t.isSubagent) b.subagentTokens += t.totalTokens;
+  else b.mainTokens += t.totalTokens;
+  b.costUsd += t.costUsd || 0;
+  b.cacheSavedUsd += t.cacheSavedUsd || 0;
+  b.turns += 1;
+  b.sessionSet.add(t.rootConversationId);
+
+  const mKey = t.model || "unknown";
+  let mAgg = b.modelMap.get(mKey);
+  if (!mAgg) {
+    const info = resolveModelInfo(mKey);
+    mAgg = {
+      id: info.id,
+      displayName: info.displayName,
+      totalTokens: 0,
+      costUsd: 0,
+      turns: 0,
+    };
+    b.modelMap.set(mKey, mAgg);
+  }
+  mAgg.totalTokens += t.totalTokens;
+  mAgg.costUsd += t.costUsd || 0;
+  mAgg.turns += 1;
+}
+
+function finalizeUsageBucket(b) {
+  const denom = b.inputTokens + b.cacheReadTokens;
+  const out = {
+    date: b.date,
+    label: b.label,
+    totalTokens: b.totalTokens,
+    activeTokens: b.activeTokens,
+    inputTokens: b.inputTokens,
+    cacheReadTokens: b.cacheReadTokens,
+    outputTokens: b.outputTokens,
+    mainTokens: b.mainTokens,
+    subagentTokens: b.subagentTokens,
+    costUsd: b.costUsd,
+    cacheSavedUsd: Number(b.cacheSavedUsd.toFixed(4)),
+    cacheRate: denom > 0 ? b.cacheReadTokens / denom : 0,
+    turns: b.turns,
+    sessions: b.sessionSet.size,
+    byModel: [...b.modelMap.values()]
+      .sort((a, z) => z.costUsd - a.costUsd || z.totalTokens - a.totalTokens)
+      .slice(0, 8),
+  };
+  if (b.hour !== undefined) {
+    out.hour = b.hour;
+  }
+  return out;
+}
+
+function parseTurnHour(turn, timeZone = getDefaultTimeZone()) {
+  if (
+    typeof turn?.timeStr === "string" &&
+    (!turn._tz || !timeZone || turn._tz === timeZone)
+  ) {
+    const match = turn.timeStr.match(/\b(\d{2}):\d{2}:\d{2}\b/);
+    if (match) {
+      const hour = Number.parseInt(match[1], 10);
+      if (hour >= 0 && hour <= 23) return hour;
+    }
+  }
+  if (Number.isFinite(turn?.createdAtMs) && turn.createdAtMs > 0) {
+    return formatHourInTimeZone(turn.createdAtMs, timeZone || getDefaultTimeZone());
+  }
+  return 0;
+}
+
+function buildDaily7d(allTurns, today) {
+  const startDay = addCalendarDays(today, -6);
+  const buckets = new Map();
+  for (let i = 0; i < 7; i++) {
+    const date = addCalendarDays(startDay, i);
+    buckets.set(date, createUsageBucket({ date, label: date.slice(5) }));
+  }
+  for (const t of allTurns) {
+    const b = buckets.get(t.localDate);
+    if (b) accumulateTurnIntoBucket(b, t);
+  }
+  return [...buckets.values()].map(finalizeUsageBucket);
+}
+
+/**
+ * Build hourly (single-day) or daily (multi-day, capped at 90 days) usage series for a dateRange.
+ */
+export function buildUsageChartSeries(allTurns, dateRange, options = {}) {
+  const timeZone = options.timeZone || getDefaultTimeZone();
+  const rawTurns = Array.isArray(allTurns) ? allTurns : [];
+  const turns = options.timeZone ? reprojectTurnsToTimeZone(rawTurns, timeZone) : rawTurns;
+  const startRaw = isValidYmd(dateRange?.start)
+    ? dateRange.start
+    : formatLocalDate(Date.now(), timeZone);
+  const endRaw = isValidYmd(dateRange?.end) ? dateRange.end : startRaw;
+  const start = startRaw <= endRaw ? startRaw : endRaw;
+  const end = startRaw <= endRaw ? endRaw : startRaw;
+
+  if (start === end) {
+    const buckets = [];
+    for (let h = 0; h < 24; h++) {
+      buckets.push(
+        createUsageBucket({
+          hour: h,
+          date: start,
+          label: String(h).padStart(2, "0"),
+        })
+      );
+    }
+    for (const t of turns) {
+      if (t.localDate !== start) continue;
+      const h = parseTurnHour(t, timeZone);
+      accumulateTurnIntoBucket(buckets[h], t);
+    }
+    return {
+      granularity: "hour",
+      series: buckets.map(finalizeUsageBucket),
+    };
+  }
+
+  const minStart = addCalendarDays(end, -89);
+  const effectiveStart = start < minStart ? minStart : start;
+  const buckets = new Map();
+  let cur = effectiveStart;
+  for (let i = 0; i < 90 && cur <= end; i++) {
+    buckets.set(cur, createUsageBucket({ date: cur, label: cur.slice(5) }));
+    cur = addCalendarDays(cur, 1);
+  }
+  for (const t of turns) {
+    const b = buckets.get(t.localDate);
+    if (b) accumulateTurnIntoBucket(b, t);
+  }
+  return {
+    granularity: "day",
+    series: [...buckets.values()].map(finalizeUsageBucket),
+  };
+}
+
+function buildHeatmap8w(allTurns, today) {
+  const thisMonday = addCalendarDays(today, -weekdayMon0(today));
+  const startDay = addCalendarDays(thisMonday, -49);
+  const byDay = new Map();
+
+  for (const t of allTurns) {
+    if (t.localDate < startDay || t.localDate > today) continue;
+    let d = byDay.get(t.localDate);
+    if (!d) {
+      d = { totalTokens: 0, costUsd: 0, sessionSet: new Set() };
+      byDay.set(t.localDate, d);
+    }
+    d.totalTokens += t.totalTokens;
+    d.costUsd += t.costUsd || 0;
+    d.sessionSet.add(t.rootConversationId);
+  }
+
+  let maxTokens = 0;
+  for (const d of byDay.values()) {
+    if (d.totalTokens > maxTokens) maxTokens = d.totalTokens;
+  }
+
+  const cells = [];
+  for (let i = 0; i < 56; i++) {
+    const date = addCalendarDays(startDay, i);
+    const weekIdx = Math.floor(i / 7);
+    const weekday = i % 7;
+    const isFuture = date > today;
+    const rec = !isFuture ? byDay.get(date) : null;
+    const totalTokens = rec ? rec.totalTokens : 0;
+    const costUsd = rec ? rec.costUsd : 0;
+    const sessions = rec ? rec.sessionSet.size : 0;
+    const level =
+      totalTokens <= 0 || maxTokens <= 0
+        ? 0
+        : Math.min(4, Math.max(1, Math.ceil((totalTokens / maxTokens) * 4)));
+    let monthLabel = "";
+    if (i === 0 || date.endsWith("-01")) {
+      monthLabel = `${Number.parseInt(date.slice(5, 7), 10)}月`;
+    }
+    cells.push({
+      date,
+      weekday,
+      weekIdx,
+      monthLabel,
+      totalTokens,
+      costUsd,
+      sessions,
+      level,
+      isFuture,
+    });
+  }
+  return cells;
+}
+
+function buildActivityItems(turns, field, nowMs, limit = 30) {
+  const counts = new Map();
+  for (const t of turns) {
+    const arr = Array.isArray(t[field]) ? t[field] : [];
+    for (const item of arr) {
+      if (!item) continue;
+      let rec = counts.get(item);
+      if (!rec) {
+        rec = { name: item, count: 0, lastUsedMs: 0 };
+        counts.set(item, rec);
+      }
+      rec.count += 1;
+      if (t.createdAtMs > rec.lastUsedMs) rec.lastUsedMs = t.createdAtMs;
+    }
+  }
+  return [...counts.values()]
+    .sort((a, b) => b.count - a.count || b.lastUsedMs - a.lastUsedMs || a.name.localeCompare(b.name))
+    .slice(0, limit)
+    .map((r) => ({
+      name: r.name,
+      count: r.count,
+      lastUsedMs: r.lastUsedMs,
+      lastUsedRel: formatRelativeTime(r.lastUsedMs, nowMs),
+    }));
+}
+
+function aggregateDbMetricsForTurns(turns, snapshot, rootOnly = false) {
+  const antigravityDir = snapshot.antigravityDir || DEFAULT_ANTIGRAVITY_DIR;
+  const ids = new Set();
+  for (const t of turns) {
+    ids.add(rootOnly ? t.rootConversationId : t.conversationId);
+  }
+  const metricsById = new Map();
+  for (const id of ids) {
+    const m = readConversationDbMetrics(id, { antigravityDir });
+    if (m) metricsById.set(id, m);
+  }
+  return metricsById;
+}
+
+function sumMergedIntervalsMs(intervals) {
+  if (!intervals || intervals.length === 0) return 0;
+  const valid = [];
+  for (const iv of intervals) {
+    if (Array.isArray(iv) && iv[1] > iv[0]) {
+      valid.push(iv);
+    }
+  }
+  if (valid.length === 0) return 0;
+  valid.sort((a, b) => a[0] - b[0]);
+
+  let totalMs = 0;
+  let curStart = valid[0][0];
+  let curEnd = valid[0][1];
+  for (let i = 1; i < valid.length; i++) {
+    const [s, e] = valid[i];
+    if (s <= curEnd) {
+      if (e > curEnd) curEnd = e;
+    } else {
+      totalMs += curEnd - curStart;
+      curStart = s;
+      curEnd = e;
+    }
+  }
+  totalMs += curEnd - curStart;
+  return totalMs;
+}
+
+/**
+ * Compute timing summary strictly scoped to the filtered turns, using Interval Union
+ * across concurrent conversations/subagents for true wall-clock activeDurationSec.
+ */
+function buildTimingSummary(turns, dateRange = null) {
+  let rawTtftSec = 0;
+  let rawStreamingSec = 0;
+  let ttftCalls = 0;
+  let streamBlocks = 0;
+  let toolRuns = 0;
+  let streamOutputTokens = 0;
+
+  const activeIntervalsMs = [];
+  const toolIntervalsMs = [];
+
+  for (const t of turns) {
+    const tsMs = Number(t.createdAtMs) || 0;
+    if (t.source === "sqlite") {
+      const tTtft = Math.max(0, Number(t.ttftSec) || 0);
+      const tStream = Math.max(0, Number(t.streamingSec) || 0);
+      if (tTtft > 0) {
+        rawTtftSec += tTtft;
+        ttftCalls += 1;
+      }
+      if (tStream > 0) {
+        rawStreamingSec += tStream;
+        streamBlocks += 1;
+        if (t.outputTokens > 0) streamOutputTokens += t.outputTokens;
+      }
+
+      const llmDurMs = Math.min(3600_000, Math.round((tTtft + tStream) * 1000));
+      if (tsMs > 0 && llmDurMs > 0) {
+        activeIntervalsMs.push([tsMs, tsMs + llmDurMs]);
+      }
+
+      const tToolRuns =
+        Number(t.toolRuns) > 0
+          ? Number(t.toolRuns)
+          : Array.isArray(t.tools)
+            ? t.tools.length
+            : 0;
+      toolRuns += tToolRuns;
+
+      if (Array.isArray(t.toolIntervalsMs) && t.toolIntervalsMs.length > 0) {
+        for (const iv of t.toolIntervalsMs) {
+          if (Array.isArray(iv) && iv[1] > iv[0] && iv[1] - iv[0] <= 3600_000) {
+            toolIntervalsMs.push(iv);
+            activeIntervalsMs.push(iv);
+          }
+        }
+      }
+    } else {
+      const tToolCount = Array.isArray(t.tools) ? t.tools.length : 0;
+      toolRuns += tToolCount;
+      const durSec = Math.max(0, Number(t.turnDurationSec) || 0);
+      if (tsMs > 0 && durSec > 0 && durSec <= 300) {
+        const durMs = Math.round(durSec * 1000);
+        activeIntervalsMs.push([Math.max(0, tsMs - durMs), tsMs]);
+        rawStreamingSec += durSec;
+        streamBlocks += 1;
+        if (t.outputTokens > 0) streamOutputTokens += t.outputTokens;
+      }
+    }
+  }
+
+  const mergedToolTimeSec = sumMergedIntervalsMs(toolIntervalsMs) / 1000;
+  let activeDurationSec = sumMergedIntervalsMs(activeIntervalsMs) / 1000;
+
+  if (dateRange && dateRange.range !== "all" && isValidYmd(dateRange.start) && isValidYmd(dateRange.end)) {
+    const maxWallSec = calendarDaysBetweenInclusive(dateRange.start, dateRange.end) * 86400;
+    if (activeDurationSec > maxWallSec) {
+      activeDurationSec = maxWallSec;
+    }
+  }
+
+  const rawPhaseSum = rawTtftSec + rawStreamingSec + mergedToolTimeSec;
+  if (activeDurationSec <= 0 && rawPhaseSum > 0) {
+    activeDurationSec = rawPhaseSum;
+  }
+
+  const scale =
+    rawPhaseSum > 0 && rawPhaseSum > activeDurationSec
+      ? activeDurationSec / rawPhaseSum
+      : 1;
+
+  const ttftSec = Number((rawTtftSec * scale).toFixed(2));
+  const streamingSec = Number((rawStreamingSec * scale).toFixed(2));
+  const toolTimeSec = Number((mergedToolTimeSec * scale).toFixed(2));
+  const roundedActiveSec = Number(activeDurationSec.toFixed(2));
+
+  const decodeTps =
+    rawStreamingSec > 0 && streamOutputTokens > 0
+      ? Number((streamOutputTokens / rawStreamingSec).toFixed(1))
+      : 0;
+
+  return {
+    ttftSec,
+    streamingSec,
+    toolTimeSec,
+    activeTimeSec: roundedActiveSec,
+    activeDurationSec: roundedActiveSec,
+    summedTtftSec: Number(rawTtftSec.toFixed(2)),
+    summedStreamingSec: Number(rawStreamingSec.toFixed(2)),
+    summedToolTimeSec: Number(mergedToolTimeSec.toFixed(2)),
+    ttftCalls,
+    streamBlocks,
+    toolRuns,
+    streamOutputTokens,
+    decodeTps,
+  };
+}
+
+function buildTokenComposition(kpi, turns, snapshot) {
+  const byRootDb = aggregateDbMetricsForTurns(turns, snapshot, true);
+  let system = 0;
+  let tools = 0;
+  let injected = 0;
+  let model = 0;
+  let user = 0;
+
+  for (const m of byRootDb.values()) {
+    if (!m.composition) continue;
+    system += m.composition.system;
+    tools += m.composition.tools;
+    injected += m.composition.injected;
+    model += m.composition.model;
+    user += m.composition.user;
+  }
+
+  const catSum = system + tools + injected + model + user;
+  const toPct = (v, denom) => (denom > 0 ? Number(((v / denom) * 100).toFixed(1)) : 0);
+
+  const byCategory =
+    catSum > 0
+      ? [
+          { key: "system", label: "系统提示词", color: "#6366f1", tokens: system, pct: toPct(system, catSum) },
+          { key: "tools", label: "工具与结果", color: "#f59e0b", tokens: tools, pct: toPct(tools, catSum) },
+          { key: "injected", label: "注入上下文", color: "#a855f7", tokens: injected, pct: toPct(injected, catSum) },
+          { key: "model", label: "模型思考回复", color: "#3b82f6", tokens: model, pct: toPct(model, catSum) },
+          { key: "user", label: "用户输入", color: "#22c55e", tokens: user, pct: toPct(user, catSum) },
+        ]
+      : [
+          { key: "cacheRead", label: "缓存命中", color: "#14b8a6", tokens: kpi.cacheReadTokens, pct: toPct(kpi.cacheReadTokens, kpi.totalTokens) },
+          { key: "input", label: "新输入", color: "#3b82f6", tokens: kpi.inputTokens, pct: toPct(kpi.inputTokens, kpi.totalTokens) },
+          { key: "output", label: "模型输出", color: "#a855f7", tokens: kpi.outputTokens, pct: toPct(kpi.outputTokens, kpi.totalTokens) },
+        ];
+
+  const byBilling = [
+    { key: "cacheRead", label: "缓存命中", color: "#14b8a6", tokens: kpi.cacheReadTokens, pct: toPct(kpi.cacheReadTokens, kpi.totalTokens) },
+    { key: "input", label: "新输入", color: "#3b82f6", tokens: kpi.inputTokens, pct: toPct(kpi.inputTokens, kpi.totalTokens) },
+    { key: "output", label: "模型输出", color: "#a855f7", tokens: kpi.outputTokens, pct: toPct(kpi.outputTokens, kpi.totalTokens) },
+  ];
+
+  return {
+    totalTokens: kpi.totalTokens,
+    contextTotal: catSum,
+    byCategory,
+    byBilling,
+  };
+}
+
+function resolveEffectiveContextWindow(dbMetrics, modelInfo) {
+  if (dbMetrics?.hasExplicitLimit && Number(dbMetrics.limitTokens) > 0) {
+    return dbMetrics.limitTokens;
+  }
+  return modelInfo?.contextWindow || dbMetrics?.limitTokens || 1_000_000;
+}
+
+function buildSessionCards(turns, snapshot, nowMs, sortMode = "recent", searchQuery = "") {
+  const antigravityDir = snapshot.antigravityDir || DEFAULT_ANTIGRAVITY_DIR;
+  const byRoot = new Map();
+
+  for (const t of turns) {
+    let agg = byRoot.get(t.rootConversationId);
+    if (!agg) {
+      const rootConv = snapshot.conversations.get(t.rootConversationId);
+      agg = {
+        conversationId: t.rootConversationId,
+        title: t.conversationTitle,
+        workspace: t.workspace || rootConv?.workspace || "default-workspace",
+        lastMessage: rootConv?.lastMessage || "",
+        stepCount: rootConv?.stepCount || 0,
+        turns: 0,
+        mainTurns: 0,
+        subagentTurns: 0,
+        inputTokens: 0,
+        cacheReadTokens: 0,
+        outputTokens: 0,
+        totalTokens: 0,
+        estimatedCostUsd: 0,
+        cacheSavedUsd: 0,
+        toolCount: 0,
+        lastActiveMs: 0,
+        lastActiveDate: t.localDate,
+        lastActiveTime: t.timeStr,
+        modelTokens: new Map(),
+      };
+      byRoot.set(t.rootConversationId, agg);
+    }
+    agg.turns += 1;
+    if (t.isSubagent) agg.subagentTurns += 1;
+    else agg.mainTurns += 1;
+    agg.inputTokens += t.inputTokens;
+    agg.cacheReadTokens += t.cacheReadTokens;
+    agg.outputTokens += t.outputTokens;
+    agg.totalTokens += t.totalTokens;
+    agg.estimatedCostUsd += t.costUsd || 0;
+    agg.cacheSavedUsd += t.cacheSavedUsd || 0;
+    agg.toolCount += t.tools.length;
+    agg.modelTokens.set(t.model, (agg.modelTokens.get(t.model) || 0) + t.totalTokens);
+    if (t.createdAtMs >= agg.lastActiveMs) {
+      agg.lastActiveMs = t.createdAtMs;
+      agg.lastActiveDate = t.localDate;
+      agg.lastActiveTime = t.timeStr;
+    }
+  }
+
+  const qLower = typeof searchQuery === "string" ? searchQuery.trim().toLowerCase() : "";
+  const cards = [];
+
+  for (const s of byRoot.values()) {
+    let primaryModel = "gemini-4-neon-xhigh";
+    let maxModelTok = -1;
+    for (const [m, tok] of s.modelTokens.entries()) {
+      if (tok > maxModelTok) {
+        maxModelTok = tok;
+        primaryModel = m;
+      }
+    }
+    const primaryInfo = resolveModelInfo(primaryModel);
+    const dbMetrics = readConversationDbMetrics(s.conversationId, { antigravityDir });
+    const denom = s.inputTokens + s.cacheReadTokens;
+    const contextLimit = resolveEffectiveContextWindow(dbMetrics, primaryInfo);
+    const contextUsed = dbMetrics?.usedTokens || 0;
+    const contextPct =
+      contextLimit > 0 && contextUsed > 0
+        ? Number(Math.min(100, (contextUsed / contextLimit) * 100).toFixed(1))
+        : dbMetrics?.contextPct || 0;
+
+    const card = {
+      conversationId: s.conversationId,
+      title: s.title,
+      workspace: s.workspace,
+      lastActiveMs: s.lastActiveMs,
+      lastActiveDate: s.lastActiveDate,
+      lastActiveTime: s.lastActiveTime,
+      lastActiveRel: formatRelativeTime(s.lastActiveMs, nowMs),
+      turns: s.turns,
+      mainTurns: s.mainTurns,
+      subagentTurns: s.subagentTurns,
+      steps: Math.max(s.stepCount, dbMetrics?.stepsCount || 0, s.turns),
+      totalTokens: s.totalTokens,
+      estimatedCostUsd: s.estimatedCostUsd,
+      cacheSavedUsd: Number(s.cacheSavedUsd.toFixed(4)),
+      cacheRate: denom > 0 ? s.cacheReadTokens / denom : 0,
+      inputTokens: s.inputTokens,
+      cacheReadTokens: s.cacheReadTokens,
+      outputTokens: s.outputTokens,
+      toolCount: s.toolCount,
+      contextUsed,
+      contextLimit,
+      contextPct,
+      composition: dbMetrics?.composition || null,
+      compactedCount: dbMetrics?.compactedCount || 0,
+      lastMessage: s.lastMessage,
+      primaryModel: primaryInfo.id,
+      primaryModelDisplay: primaryInfo.displayName,
+    };
+
+    if (qLower) {
+      const hay = `${card.title} ${card.workspace} ${card.lastMessage} ${card.primaryModelDisplay}`.toLowerCase();
+      if (!hay.includes(qLower)) continue;
+    }
+    cards.push(card);
+  }
+
+  if (sortMode === "tokens") {
+    cards.sort((a, b) => b.totalTokens - a.totalTokens || b.lastActiveMs - a.lastActiveMs);
+  } else if (sortMode === "context") {
+    cards.sort((a, b) => b.contextPct - a.contextPct || b.contextUsed - a.contextUsed || b.lastActiveMs - a.lastActiveMs);
+  } else {
+    cards.sort((a, b) => b.lastActiveMs - a.lastActiveMs || b.totalTokens - a.totalTokens);
+  }
+  return cards;
+}
+
+/**
+ * Compute overview, per-model, or per-session analytics for the requested time window, filters, and pagination.
+ */
+export function computeAnalytics(query = {}, options = {}) {
+  const snapshot = options.snapshot || loadTelemetrySnapshot(options);
+  const timeZone = options.timeZone || snapshot.timeZone || getDefaultTimeZone();
+  const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
+  const pools = Array.isArray(options.pools) ? options.pools : [];
+  const quota = buildQuotaSummaryObject(pools);
+  const antigravityDir = snapshot.antigravityDir || options.antigravityDir || DEFAULT_ANTIGRAVITY_DIR;
+
+  const allTurns =
+    timeZone !== snapshot.timeZone
+      ? reprojectTurnsToTimeZone(snapshot.allTurns, timeZone)
+      : snapshot.allTurns;
+
+  const view =
+    query.view === "model" ? "model" : query.view === "session" ? "session" : "overview";
+  const dayFilter = isValidYmd(query.day) ? query.day : null;
+  const dateRange = dayFilter
+    ? { range: "custom", start: dayFilter, end: dayFilter }
+    : resolveDateRange(query.range || "today", {
+        from: query.from,
+        to: query.to,
+        nowMs,
+        timeZone,
+        allTurns,
+      });
+
+  const pageSize = Math.min(100, Math.max(1, Number.parseInt(query.pageSize, 10) || 10));
+  const page = Math.max(1, Number.parseInt(query.page, 10) || 1);
+  const toolFilter = typeof query.tool === "string" && query.tool.trim() ? query.tool.trim() : null;
+  const skillFilter = typeof query.skill === "string" && query.skill.trim() ? query.skill.trim() : null;
+  const commandFilter = typeof query.command === "string" && query.command.trim() ? query.command.trim() : null;
+  const workspaceFilter = typeof query.workspace === "string" && query.workspace.trim() ? query.workspace.trim() : null;
+  const searchQuery = typeof query.q === "string" ? query.q.trim() : "";
+  const sortMode = ["recent", "tokens", "context"].includes(query.sort) ? query.sort : "recent";
+
+  const rangedTurns =
+    dateRange.range === "all" && !dayFilter
+      ? allTurns
+      : allTurns.filter(
+          (t) => t.localDate >= dateRange.start && t.localDate <= dateRange.end
+        );
+
+  if (view === "session") {
+    const requestedSession =
+      typeof query.session === "string" && query.session.trim() ? query.session.trim() : "";
+    const sessionTurnsAll = allTurns
+      .filter((t) => t.rootConversationId === requestedSession || t.conversationId === requestedSession)
+      .sort((a, b) => a.createdAtMs - b.createdAtMs || a.stepIndex - b.stepIndex);
+
+    const rootConv = snapshot.conversations.get(requestedSession);
+    const dbMetrics = readConversationDbMetrics(requestedSession, { antigravityDir });
+    const { kpi, topTools } = summarizeTurns(sessionTurnsAll);
+    const filteredTurns = toolFilter
+      ? sessionTurnsAll.filter((t) => t.tools.includes(toolFilter))
+      : sessionTurnsAll;
+
+    const rootOnlyTurns = sessionTurnsAll.filter((t) => t.conversationId === requestedSession);
+    const timelineSource = rootOnlyTurns.length > 0 ? rootOnlyTurns : sessionTurnsAll;
+
+    const prevCtxByConv = new Map();
+    const timeline = timelineSource.map((t, idx) => {
+      const info = resolveModelInfo(t.model);
+      const contextTokens = t.inputTokens + t.cacheReadTokens;
+      const prevCtx = prevCtxByConv.get(t.conversationId);
+      const deltaTokens = prevCtx === undefined ? contextTokens : contextTokens - prevCtx;
+      const compacted = prevCtx !== undefined && prevCtx > 20000 && contextTokens < prevCtx * 0.72;
+      prevCtxByConv.set(t.conversationId, contextTokens);
+      return {
+        idx: idx + 1,
+        stepIndex: t.stepIndex,
+        time: t.timeStr,
+        model: info.id,
+        modelDisplay: info.displayName,
+        isSubagent: t.isSubagent,
+        contextTokens,
+        inputTokens: t.inputTokens,
+        cacheReadTokens: t.cacheReadTokens,
+        outputTokens: t.outputTokens,
+        totalTokens: t.totalTokens,
+        cacheRate: t.cacheRate,
+        deltaTokens,
+        compacted,
+        tools: t.tools,
+      };
+    });
+
+    const latestTurn = timelineSource[timelineSource.length - 1] || null;
+    const latestInfo = resolveModelInfo(latestTurn?.model || "gemini-4-neon-xhigh");
+    const contextLimit = resolveEffectiveContextWindow(dbMetrics, latestInfo);
+    const contextUsed =
+      dbMetrics?.usedTokens || (latestTurn ? latestTurn.inputTokens + latestTurn.cacheReadTokens : 0);
+    const contextPct =
+      contextLimit > 0 && contextUsed > 0
+        ? Number(Math.min(100, (contextUsed / contextLimit) * 100).toFixed(1))
+        : dbMetrics?.contextPct || 0;
+
+    return {
+      view: "session",
+      range: dateRange.range,
+      dateRange: { start: dateRange.start, end: dateRange.end },
+      pools,
+      quota,
+      session: {
+        conversationId: requestedSession,
+        title: rootConv?.rootTitle || sessionTurnsAll[0]?.conversationTitle || requestedSession.slice(0, 8),
+        workspace: rootConv?.workspace || sessionTurnsAll[0]?.workspace || "default-workspace",
+        primaryModelDisplay: latestInfo.displayName,
+        contextUsed,
+        contextLimit,
+        contextPct,
+        composition: dbMetrics?.composition || null,
+        compactedCount:
+          dbMetrics?.compactedCount || timeline.filter((step) => step.compacted).length,
+      },
+      kpi,
+      timing: buildTimingSummary(sessionTurnsAll, { range: "all" }),
+      agentSplit: buildAgentSplit(sessionTurnsAll),
+      topTools,
+      skills: buildActivityItems(sessionTurnsAll, "skills", nowMs, 20),
+      commands: buildActivityItems(sessionTurnsAll, "commands", nowMs, 20),
+      activeToolFilter: toolFilter,
+      timeline,
+      calls: buildCallsPage(filteredTurns, page, pageSize),
+    };
+  }
+
+  if (view === "overview") {
+    const workspaceCountMap = new Map();
+    const seenRootWs = new Set();
+    for (const t of rangedTurns) {
+      if (seenRootWs.has(t.rootConversationId)) continue;
+      seenRootWs.add(t.rootConversationId);
+      const ws = t.workspace || "default-workspace";
+      workspaceCountMap.set(ws, (workspaceCountMap.get(ws) || 0) + 1);
+    }
+    const workspaces = [...workspaceCountMap.entries()]
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+
+    let baseTurns = rangedTurns;
+    if (workspaceFilter) {
+      baseTurns = baseTurns.filter((t) => (t.workspace || "default-workspace") === workspaceFilter);
+    }
+    if (skillFilter) {
+      const matchedRoots = new Set(
+        baseTurns.filter((t) => t.skills.includes(skillFilter)).map((t) => t.rootConversationId)
+      );
+      baseTurns = baseTurns.filter((t) => matchedRoots.has(t.rootConversationId));
+    }
+    if (toolFilter) {
+      baseTurns = baseTurns.filter((t) => t.tools.includes(toolFilter));
+    }
+    if (commandFilter) {
+      baseTurns = baseTurns.filter((t) => t.commands.includes(commandFilter));
+    }
+
+    const { kpi: rawKpi } = summarizeTurns(baseTurns);
+    const { topTools } = summarizeTurns(rangedTurns);
+
+    const todayStr = formatLocalDate(nowMs, timeZone);
+    const start30d = addCalendarDays(todayStr, -29);
+    let todayCostUsd = 0;
+    let last30dCostUsd = 0;
+    let last30dTokens = 0;
+    let last30dTurns = 0;
+    for (const t of allTurns) {
+      if (t.localDate === todayStr) {
+        todayCostUsd += t.costUsd || 0;
+      }
+      if (t.localDate >= start30d && t.localDate <= todayStr) {
+        last30dCostUsd += t.costUsd || 0;
+        last30dTokens += t.totalTokens || 0;
+        last30dTurns += 1;
+      }
+    }
+    const kpi = {
+      ...rawKpi,
+      todayCostUsd,
+      last30dCostUsd,
+      last30dTokens,
+      last30dTurns,
+    };
+
+    const byModel = new Map();
+    for (const t of baseTurns) {
+      let arr = byModel.get(t.model);
+      if (!arr) {
+        arr = [];
+        byModel.set(t.model, arr);
+      }
+      arr.push(t);
+    }
+
+    const models = [...byModel.entries()]
+      .map(([modelId, modelTurns]) => {
+        const info = resolveModelInfo(modelId);
+        const summary = summarizeTurns(modelTurns).kpi;
+        const sharePct =
+          kpi.totalTokens > 0
+            ? Number(((summary.totalTokens / kpi.totalTokens) * 100).toFixed(1))
+            : 0;
+        const costSharePct =
+          kpi.estimatedCostUsd > 0
+            ? Number(((summary.estimatedCostUsd / kpi.estimatedCostUsd) * 100).toFixed(1))
+            : 0;
+        return {
+          model: info.id,
+          modelDisplay: info.displayName,
+          poolId: info.poolId,
+          poolName: info.poolName,
+          ...summary,
+          sharePct,
+          costSharePct,
+        };
+      })
+      .sort((a, b) => b.totalTokens - a.totalTokens || a.model.localeCompare(b.model));
+
+    const sessions = buildSessionsPage(baseTurns, page, pageSize);
+    const usageChart = buildUsageChartSeries(allTurns, dateRange, { timeZone });
+
+    return {
+      view: "overview",
+      range: dateRange.range,
+      dateRange: { start: dateRange.start, end: dateRange.end },
+      pools,
+      quota,
+      kpi,
+      topTools,
+      activeToolFilter: toolFilter,
+      models,
+      sessions,
+      insights: {
+        activeFilters: {
+          day: dayFilter,
+          workspace: workspaceFilter,
+          skill: skillFilter,
+          tool: toolFilter,
+          command: commandFilter,
+          q: searchQuery || null,
+          sort: sortMode,
+        },
+        agentSplit: buildAgentSplit(baseTurns),
+        daily7d: buildDaily7d(allTurns, todayStr),
+        dailySeries: usageChart.series,
+        dailyGranularity: usageChart.granularity,
+        heatmap8w: buildHeatmap8w(allTurns, todayStr),
+        tokenComposition: buildTokenComposition(kpi, baseTurns, snapshot),
+        timing: buildTimingSummary(baseTurns, dateRange),
+        skills: buildActivityItems(rangedTurns, "skills", nowMs, 30),
+        tools: buildActivityItems(rangedTurns, "tools", nowMs, 30),
+        commands: buildActivityItems(rangedTurns, "commands", nowMs, 30),
+        workspaces,
+        sessionCards: buildSessionCards(baseTurns, snapshot, nowMs, sortMode, searchQuery),
+      },
+    };
+  }
+
+  // view === "model"
+  const requestedModel = typeof query.model === "string" && query.model.trim()
+    ? query.model.trim()
+    : "gemini-4-neon-xhigh";
+  const modelInfo = resolveModelInfo(requestedModel);
+  const modelTurns = rangedTurns.filter((t) => t.model === modelInfo.id);
+  const { kpi, topTools } = summarizeTurns(modelTurns);
+  const filteredTurns = toolFilter
+    ? modelTurns.filter((t) => t.tools.includes(toolFilter))
+    : modelTurns;
+
+  const matchedPool =
+    pools.find((p) => p.id === modelInfo.poolId) ||
+    getPoolById(modelInfo.poolId) || {
+      id: modelInfo.poolId,
+      name: modelInfo.poolName,
+      modelsLabel: modelInfo.displayName,
+      sourceMode: "untracked",
+      fiveHour: null,
+      weekly: null,
+    };
+
+  return {
+    view: "model",
+    range: dateRange.range,
+    dateRange: { start: dateRange.start, end: dateRange.end },
+    model: modelInfo.id,
+    modelDisplay: modelInfo.displayName,
+    pool: matchedPool,
+    pools,
+    quota,
+    kpi,
+    topTools,
+    activeToolFilter: toolFilter,
+    calls: buildCallsPage(filteredTurns, page, pageSize),
+    sessions: buildSessionsPage(filteredTurns, page, pageSize),
+  };
+}
+
+function computeContinuousActiveMinutes(allTurns, nowMs) {
+  const lookbackStart = nowMs - 4 * 3600_000;
+  const maxGapMs = 10 * 60_000;
+  const recentTimes = [];
+
+  for (const t of allTurns) {
+    if (t.createdAtMs > lookbackStart && t.createdAtMs <= nowMs) {
+      recentTimes.push(t.createdAtMs);
+    }
+  }
+  if (recentTimes.length === 0) return 0;
+  recentTimes.sort((a, b) => b - a);
+
+  const newestMs = recentTimes[0];
+  if (nowMs - newestMs > maxGapMs) return 0;
+
+  let streakStartMs = newestMs;
+  for (let i = 1; i < recentTimes.length; i++) {
+    const ms = recentTimes[i];
+    if (streakStartMs - ms <= maxGapMs) {
+      streakStartMs = ms;
+    } else {
+      break;
+    }
+  }
+
+  return Number(((nowMs - streakStartMs) / 60_000).toFixed(1));
+}
+
+/**
+ * Compute live pet mood, active model/context/throughput, subagent/tool-burst hooks, and quota pill summary.
+ */
+export function computePetState(snapshot, pools = [], options = {}) {
+  const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
+  const convList = [...snapshot.conversations.values()];
+
+  const runningConvs = convList
+    .filter((c) => c.status === "CASCADE_RUN_STATUS_RUNNING" && !c.killed)
+    .sort((a, b) => b.lastModifiedMs - a.lastModifiedMs);
+
+  const recentConvs = [...convList]
+    .filter((c) => c.turns.length > 0 || c.lastStepMs > 0)
+    .sort((a, b) => b.lastStepMs - a.lastStepMs || b.lastModifiedMs - a.lastModifiedMs);
+
+  const activeConv =
+    runningConvs.find((c) => c.turns.length > 0 || c.lastStepMs > 0) ||
+    runningConvs[0] ||
+    recentConvs[0] ||
+    null;
+
+  // Count concurrently active child/subagent conversations within the last 90s
+  let activeSubagents = 0;
+  for (const c of convList) {
+    if (!c.isSubagent || c.killed) continue;
+    const cTime = Math.max(c.lastStepMs || 0, c.lastModifiedMs || 0);
+    if (cTime <= 0) continue;
+    const age = nowMs - cTime;
+    if (age < 0 || age > 90_000) continue;
+    const isExplicitIdle =
+      c.status === "CASCADE_RUN_STATUS_IDLE" ||
+      c.status === "CASCADE_RUN_STATUS_DONE" ||
+      c.status === "CASCADE_RUN_STATUS_COMPLETED";
+    if (!isExplicitIdle && (c.status === "CASCADE_RUN_STATUS_RUNNING" || c.status === "")) {
+      activeSubagents += 1;
+    }
+  }
+
+  // Detect tool burst (>= 3 tool calls within last 30s)
+  let recentToolCalls30s = 0;
+  for (const t of snapshot.allTurns) {
+    if (t.createdAtMs > 0 && nowMs - t.createdAtMs >= 0 && nowMs - t.createdAtMs <= 30_000) {
+      recentToolCalls30s += Array.isArray(t.tools) ? t.tools.length : 0;
+    }
+  }
+  if (activeConv?.lastStep?.tools?.length) {
+    const lsMs = activeConv.lastStep.createdAtMs || activeConv.lastStepMs || 0;
+    if (lsMs > 0 && nowMs - lsMs >= 0 && nowMs - lsMs <= 30_000) {
+      recentToolCalls30s = Math.max(recentToolCalls30s, activeConv.lastStep.tools.length);
+    }
+  }
+  const isToolBurst = recentToolCalls30s >= 3;
+
+  const continuousActiveMinutes = computeContinuousActiveMinutes(snapshot.allTurns, nowMs);
+
+  // Find latest turn with a concrete model
+  let latestModelTurn = null;
+  if (activeConv && activeConv.turns.length > 0) {
+    for (let i = activeConv.turns.length - 1; i >= 0; i--) {
+      if (activeConv.turns[i].model !== "unknown") {
+        latestModelTurn = activeConv.turns[i];
+        break;
+      }
+    }
+    if (!latestModelTurn) {
+      latestModelTurn = activeConv.turns[activeConv.turns.length - 1];
+    }
+  }
+  if (!latestModelTurn && snapshot.allTurns.length > 0) {
+    let bestTurn = null;
+    for (const t of snapshot.allTurns) {
+      if (t.model === "unknown") continue;
+      if (!bestTurn || t.createdAtMs > bestTurn.createdAtMs) {
+        bestTurn = t;
+      }
+    }
+    latestModelTurn = bestTurn || snapshot.allTurns[snapshot.allTurns.length - 1];
+  }
+
+  const activeModel =
+    latestModelTurn && latestModelTurn.model !== "unknown"
+      ? latestModelTurn.model
+      : "gemini-4-neon-xhigh";
+  const modelInfo = resolveModelInfo(activeModel);
+  const activePoolId = modelInfo.poolId === "claudeGpt" ? "claudeGpt" : "gemini";
+
+  const pillPool =
+    pools.find((p) => p.id === activePoolId) ||
+    pools[0] || {
+      id: activePoolId,
+      name: modelInfo.poolName,
+      sourceMode: "usage",
+      fiveHour: { remainingPct: null, estimatedRemainingPct: 100, usedTokens: 0, usedCostUsd: 0 },
+      weekly: { remainingPct: null, estimatedRemainingPct: 100, usedTokens: 0, usedCostUsd: 0 },
+    };
+
+  const eff5hRem =
+    pillPool.sourceMode === "calibrated" || pillPool.sourceMode === "snapshot"
+      ? pillPool.fiveHour?.remainingPct
+      : pillPool.fiveHour?.estimatedRemainingPct;
+  const poolBurnRate = Number(pillPool.burnRateUsdPerHour || 0);
+  const isHighBurn =
+    (eff5hRem !== null && eff5hRem !== undefined && eff5hRem < 20 && poolBurnRate > 0.05) ||
+    (Boolean(pillPool.willExhaustBeforeReset) &&
+      Number.isFinite(pillPool.estExhaustHours) &&
+      pillPool.estExhaustHours <= 1.0);
+
+  let mood = "idle";
+  let activeTool = null;
+  let statusText = "待命中";
+
+  if (activeConv) {
+    const lastStep = activeConv.lastStep;
+    const stepTime = activeConv.lastStepMs || activeConv.lastModifiedMs || 0;
+    const ageMs = stepTime > 0 ? Math.max(0, nowMs - stepTime) : Number.POSITIVE_INFINITY;
+    const isRunning = activeConv.status === "CASCADE_RUN_STATUS_RUNNING" && !activeConv.killed;
+
+    if (activeSubagents >= 2) {
+      mood = "swarm";
+      if (isRunning && lastStep?.tools?.length > 0) {
+        activeTool = lastStep.tools[lastStep.tools.length - 1];
+      }
+      statusText = `星群协同中 (${activeSubagents} 子代理)`;
+    } else if (isRunning && ageMs < 300_000) {
+      if (lastStep?.type === "PLANNER_RESPONSE" && lastStep.tools.length > 0) {
+        mood = "tool";
+        activeTool = lastStep.tools[lastStep.tools.length - 1];
+        statusText = isToolBurst ? `高频工具连发: ${activeTool}` : `调用工具: ${activeTool}`;
+      } else if (isHighBurn) {
+        mood = "high_burn";
+        statusText = "额度高速消耗中...";
+      } else {
+        mood = "thinking";
+        statusText = "正在思考中...";
+      }
+    } else if (
+      ageMs < 45_000 ||
+      (lastStep?.type === "PLANNER_RESPONSE" && lastStep.hasContent && ageMs < 90_000)
+    ) {
+      mood = "done";
+      statusText = "本次任务已完成";
+    } else if (isHighBurn && ageMs < 900_000) {
+      mood = "high_burn";
+      statusText = `5h 余量偏紧，注意消耗节奏`;
+    } else if (continuousActiveMinutes >= 45) {
+      mood = "rest";
+      statusText = `连续专注 ${Math.floor(continuousActiveMinutes)} 分钟，休息一下吧~`;
+    } else if (stepTime > 0 && ageMs >= 20 * 60_000) {
+      mood = "sleep";
+      statusText = "小憩休眠中 Zzz";
+    }
+  }
+
+  const activeDbMetrics = activeConv
+    ? readConversationDbMetrics(activeConv.conversationId, {
+        antigravityDir: snapshot.antigravityDir || options.antigravityDir || DEFAULT_ANTIGRAVITY_DIR,
+      })
+    : null;
+
+  const effectiveLimit = resolveEffectiveContextWindow(activeDbMetrics, modelInfo);
+  const contextTokens =
+    activeDbMetrics?.usedTokens ||
+    (latestModelTurn ? latestModelTurn.inputTokens + latestModelTurn.cacheReadTokens : 0);
+  const contextPct =
+    effectiveLimit > 0 && contextTokens > 0
+      ? Number(Math.min(100, (contextTokens / effectiveLimit) * 100).toFixed(1))
+      : activeDbMetrics?.contextPct || 0;
+
+  let tokPerSec = activeDbMetrics?.decodeTps || activeConv?.lastTokPerSec || 0;
+  if (!tokPerSec) {
+    for (const c of recentConvs) {
+      if (c.lastTokPerSec > 0) {
+        tokPerSec = c.lastTokPerSec;
+        break;
+      }
+    }
+  }
+
+  const pillPoolMeta = getPoolById(pillPool.id) || modelInfo;
+  const pillSourceMode = pillPool.sourceMode || "usage";
+  const fiveHourRemainingPct =
+    pillSourceMode === "usage" || pillPool.fiveHour?.remainingPct == null
+      ? null
+      : pillPool.fiveHour.remainingPct;
+  const weeklyRemainingPct =
+    pillSourceMode === "usage" || pillPool.weekly?.remainingPct == null
+      ? null
+      : pillPool.weekly.remainingPct;
+  const estimatedFiveHourRemainingPct =
+    pillPool.fiveHour?.estimatedRemainingPct ?? pillPool.fiveHour?.remainingPct ?? 100;
+  const estimatedWeeklyRemainingPct =
+    pillPool.weekly?.estimatedRemainingPct ?? pillPool.weekly?.remainingPct ?? 100;
+
+  const timeZone = options.timeZone || snapshot.timeZone || getDefaultTimeZone();
+  const turnsForDates =
+    timeZone !== snapshot.timeZone
+      ? reprojectTurnsToTimeZone(snapshot.allTurns, timeZone)
+      : snapshot.allTurns;
+  const todayStr = formatLocalDate(nowMs, timeZone);
+  const start30d = addCalendarDays(todayStr, -29);
+  const todayStats = { totalTokens: 0, turns: 0, costUsd: 0, cacheSavedUsd: 0 };
+  const last30dStats = { totalTokens: 0, turns: 0, costUsd: 0 };
+  let todayInput = 0;
+  let todayCacheRead = 0;
+  let allInput = 0;
+  let allCacheRead = 0;
+
+  for (const t of turnsForDates) {
+    allInput += t.inputTokens || 0;
+    allCacheRead += t.cacheReadTokens || 0;
+    if (t.localDate === todayStr) {
+      todayStats.totalTokens += t.totalTokens || 0;
+      todayStats.turns += 1;
+      todayStats.costUsd += t.costUsd || 0;
+      todayStats.cacheSavedUsd += t.cacheSavedUsd || 0;
+      todayInput += t.inputTokens || 0;
+      todayCacheRead += t.cacheReadTokens || 0;
+    }
+    if (t.localDate >= start30d && t.localDate <= todayStr) {
+      last30dStats.totalTokens += t.totalTokens || 0;
+      last30dStats.turns += 1;
+      last30dStats.costUsd += t.costUsd || 0;
+    }
+  }
+  todayStats.cacheSavedUsd = Number(todayStats.cacheSavedUsd.toFixed(4));
+
+  const todayDenom = todayInput + todayCacheRead;
+  const allDenom = allInput + allCacheRead;
+  const cacheHitRate =
+    todayDenom > 0
+      ? todayCacheRead / todayDenom
+      : allDenom > 0
+        ? allCacheRead / allDenom
+        : 0;
+
+  return {
+    updatedAt: new Date(nowMs).toISOString(),
+    pet: {
+      mood,
+      statusText,
+      activeTool,
+      activeModel,
+      activeModelDisplay: modelInfo.displayName,
+      activePoolId,
+      conversationTitle: activeConv?.rootTitle || activeConv?.title || "Antigravity",
+      contextPct,
+      tokPerSec,
+      activeSubagents,
+      isToolBurst,
+      continuousActiveMinutes,
+    },
+    pill: {
+      poolLabel: pillPoolMeta.pillLabel || "Gemini",
+      sourceMode: pillSourceMode,
+      fiveHourRemainingPct,
+      weeklyRemainingPct,
+      estimatedFiveHourRemainingPct,
+      estimatedWeeklyRemainingPct,
+      fiveHourUsedTokens: pillPool.fiveHour?.usedTokens ?? 0,
+      fiveHourCostUsd: pillPool.fiveHour?.usedCostUsd ?? 0,
+      weeklyUsedTokens: pillPool.weekly?.usedTokens ?? 0,
+      weeklyCostUsd: pillPool.weekly?.usedCostUsd ?? 0,
+    },
+    today: todayStats,
+    last30d: last30dStats,
+    activeModel: {
+      id: activeModel,
+      displayName: modelInfo.displayName,
+    },
+    cacheHitRate,
+    contextPct,
+    pools,
+    quota: buildQuotaSummaryObject(pools),
+  };
+}

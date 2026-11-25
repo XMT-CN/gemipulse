@@ -1,0 +1,809 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { resolveModelInfo } from "./model-catalog.mjs";
+
+const DEFAULT_ANTIGRAVITY_DIR = path.join(os.homedir(), ".gemini", "antigravity");
+const ID_RE = /^[0-9a-f-]{8,}$/i;
+
+const STEP_USER_INPUT = 14;
+const STEP_PLANNER_RESPONSE = 15;
+const STEP_CHECKPOINT = 23;
+const STEP_TOOL_GENERIC = 132;
+
+const TOP_WANT = new Set([1]);
+const META_WANT = new Set([4, 9, 11, 12, 19, 21]);
+const USAGE_WANT = new Set([2, 3, 5, 9, 10]);
+const CTX_PARENT_WANT = new Set([1, 10]);
+const CTX_WANT = new Set([1, 3, 4]);
+const DUR_WANT = new Set([1, 2]);
+const STEP_TIME_WANT = new Set([1, 6, 7, 8, 32]);
+
+const MIN_VALID_MS = Date.UTC(2020, 0, 1);
+const MAX_VALID_MS = Date.UTC(2100, 0, 1);
+
+const MAX_CACHE_SIZE = 1024;
+const convDbCache = new Map();
+
+function statSafe(targetPath) {
+  try {
+    return fs.statSync(targetPath);
+  } catch {
+    return null;
+  }
+}
+
+export function clearConvDbCache() {
+  convDbCache.clear();
+}
+
+/**
+ * Prune deleted DB paths from convDbCache while keeping valid (size, mtimeMs) entries warm.
+ */
+export function pruneConvDbCache() {
+  for (const dbPath of [...convDbCache.keys()]) {
+    if (!statSafe(dbPath)) {
+      convDbCache.delete(dbPath);
+    }
+  }
+}
+
+function setLruCache(key, value) {
+  if (convDbCache.has(key)) {
+    convDbCache.delete(key);
+  }
+  convDbCache.set(key, value);
+  if (convDbCache.size > MAX_CACHE_SIZE) {
+    const oldestKey = convDbCache.keys().next().value;
+    convDbCache.delete(oldestKey);
+  }
+}
+
+function readFields(buf, wantSet = null) {
+  const out = Object.create(null);
+  if (!buf || buf.length === 0) return out;
+  let o = 0;
+  const len = buf.length;
+
+  const readVarint = () => {
+    let v = 0n;
+    let s = 0n;
+    while (o < len) {
+      const b = buf[o++];
+      v |= BigInt(b & 0x7f) << s;
+      if ((b & 0x80) === 0) {
+        return Number(v);
+      }
+      s += 7n;
+      if (s > 63n) break;
+    }
+    return 0;
+  };
+
+  while (o < len) {
+    const tag = readVarint();
+    const fn = Math.floor(tag / 8);
+    const wire = tag & 7;
+    if (fn <= 0) break;
+
+    if (wire === 0) {
+      const v = readVarint();
+      if (!wantSet || wantSet.has(fn)) out[fn] = v;
+    } else if (wire === 1) {
+      if (o + 8 > len) break;
+      o += 8;
+    } else if (wire === 5) {
+      if (o + 4 > len) break;
+      o += 4;
+    } else if (wire === 2) {
+      const blen = readVarint();
+      if (blen < 0 || o + blen > len) break;
+      if (!wantSet || wantSet.has(fn)) {
+        out[fn] = buf.subarray(o, o + blen);
+      }
+      o += blen;
+    } else {
+      break;
+    }
+  }
+  return out;
+}
+
+function readAllFields(buf) {
+  const out = [];
+  if (!buf || buf.length === 0) return out;
+  let o = 0;
+  const len = buf.length;
+
+  const readVarint = () => {
+    let v = 0n;
+    let s = 0n;
+    while (o < len) {
+      const b = buf[o++];
+      v |= BigInt(b & 0x7f) << s;
+      if ((b & 0x80) === 0) {
+        return Number(v);
+      }
+      s += 7n;
+      if (s > 63n) break;
+    }
+    return 0;
+  };
+
+  while (o < len) {
+    const tag = readVarint();
+    const fn = Math.floor(tag / 8);
+    const wire = tag & 7;
+    if (fn <= 0) break;
+    if (wire === 0) {
+      out.push([fn, "v", readVarint()]);
+    } else if (wire === 1) {
+      if (o + 8 > len) break;
+      o += 8;
+    } else if (wire === 5) {
+      if (o + 4 > len) break;
+      o += 4;
+    } else if (wire === 2) {
+      const blen = readVarint();
+      if (blen < 0 || o + blen > len) break;
+      out.push([fn, "b", buf.subarray(o, o + blen)]);
+      o += blen;
+    } else {
+      break;
+    }
+  }
+  return out;
+}
+
+function decodeDuration(buf) {
+  if (!buf || buf.length === 0) return null;
+  const f = readFields(buf, DUR_WANT);
+  const sec = Number(f[1] || 0);
+  const nanos = Number(f[2] || 0);
+  const total = sec + nanos / 1e9;
+  return Number.isFinite(total) && total >= 0 ? total : null;
+}
+
+function decodeTimestamp(buf) {
+  if (!buf || buf.length === 0) return null;
+  const f = readFields(buf, DUR_WANT);
+  const sec = Number(f[1] || 0);
+  if (!Number.isFinite(sec) || sec <= 0) return null;
+  const nanos = Number(f[2] || 0);
+  return sec + nanos / 1e9;
+}
+
+function decodeUtf8(buf) {
+  if (!buf || buf.length === 0) return "";
+  try {
+    return Buffer.from(buf).toString("utf8").trim();
+  } catch {
+    return "";
+  }
+}
+
+function sumMergedIntervals(intervals) {
+  if (!intervals || intervals.length === 0) return 0;
+  const sorted = [...intervals].sort((a, b) => a[0] - b[0]);
+  let total = 0;
+  let curStart = sorted[0][0];
+  let curEnd = sorted[0][1];
+  for (let i = 1; i < sorted.length; i++) {
+    const [s, e] = sorted[i];
+    if (s <= curEnd) {
+      if (e > curEnd) curEnd = e;
+    } else {
+      total += curEnd - curStart;
+      curStart = s;
+      curEnd = e;
+    }
+  }
+  total += curEnd - curStart;
+  return total;
+}
+
+function scaleBucketsToTotal(counts, targetTotal) {
+  const safe = counts.map((v) => Math.max(0, Number(v) || 0));
+  const rawSum = safe.reduce((acc, v) => acc + v, 0);
+  if (targetTotal <= 0) return safe.map(() => 0);
+  const goal = Math.round(targetTotal);
+  if (rawSum <= 0) {
+    const out = safe.map(() => 0);
+    out[0] = goal;
+    return out;
+  }
+  const scale = goal / rawSum;
+  const scaled = safe.map((v) => Math.round(v * scale));
+  let diff = goal - scaled.reduce((acc, v) => acc + v, 0);
+  if (diff > 0) {
+    let maxIdx = 0;
+    for (let i = 1; i < scaled.length; i++) {
+      if (scaled[i] > scaled[maxIdx]) maxIdx = i;
+    }
+    scaled[maxIdx] += diff;
+  } else if (diff < 0) {
+    let rem = -diff;
+    const order = scaled.map((_, i) => i).sort((a, b) => scaled[b] - scaled[a]);
+    for (const idx of order) {
+      if (rem <= 0) break;
+      const take = Math.min(rem, scaled[idx]);
+      scaled[idx] -= take;
+      rem -= take;
+    }
+  }
+  return scaled;
+}
+
+function decodeCtx3Breakdown(ctx3Buf, usedTokens) {
+  if (!ctx3Buf || ctx3Buf.length === 0) return null;
+  const entries = readAllFields(ctx3Buf);
+  let systemTok = 0;
+  let injectedTok = 0;
+  let toolsTok = 0;
+  let modelTok = 0;
+  let userTok = 0;
+
+  for (const [fn, wt, val] of entries) {
+    if (fn !== 1 || wt !== "b") continue;
+    const subs = readAllFields(val);
+    let secName = "";
+    let typeId = 0;
+    let secTok = 0;
+    const childBufs = [];
+
+    for (const [sf, swt, sv] of subs) {
+      if (sf === 1 && swt === "b") secName = decodeUtf8(sv);
+      else if (sf === 2 && swt === "v") typeId = Number(sv || 0);
+      else if (sf === 4 && swt === "v") secTok = Number(sv || 0);
+      else if (sf === 5 && swt === "b") childBufs.push(sv);
+    }
+
+    if (typeId === 7 || secName === "Chat Messages") {
+      let childrenSum = 0;
+      for (const cb of childBufs) {
+        const ch = readAllFields(cb);
+        let label = "";
+        let ctok = 0;
+        for (const [cf, cwt, cv] of ch) {
+          if (cf === 1 && cwt === "b") label = decodeUtf8(cv);
+          else if (cf === 3 && cwt === "v") ctok = Number(cv || 0);
+        }
+        if (ctok <= 0) continue;
+        childrenSum += ctok;
+        const idxColon = label.indexOf(": ");
+        const stepName = (idxColon >= 0 ? label.slice(idxColon + 2) : label).trim();
+        if (stepName === "USER_INPUT") {
+          userTok += ctok;
+        } else if (stepName === "PLANNER_RESPONSE") {
+          modelTok += ctok;
+        } else if (
+          stepName === "SYSTEM_MESSAGE" ||
+          stepName === "CHECKPOINT" ||
+          stepName === "ERROR_MESSAGE" ||
+          stepName === "EPHEMERAL_MESSAGE"
+        ) {
+          injectedTok += ctok;
+        } else {
+          toolsTok += ctok;
+        }
+      }
+      if (secTok > childrenSum) {
+        const rem = secTok - childrenSum;
+        if (childrenSum > 0) toolsTok += rem;
+        else injectedTok += rem;
+      }
+    } else {
+      systemTok += secTok;
+    }
+  }
+
+  const total = systemTok + injectedTok + toolsTok + modelTok + userTok;
+  if (total <= 0) return null;
+  const target = usedTokens > 0 ? usedTokens : total;
+  const [system, injected, tools, model, user] = scaleBucketsToTotal(
+    [systemTok, injectedTok, toolsTok, modelTok, userTok],
+    target
+  );
+  return { system, injected, tools, model, user };
+}
+
+function extractStepTimestampMs(metadataBuf) {
+  if (!metadataBuf || metadataBuf.length === 0) return null;
+  const sm = readFields(metadataBuf, STEP_TIME_WANT);
+  for (const field of [1, 8, 6, 7, 32]) {
+    if (!sm[field]) continue;
+    const tsSec = decodeTimestamp(sm[field]);
+    if (tsSec === null) continue;
+    const ms = Math.round(tsSec * 1000);
+    if (ms >= MIN_VALID_MS && ms <= MAX_VALID_MS) {
+      return ms;
+    }
+  }
+  return null;
+}
+
+function createEmptyAccumulator() {
+  return {
+    gmRowCount: 0,
+    maxGmIdx: -1,
+    stepRowCount: 0,
+    maxStepIdx: -1,
+    usedTokens: 0,
+    explicitLimitTokens: null,
+    latestModel: "unknown",
+    latestCtx3Buf: null,
+    lastCpStart: 0,
+    gmCompactedCount: 0,
+    ttftSec: 0,
+    streamingSec: 0,
+    ttftCalls: 0,
+    streamBlocks: 0,
+    streamOutputTokens: 0,
+    rawCalls: [],
+    userTurns: 0,
+    plannerSteps: 0,
+    toolRuns: 0,
+    checkpointSteps: 0,
+    toolIntervalsSec: [],
+    s15Timestamps: [],
+    toolsByS15: [],
+    prePlannerTools: { toolRuns: 0, toolIntervalsMs: [] },
+  };
+}
+
+function appendGmRows(acc, gmRows) {
+  for (const r of gmRows) {
+    acc.gmRowCount += 1;
+    const rowIdx = Number(r.idx);
+    if (Number.isFinite(rowIdx) && rowIdx > acc.maxGmIdx) {
+      acc.maxGmIdx = rowIdx;
+    }
+
+    const top = readFields(r.data, TOP_WANT);
+    if (!top[1]) continue;
+    const m = readFields(top[1], META_WANT);
+    const u = m[4] ? readFields(m[4], USAGE_WANT) : {};
+    const c9 = m[9] ? readFields(m[9], CTX_PARENT_WANT) : {};
+    const ctx = c9[10] ? readFields(c9[10], CTX_WANT) : {};
+
+    const inputTokens = Math.max(0, Number(u[2] || 0));
+    // CRITICAL: u[3] already equals u[9] + u[10] — never add u[9] onto u[3].
+    const outputTokens = Math.max(0, Number(u[3] || 0));
+    const cacheReadTokens = Math.max(0, Number(u[5] || 0));
+    const thinkingTokens = Math.max(0, Number(u[9] || 0));
+    const textOutputTokens =
+      u[10] !== undefined
+        ? Math.max(0, Number(u[10] || 0))
+        : Math.max(0, outputTokens - thinkingTokens);
+    const totalTokens = inputTokens + outputTokens + cacheReadTokens;
+
+    const ctxUsed = Number(ctx[1] || 0);
+    const ctxCap = Number(ctx[4] || 0);
+    const cpStart = Number(c9[1] || 0);
+    const modelName = decodeUtf8(m[19]) || "unknown";
+    if (modelName !== "unknown") {
+      acc.latestModel = modelName;
+    }
+
+    if (ctxCap > 0) acc.explicitLimitTokens = ctxCap;
+    if (cpStart > acc.lastCpStart) {
+      acc.gmCompactedCount += 1;
+      acc.lastCpStart = cpStart;
+    }
+    if (inputTokens + cacheReadTokens > 0) {
+      acc.usedTokens = inputTokens + cacheReadTokens;
+    } else if (ctxUsed > 0) {
+      acc.usedTokens = ctxUsed;
+    }
+    if (ctx[3] && ctx[3].length > 0) {
+      acc.latestCtx3Buf = Buffer.from(ctx[3]);
+    }
+
+    const ttft = m[11] ? decodeDuration(m[11]) : null;
+    const streaming = m[12] ? decodeDuration(m[12]) : null;
+    if (ttft !== null && ttft > 0) {
+      acc.ttftSec += ttft;
+      acc.ttftCalls += 1;
+    }
+    if (streaming !== null && streaming > 0) {
+      acc.streamingSec += streaming;
+      acc.streamBlocks += 1;
+      if (outputTokens > 0) acc.streamOutputTokens += outputTokens;
+    }
+
+    if (totalTokens > 0) {
+      const blobHash =
+        r.data && r.data.length > 0
+          ? crypto.createHash("sha256").update(r.data).digest("hex")
+          : "";
+      acc.rawCalls.push({
+        idx: Number.isFinite(rowIdx) ? rowIdx : 0,
+        blobHash,
+        model: modelName,
+        modelDisplayName: decodeUtf8(m[21]) || "",
+        inputTokens,
+        outputTokens,
+        cacheReadTokens,
+        thinkingTokens,
+        textOutputTokens,
+        totalTokens,
+        contextUsed: ctxUsed,
+        contextLimit: ctxCap > 0 ? ctxCap : acc.explicitLimitTokens,
+        cpStart,
+        ttftSec: ttft !== null && ttft > 0 ? ttft : 0,
+        streamingSec: streaming !== null && streaming > 0 ? streaming : 0,
+      });
+    }
+  }
+}
+
+function appendStepRows(acc, stepRows) {
+  for (const s of stepRows) {
+    acc.stepRowCount += 1;
+    const rowIdx = Number(s.idx);
+    if (Number.isFinite(rowIdx) && rowIdx > acc.maxStepIdx) {
+      acc.maxStepIdx = rowIdx;
+    }
+
+    if (s.step_type === STEP_USER_INPUT) {
+      acc.userTurns += 1;
+    } else if (s.step_type === STEP_PLANNER_RESPONSE) {
+      acc.plannerSteps += 1;
+      acc.s15Timestamps.push(extractStepTimestampMs(s.metadata));
+      acc.toolsByS15.push({ toolRuns: 0, toolIntervalsMs: [] });
+    } else if (s.step_type === STEP_CHECKPOINT) {
+      acc.checkpointSteps += 1;
+    } else if (s.step_type === STEP_TOOL_GENERIC) {
+      acc.toolRuns += 1;
+      const bucket =
+        acc.toolsByS15.length > 0
+          ? acc.toolsByS15[acc.toolsByS15.length - 1]
+          : acc.prePlannerTools;
+      bucket.toolRuns += 1;
+
+      if (s.metadata) {
+        const sm = readFields(s.metadata, STEP_TIME_WANT);
+        const tStart = decodeTimestamp(sm[1]);
+        const tEnd = decodeTimestamp(sm[8]) ?? decodeTimestamp(sm[32]);
+        if (tStart !== null && tEnd !== null && tEnd >= tStart && tEnd - tStart < 3600) {
+          acc.toolIntervalsSec.push([tStart, tEnd]);
+          const startMs = Math.round(tStart * 1000);
+          const endMs = Math.round(tEnd * 1000);
+          if (startMs >= MIN_VALID_MS && endMs <= MAX_VALID_MS) {
+            bucket.toolIntervalsMs.push([startMs, endMs]);
+          }
+        }
+      }
+    }
+  }
+}
+
+function finalizeAccumulator(acc, fallbackMtimeMs) {
+  const N = acc.rawCalls.length;
+  const M = acc.s15Timestamps.length;
+
+  const callToolBuckets = Array.from({ length: N }, () => ({
+    toolRuns: 0,
+    toolIntervalsMs: [],
+  }));
+  if (N > 0 && acc.prePlannerTools.toolRuns > 0) {
+    callToolBuckets[0].toolRuns += acc.prePlannerTools.toolRuns;
+    callToolBuckets[0].toolIntervalsMs.push(...acc.prePlannerTools.toolIntervalsMs);
+  }
+  if (N > 0 && M > 0) {
+    for (let m = 0; m < M; m++) {
+      const tb = acc.toolsByS15[m];
+      if (!tb || tb.toolRuns === 0) continue;
+      const targetIdx = M === N ? m : Math.min(N - 1, Math.floor((m * N) / M));
+      callToolBuckets[targetIdx].toolRuns += tb.toolRuns;
+      callToolBuckets[targetIdx].toolIntervalsMs.push(...tb.toolIntervalsMs);
+    }
+  }
+
+  const calls = new Array(N);
+  for (let i = 0; i < N; i++) {
+    let tsMs = null;
+    let timestampSource = "fallback";
+    if (M === N && M > 0) {
+      tsMs = acc.s15Timestamps[i];
+      if (tsMs !== null) timestampSource = "step15_exact";
+    } else if (M > 0) {
+      const mappedIdx = Math.min(M - 1, Math.floor((i * M) / N));
+      tsMs = acc.s15Timestamps[mappedIdx];
+      if (tsMs !== null) {
+        timestampSource = "step15_prop";
+      } else {
+        for (let offset = 1; offset < M; offset++) {
+          if (mappedIdx - offset >= 0 && acc.s15Timestamps[mappedIdx - offset] !== null) {
+            tsMs = acc.s15Timestamps[mappedIdx - offset];
+            timestampSource = "step15_nearest";
+            break;
+          }
+          if (mappedIdx + offset < M && acc.s15Timestamps[mappedIdx + offset] !== null) {
+            tsMs = acc.s15Timestamps[mappedIdx + offset];
+            timestampSource = "step15_nearest";
+            break;
+          }
+        }
+      }
+    }
+    if (tsMs === null) {
+      tsMs = fallbackMtimeMs;
+      timestampSource = "fallback";
+    }
+
+    const tb = callToolBuckets[i];
+    calls[i] = {
+      ...acc.rawCalls[i],
+      createdAtMs: tsMs,
+      timestampSource,
+      toolRuns: tb.toolRuns,
+      toolIntervalsMs: tb.toolIntervalsMs,
+    };
+  }
+
+  const compactedCount = Math.max(acc.gmCompactedCount, acc.checkpointSteps);
+  const toolTimeSec = sumMergedIntervals(acc.toolIntervalsSec);
+  const activeTimeSec = acc.ttftSec + acc.streamingSec + toolTimeSec;
+  const decodeTps =
+    acc.streamingSec > 0 && acc.streamOutputTokens > 0
+      ? Number((acc.streamOutputTokens / acc.streamingSec).toFixed(1))
+      : 0;
+
+  const hasExplicitLimit = acc.explicitLimitTokens !== null && acc.explicitLimitTokens > 0;
+  const limitTokens = hasExplicitLimit
+    ? acc.explicitLimitTokens
+    : acc.latestModel !== "unknown"
+      ? resolveModelInfo(acc.latestModel).contextWindow
+      : null;
+  const contextPct =
+    limitTokens && limitTokens > 0
+      ? Number(Math.min(100, (acc.usedTokens / limitTokens) * 100).toFixed(1))
+      : 0;
+
+  const metrics = {
+    usedTokens: acc.usedTokens,
+    limitTokens,
+    hasExplicitLimit,
+    contextPct,
+    composition: decodeCtx3Breakdown(acc.latestCtx3Buf, acc.usedTokens),
+    ttftSec: acc.ttftSec,
+    streamingSec: acc.streamingSec,
+    toolTimeSec,
+    activeTimeSec,
+    ttftCalls: acc.ttftCalls,
+    streamBlocks: acc.streamBlocks,
+    toolRuns: acc.toolRuns,
+    streamOutputTokens: acc.streamOutputTokens,
+    decodeTps,
+    compactedCount,
+    stepsCount: acc.plannerSteps + acc.toolRuns,
+    userTurns: acc.userTurns,
+  };
+
+  return {
+    calls,
+    metrics,
+    compactedCount,
+    step15Count: M,
+  };
+}
+
+function queryConvDbFull(db, fallbackMtimeMs) {
+  const tables = new Set(
+    db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map((t) => t.name)
+  );
+  const acc = createEmptyAccumulator();
+  if (tables.has("gen_metadata")) {
+    const gmRows = db.prepare("SELECT idx, data FROM gen_metadata ORDER BY idx ASC").all();
+    appendGmRows(acc, gmRows);
+  }
+  if (tables.has("steps")) {
+    const stepRows = db
+      .prepare("SELECT idx, step_type, metadata FROM steps ORDER BY idx ASC")
+      .all();
+    appendStepRows(acc, stepRows);
+  }
+  return { acc, parsed: finalizeAccumulator(acc, fallbackMtimeMs) };
+}
+
+function queryConvDbIncremental(db, prevAcc, fallbackMtimeMs) {
+  const tables = new Set(
+    db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map((t) => t.name)
+  );
+
+  let gmCnt = 0;
+  let maxGmIdx = -1;
+  if (tables.has("gen_metadata")) {
+    const row = db
+      .prepare("SELECT COUNT(*) AS cnt, COALESCE(MAX(idx), -1) AS maxIdx FROM gen_metadata")
+      .get();
+    gmCnt = Number(row?.cnt) || 0;
+    maxGmIdx = Number(row?.maxIdx ?? -1);
+  }
+
+  let stepCnt = 0;
+  let maxStepIdx = -1;
+  if (tables.has("steps")) {
+    const row = db
+      .prepare("SELECT COUNT(*) AS cnt, COALESCE(MAX(idx), -1) AS maxIdx FROM steps")
+      .get();
+    stepCnt = Number(row?.cnt) || 0;
+    maxStepIdx = Number(row?.maxIdx ?? -1);
+  }
+
+  if (gmCnt < prevAcc.gmRowCount || stepCnt < prevAcc.stepRowCount) {
+    return queryConvDbFull(db, fallbackMtimeMs);
+  }
+
+  // Clone mutable accumulator structures before appending delta rows.
+  const acc = {
+    ...prevAcc,
+    rawCalls: [...prevAcc.rawCalls],
+    toolIntervalsSec: [...prevAcc.toolIntervalsSec],
+    s15Timestamps: [...prevAcc.s15Timestamps],
+    toolsByS15: prevAcc.toolsByS15.map((b) => ({
+      toolRuns: b.toolRuns,
+      toolIntervalsMs: [...b.toolIntervalsMs],
+    })),
+    prePlannerTools: {
+      toolRuns: prevAcc.prePlannerTools.toolRuns,
+      toolIntervalsMs: [...prevAcc.prePlannerTools.toolIntervalsMs],
+    },
+  };
+
+  if (tables.has("gen_metadata") && maxGmIdx > prevAcc.maxGmIdx) {
+    const newGmRows = db
+      .prepare("SELECT idx, data FROM gen_metadata WHERE idx > ? ORDER BY idx ASC")
+      .all(prevAcc.maxGmIdx);
+    appendGmRows(acc, newGmRows);
+  }
+  if (tables.has("steps") && maxStepIdx > prevAcc.maxStepIdx) {
+    const newStepRows = db
+      .prepare("SELECT idx, step_type, metadata FROM steps WHERE idx > ? ORDER BY idx ASC")
+      .all(prevAcc.maxStepIdx);
+    appendStepRows(acc, newStepRows);
+  }
+
+  if (acc.gmRowCount !== gmCnt || acc.stepRowCount !== stepCnt) {
+    return queryConvDbFull(db, fallbackMtimeMs);
+  }
+
+  return { acc, parsed: finalizeAccumulator(acc, fallbackMtimeMs) };
+}
+
+function readConvDbEntry(dbPath) {
+  if (typeof dbPath !== "string" || !dbPath.trim()) return null;
+  const st = statSafe(dbPath);
+  if (!st || !st.isFile()) return null;
+
+  const fallbackMtimeMs = Math.round(st.mtimeMs || Date.now());
+  const rawBirth = Number(st.birthtimeMs);
+  const rawCtime = Number(st.ctimeMs);
+  const birthtimeMs =
+    Number.isFinite(rawBirth) && rawBirth > 0
+      ? Math.round(rawBirth)
+      : Number.isFinite(rawCtime) && rawCtime > 0
+        ? Math.round(rawCtime)
+        : fallbackMtimeMs;
+
+  const walSt = statSafe(`${dbPath}-wal`);
+  const walMtimeMs = walSt ? walSt.mtimeMs : 0;
+  const walSize = walSt ? walSt.size : 0;
+  const sig = `${birthtimeMs}:${st.mtimeMs}:${st.size}:${walMtimeMs}:${walSize}`;
+  const cached = convDbCache.get(dbPath);
+  if (cached && cached.sig === sig) {
+    setLruCache(dbPath, cached);
+    return cached.data;
+  }
+
+  let db = null;
+  let result = null;
+  try {
+    db = new DatabaseSync(dbPath, { readOnly: true });
+    result = cached?.acc
+      ? queryConvDbIncremental(db, cached.acc, fallbackMtimeMs)
+      : queryConvDbFull(db, fallbackMtimeMs);
+  } catch {
+    return cached?.data || null;
+  } finally {
+    if (db) {
+      try {
+        db.close();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  const convId = path.basename(dbPath, ".db");
+  const entry = {
+    conversationId: convId,
+    dbPath,
+    birthtimeMs,
+    mtimeMs: fallbackMtimeMs,
+    ...result.parsed,
+  };
+
+  setLruCache(dbPath, { sig, acc: result.acc, data: entry });
+  return entry;
+}
+
+/**
+ * Read all LLM call rows and metrics from a single conversation SQLite database.
+ */
+export function readConversationDbCalls(dbPath) {
+  return readConvDbEntry(dbPath);
+}
+
+/**
+ * Load all conversation SQLite parsed entries indexed by conversationId.
+ */
+export function loadAllConvDbEntries(antigravityDir = DEFAULT_ANTIGRAVITY_DIR) {
+  const result = new Map();
+  const convDir = path.join(antigravityDir, "conversations");
+  if (!fs.existsSync(convDir)) return result;
+
+  let entries = [];
+  try {
+    entries = fs.readdirSync(convDir, { withFileTypes: true });
+  } catch {
+    return result;
+  }
+
+  for (const entry of entries) {
+    if (!entry.isFile() || !entry.name.endsWith(".db") || entry.name.startsWith(".")) {
+      continue;
+    }
+    const convId = entry.name.slice(0, -3);
+    if (!convId) continue;
+    const dbPath = path.join(convDir, entry.name);
+    const parsed = readConvDbEntry(dbPath);
+    if (parsed) {
+      result.set(convId, parsed);
+    }
+  }
+  return result;
+}
+
+/**
+ * Load all conversation SQLite call arrays indexed by conversationId.
+ */
+export function loadAllConvDbCalls(antigravityDir = DEFAULT_ANTIGRAVITY_DIR) {
+  const result = new Map();
+  for (const [convId, entry] of loadAllConvDbEntries(antigravityDir).entries()) {
+    if (Array.isArray(entry.calls)) {
+      result.set(convId, entry.calls);
+    }
+  }
+  return result;
+}
+
+/**
+ * Load all conversation SQLite metrics indexed by conversationId.
+ */
+export function loadAllConvDbMetrics(antigravityDir = DEFAULT_ANTIGRAVITY_DIR) {
+  const result = new Map();
+  for (const [convId, entry] of loadAllConvDbEntries(antigravityDir).entries()) {
+    if (entry.metrics) {
+      result.set(convId, entry.metrics);
+    }
+  }
+  return result;
+}
+
+/**
+ * Read read-only conversation SQLite metrics (`gen_metadata` + `steps`), cached by mtime/size + WAL sig.
+ */
+export function readConversationDbMetrics(convId, options = {}) {
+  if (typeof convId !== "string" || !ID_RE.test(convId.trim())) {
+    return null;
+  }
+  const cleanId = convId.trim();
+  const antigravityDir = options.antigravityDir || DEFAULT_ANTIGRAVITY_DIR;
+  const dbPath = path.join(antigravityDir, "conversations", `${cleanId}.db`);
+  const entry = readConvDbEntry(dbPath);
+  return entry ? entry.metrics : null;
+}

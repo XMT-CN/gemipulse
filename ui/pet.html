@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GemiPulse</title>
+  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/pet.css" />
+</head>
+<body class="pet-body">
+  <div id="petStack" class="pet-stack">
+    <!-- Quota & Live Stats Popover (Collapsed by default) -->
+    <section id="quotaPopover" class="quota-popover hidden" aria-label="GemiPulse">
+      <header id="popoverHeader" class="popover-header">
+        <span class="popover-title">GemiPulse</span>
+        <div class="popover-header-actions">
+          <span id="popoverModeBadge" class="mode-badge mode-usage">本地实耗</span>
+          <button id="calibrateToggleBtn" class="icon-toggle-btn" type="button" title="校准官方 % 或调整模式" aria-label="校准设置">⚙</button>
+        </div>
+      </header>
+
+      <div id="popoverPools" class="pool-list"></div>
+
+      <!-- Unified 1-Screen 4-Row Quick-Calibration Form -->
+      <form id="calibrateDrawer" class="calibrate-drawer hidden">
+        <div class="cal-helper-row compact">
+          <span class="cal-helper-text">输入官方剩余 % 与重置时间，按费用 $ 自动扣减。</span>
+          <span id="calStaleBadge" class="stale-badge hidden">已超 12h</span>
+        </div>
+
+        <div class="cal-row">
+          <label class="cal-label" for="calPlanTierSelect">套餐参考</label>
+          <select id="calPlanTierSelect" class="cal-select">
+            <option value="ultra">Ultra</option>
+            <option value="pro">Pro</option>
+          </select>
+        </div>
+
+        <div class="cal-batch-grid">
+          <div class="cal-batch-head">
+            <span>额度池 / 窗口</span>
+            <span>剩余 %</span>
+            <span>重置时间</span>
+          </div>
+
+          <div class="cal-batch-row">
+            <span class="cal-batch-lbl">Gemini 5h</span>
+            <input id="calGem5hPct" class="cal-input tabular" type="number" min="0" max="100" step="0.1" value="100" aria-label="Gemini 5h 剩余百分比" />
+            <input id="calGem5hReset" class="cal-input tabular" type="text" placeholder="5h 0m" value="5h 0m" aria-label="Gemini 5h 重置时间" />
+          </div>
+
+          <div class="cal-batch-row">
+            <span class="cal-batch-lbl">Gemini 周</span>
+            <input id="calGem7dPct" class="cal-input tabular" type="number" min="0" max="100" step="0.1" value="100" aria-label="Gemini 周 剩余百分比" />
+            <input id="calGem7dReset" class="cal-input tabular" type="text" placeholder="7d 0h" value="7d 0h" aria-label="Gemini 周 重置时间" />
+          </div>
+
+          <div class="cal-batch-row">
+            <span class="cal-batch-lbl">Claude 5h</span>
+            <input id="calClaude5hPct" class="cal-input tabular" type="number" min="0" max="100" step="0.1" value="100" aria-label="Claude 5h 剩余百分比" />
+            <input id="calClaude5hReset" class="cal-input tabular" type="text" placeholder="5h 0m" value="5h 0m" aria-label="Claude 5h 重置时间" />
+          </div>
+
+          <div class="cal-batch-row">
+            <span class="cal-batch-lbl">Claude 周</span>
+            <input id="calClaude7dPct" class="cal-input tabular" type="number" min="0" max="100" step="0.1" value="100" aria-label="Claude 周 剩余百分比" />
+            <input id="calClaude7dReset" class="cal-input tabular" type="text" placeholder="7d 0h" value="7d 0h" aria-label="Claude 周 重置时间" />
+          </div>
+        </div>
+
+        <div class="cal-actions">
+          <span id="calStatus" class="cal-status"></span>
+          <button id="calResetBtn" class="btn-xs" type="button">恢复估算</button>
+          <button id="calSaveBtn" class="btn-xs primary" type="submit">对齐官方额度</button>
+        </div>
+      </form>
+
+      <div class="popover-footer-actions">
+        <button id="openInsightsBtn" class="btn-xs primary" type="button">打开 GemiPulse</button>
+        <button id="openStudioBtn" class="btn-xs" type="button">定制星灵</button>
+      </div>
+    </section>
+
+    <!-- Floating Control Bar (Hidden by default per P5) -->
+    <div id="controlBar" class="control-bar pill-hidden">
+      <button id="quotaPill" class="quota-pill" type="button" title="点击展开或收起实耗与额度详情">
+        <span id="pillUsageText" class="pill-usage-text hidden">今日 $0.00 · 0</span>
+        <span id="pillQuotaParts" class="pill-quota-parts">
+          <span id="pillPoolLabel" class="pill-pool-name">Gemini</span>
+          <span id="pill5hDot" class="pill-dot"></span>
+          <span class="pill-metric"><span class="lbl">5h</span> <span id="pill5hVal" class="val">--</span></span>
+          <span class="pill-sep">·</span>
+          <span id="pill7dDot" class="pill-dot"></span>
+          <span class="pill-metric"><span class="lbl">周</span> <span id="pill7dVal" class="val">--</span></span>
+        </span>
+      </button>
+
+      <button id="analyticsBtn" class="analytics-btn" type="button" title="打开 GemiPulse" aria-label="打开 GemiPulse">
+        <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+          <rect x="1.5" y="1.5" width="15" height="15" rx="3.2" fill="#f8fafc" fill-opacity="0.95" />
+          <rect x="4" y="8" width="2.5" height="6" rx="0.8" fill="#38bdf8" />
+          <rect x="7.75" y="4.5" width="2.5" height="9.5" rx="0.8" fill="#f43f5e" />
+          <rect x="11.5" y="6.5" width="2.5" height="7.5" rx="0.8" fill="#4ade80" />
+        </svg>
+      </button>
+    </div>
+
+    <!-- Contextual Speech Bubble above Pet -->
+    <div id="petSpeechBubble" class="pet-speech-bubble" role="status" aria-live="polite"></div>
+
+    <!-- Desktop Pet Stage -->
+    <div id="petStage" class="pet-stage" data-mood="idle" title="拖拽移动 · 摸头互动 · 双击打开 GemiPulse · 右键菜单">
+      <div id="petSkinHost" class="pet-skin-host"></div>
+      <div id="petFlightLayer" class="pet-flight-layer" aria-hidden="true"></div>
+      <button id="petTreatBtn" class="pet-treat-btn" type="button" title="投喂香蕉星糖" aria-label="投喂香蕉星糖">🍬</button>
+    </div>
+  </div>
+
+  <script src="/pet-skins.js" defer></script>
+  <script src="/pet-rig.js" defer></script>
+</body>
+</html>

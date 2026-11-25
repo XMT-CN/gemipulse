@@ -1,0 +1,775 @@
+import fs from "node:fs";
+import http from "node:http";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import {
+  DEFAULT_CONFIG_DIR,
+  calibrateQuota,
+  computeQuotaPools,
+} from "./quota.mjs";
+import {
+  DEFAULT_PETS_DIR,
+  deleteUserPetPack,
+  getPetAsset,
+  listPets,
+  loadPetSettings,
+  savePetSettings,
+  uploadPetPack,
+} from "./pet-store.mjs";
+import {
+  DEFAULT_ANTIGRAVITY_DIR,
+  computeAnalytics,
+  computePetState,
+  loadTelemetrySnapshot,
+  refreshTelemetryCache,
+} from "./telemetry.mjs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const DEFAULT_UI_DIR = path.resolve(__dirname, "..", "ui");
+
+const STATIC_MIME_TYPES = Object.freeze({
+  ".html": "text/html; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".mjs": "application/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".ico": "image/x-icon",
+});
+
+const CUSTOM_PET_CANDIDATES = Object.freeze([
+  { filename: "custom-pet.png", mime: "image/png" },
+  { filename: "custom-pet.gif", mime: "image/gif" },
+  { filename: "custom-pet.webp", mime: "image/webp" },
+  { filename: "custom-pet.svg", mime: "image/svg+xml" },
+]);
+
+const LOOPBACK_ORIGIN_RE = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i;
+const LOOPBACK_HOST_RE = /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i;
+
+export function isLoopbackOrigin(origin) {
+  if (!origin || typeof origin !== "string") return false;
+  return LOOPBACK_ORIGIN_RE.test(origin.trim());
+}
+
+function isAllowedHostHeader(hostHeader) {
+  if (!hostHeader || typeof hostHeader !== "string") return true;
+  return LOOPBACK_HOST_RE.test(hostHeader.trim());
+}
+
+function buildCorsHeaders(req) {
+  const origin = req?.headers?.origin;
+  const headers = {
+    "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type, X-Sidecar-Token",
+    Vary: "Origin",
+  };
+  if (origin && isLoopbackOrigin(origin)) {
+    headers["Access-Control-Allow-Origin"] = origin.trim();
+  }
+  return headers;
+}
+
+function sendJson(req, res, statusCode, payload) {
+  const body = JSON.stringify(payload);
+  res.writeHead(statusCode, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+    ...buildCorsHeaders(req),
+  });
+  res.end(body);
+}
+
+function readJsonBody(req, maxBytes = 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on("data", (chunk) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        reject(new Error("Request body too large"));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => {
+      const raw = Buffer.concat(chunks).toString("utf8").trim();
+      if (!raw) {
+        resolve({});
+        return;
+      }
+      try {
+        resolve(JSON.parse(raw));
+      } catch {
+        reject(new Error("Invalid JSON body"));
+      }
+    });
+    req.on("error", reject);
+  });
+}
+
+function stateSignature(state) {
+  return JSON.stringify({
+    pet: state.pet,
+    pill: state.pill,
+    pools: state.pools,
+    today: state.today,
+    last30d: state.last30d,
+    petSettings: state.petSettings,
+  });
+}
+
+function formatStateSseFrames(state) {
+  return `event: state\ndata: ${JSON.stringify(state)}\n\n`;
+}
+
+function parseCliArgs(argv) {
+  let port = 19527;
+  let host = "127.0.0.1";
+
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg.startsWith("--port=")) {
+      const parsed = Number.parseInt(arg.slice(7), 10);
+      if (Number.isInteger(parsed) && parsed >= 0 && parsed <= 65535) {
+        port = parsed;
+      }
+    } else if (arg === "--port" && i + 1 < argv.length) {
+      const parsed = Number.parseInt(argv[++i], 10);
+      if (Number.isInteger(parsed) && parsed >= 0 && parsed <= 65535) {
+        port = parsed;
+      }
+    } else if (arg.startsWith("--host=")) {
+      const val = arg.slice(7).trim();
+      if (val) host = val;
+    } else if (arg === "--host" && i + 1 < argv.length) {
+      const val = argv[++i].trim();
+      if (val) host = val;
+    }
+  }
+  return { port, host };
+}
+
+/**
+ * Create the local HTTP + SSE telemetry server without immediately binding a port.
+ */
+export function createAppServer(options = {}) {
+  const antigravityDir = options.antigravityDir || DEFAULT_ANTIGRAVITY_DIR;
+  const dbPath = options.dbPath;
+  const brainDir = options.brainDir;
+  const configDir = options.configDir || DEFAULT_CONFIG_DIR;
+  const uiDir = options.uiDir || DEFAULT_UI_DIR;
+  const petsDir = options.petsDir || DEFAULT_PETS_DIR;
+  const timeZone = options.timeZone;
+  const getNowMs = typeof options.getNowMs === "function" ? options.getNowMs : () => Date.now();
+  const ssePollMs = Number.isFinite(options.ssePollMs) ? options.ssePollMs : 2000;
+  const sseHeartbeatMs = Number.isFinite(options.sseHeartbeatMs) ? options.sseHeartbeatMs : 15000;
+
+  const startedAtMs = Date.now();
+  const sseClients = new Set();
+  let sharedPollTimer = null;
+  let sharedHeartbeatTimer = null;
+  let boundPort = 0;
+  let snapshotMemo = null;
+
+  function getSnapshot(nowMs, force = false) {
+    const wallNow = Date.now();
+    if (
+      !force &&
+      snapshotMemo &&
+      snapshotMemo.nowMs === nowMs &&
+      wallNow - snapshotMemo.wallMs < 350
+    ) {
+      return snapshotMemo.snapshot;
+    }
+    const snapshot = loadTelemetrySnapshot({
+      antigravityDir,
+      dbPath,
+      brainDir,
+      configDir,
+      timeZone,
+      nowMs,
+    });
+    snapshotMemo = { wallMs: wallNow, nowMs, snapshot };
+    return snapshot;
+  }
+
+  function invalidateMemo() {
+    snapshotMemo = null;
+  }
+
+  function buildState(force = false) {
+    const nowMs = getNowMs();
+    const snapshot = getSnapshot(nowMs, force);
+    const pools = computeQuotaPools(snapshot.allTurns, {
+      configDir,
+      nowMs,
+    });
+    const petState = computePetState(snapshot, pools, { nowMs, timeZone });
+    return {
+      ...petState,
+      petSettings: loadPetSettings(configDir),
+    };
+  }
+
+  function buildAnalytics(searchParams) {
+    const nowMs = getNowMs();
+    const snapshot = getSnapshot(nowMs, false);
+    const pools = computeQuotaPools(snapshot.allTurns, {
+      configDir,
+      nowMs,
+    });
+
+    return computeAnalytics(
+      {
+        view: searchParams.get("view") || "overview",
+        model: searchParams.get("model") || undefined,
+        session: searchParams.get("session") || undefined,
+        range: searchParams.get("range") || "today",
+        from: searchParams.get("from") || undefined,
+        to: searchParams.get("to") || undefined,
+        day: searchParams.get("day") || undefined,
+        workspace: searchParams.get("workspace") || undefined,
+        skill: searchParams.get("skill") || undefined,
+        command: searchParams.get("command") || undefined,
+        q: searchParams.get("q") || undefined,
+        sort: searchParams.get("sort") || undefined,
+        tab: searchParams.get("tab") || undefined,
+        page: searchParams.get("page") || undefined,
+        pageSize: searchParams.get("pageSize") || undefined,
+        tool: searchParams.get("tool") || undefined,
+      },
+      {
+        snapshot,
+        pools,
+        timeZone,
+        nowMs,
+      }
+    );
+  }
+
+  function stopSharedSseTimersIfIdle() {
+    if (sseClients.size > 0) return;
+    if (sharedPollTimer) {
+      clearInterval(sharedPollTimer);
+      sharedPollTimer = null;
+    }
+    if (sharedHeartbeatTimer) {
+      clearInterval(sharedHeartbeatTimer);
+      sharedHeartbeatTimer = null;
+    }
+  }
+
+  function ensureSharedSseTimers() {
+    if (sseClients.size === 0) return;
+    if (!sharedPollTimer) {
+      sharedPollTimer = setInterval(() => {
+        if (sseClients.size === 0) {
+          stopSharedSseTimersIfIdle();
+          return;
+        }
+        try {
+          const nextState = buildState(true);
+          const sig = stateSignature(nextState);
+          let frames = null;
+          for (const client of sseClients) {
+            if (client.res.writableEnded) continue;
+            if (client.lastSig !== sig) {
+              client.lastSig = sig;
+              if (!frames) frames = formatStateSseFrames(nextState);
+              try {
+                client.res.write(frames);
+              } catch {
+                // Closed connection cleaned up on close event
+              }
+            }
+          }
+        } catch {
+          // Keep shared SSE loop resilient against transient FS reads
+        }
+      }, ssePollMs);
+      sharedPollTimer.unref?.();
+    }
+
+    if (!sharedHeartbeatTimer) {
+      sharedHeartbeatTimer = setInterval(() => {
+        if (sseClients.size === 0) {
+          stopSharedSseTimersIfIdle();
+          return;
+        }
+        for (const client of sseClients) {
+          if (client.res.writableEnded) continue;
+          try {
+            client.res.write(": heartbeat\n\n");
+          } catch {
+            // Ignore write error on closing socket
+          }
+        }
+      }, sseHeartbeatMs);
+      sharedHeartbeatTimer.unref?.();
+    }
+  }
+
+  function broadcastState(state) {
+    if (sseClients.size === 0) return;
+    const sig = stateSignature(state);
+    const frames = formatStateSseFrames(state);
+    for (const client of sseClients) {
+      if (client.res.writableEnded) continue;
+      client.lastSig = sig;
+      try {
+        client.res.write(frames);
+      } catch {
+        // Closed connection will be cleaned up on close event
+      }
+    }
+  }
+
+  function broadcastPetSettings(settings) {
+    if (sseClients.size === 0) return;
+    const frame = `event: pet-settings\ndata: ${JSON.stringify({ settings })}\n\n`;
+    for (const client of sseClients) {
+      if (client.res.writableEnded) continue;
+      try {
+        client.res.write(frame);
+      } catch {
+        // Closed connection will be cleaned up on close event
+      }
+    }
+  }
+
+  function serveStatic(req, reqPath, res) {
+    const targetRel = reqPath === "/" ? "pet.html" : reqPath.replace(/^\/+/, "");
+    const resolvedUiDir = path.resolve(uiDir);
+    const resolvedFile = path.resolve(resolvedUiDir, targetRel);
+    if (
+      resolvedFile !== resolvedUiDir &&
+      !resolvedFile.startsWith(`${resolvedUiDir}${path.sep}`)
+    ) {
+      sendJson(req, res, 403, { ok: false, error: "Forbidden" });
+      return;
+    }
+
+    if (!fs.existsSync(resolvedFile)) {
+      sendJson(req, res, 404, { ok: false, error: "Not found" });
+      return;
+    }
+    let stat;
+    try {
+      stat = fs.statSync(resolvedFile);
+    } catch {
+      sendJson(req, res, 404, { ok: false, error: "Not found" });
+      return;
+    }
+    if (!stat.isFile()) {
+      sendJson(req, res, 404, { ok: false, error: "Not found" });
+      return;
+    }
+
+    const ext = path.extname(resolvedFile).toLowerCase();
+    const contentType = STATIC_MIME_TYPES[ext] || "application/octet-stream";
+    const data = fs.readFileSync(resolvedFile);
+    res.writeHead(200, {
+      "Content-Type": contentType,
+      "Cache-Control": "no-cache",
+    });
+    res.end(data);
+  }
+
+  function serveCustomPet(req, res) {
+    for (const candidate of CUSTOM_PET_CANDIDATES) {
+      const filePath = path.join(configDir, candidate.filename);
+      if (fs.existsSync(filePath)) {
+        try {
+          const data = fs.readFileSync(filePath);
+          res.writeHead(200, {
+            "Content-Type": candidate.mime,
+            "Cache-Control": "no-store",
+            ...buildCorsHeaders(req),
+          });
+          res.end(data);
+          return;
+        } catch {
+          // Try next candidate
+        }
+      }
+    }
+    sendJson(req, res, 404, { ok: false, error: "No custom pet image found" });
+  }
+
+  function handleSse(req, res) {
+    res.writeHead(200, {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-cache, no-transform",
+      Connection: "keep-alive",
+      ...buildCorsHeaders(req),
+    });
+    if (typeof res.flushHeaders === "function") {
+      res.flushHeaders();
+    }
+
+    const initialState = buildState(false);
+    const client = {
+      res,
+      lastSig: stateSignature(initialState),
+    };
+    sseClients.add(client);
+    res.write(formatStateSseFrames(initialState));
+    ensureSharedSseTimers();
+
+    client.cleanup = () => {
+      sseClients.delete(client);
+      stopSharedSseTimersIfIdle();
+    };
+
+    req.on("close", () => {
+      client.cleanup();
+    });
+  }
+
+  const server = http.createServer(async (req, res) => {
+    if (!isAllowedHostHeader(req.headers.host)) {
+      sendJson(req, res, 403, { ok: false, error: "Forbidden host" });
+      return;
+    }
+
+    const origin = req.headers.origin;
+    if (origin && !isLoopbackOrigin(origin)) {
+      sendJson(req, res, 403, { ok: false, error: "Forbidden cross-origin request" });
+      return;
+    }
+
+    const url = new URL(req.url || "/", `http://${req.headers.host || "127.0.0.1"}`);
+    const pathname = url.pathname;
+    const method = (req.method || "GET").toUpperCase();
+
+    if (method === "OPTIONS") {
+      res.writeHead(204, buildCorsHeaders(req));
+      res.end();
+      return;
+    }
+
+    try {
+      if (method === "GET" && pathname === "/favicon.ico") {
+        res.writeHead(204, {
+          "Cache-Control": "public, max-age=86400",
+        });
+        res.end();
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/health") {
+        sendJson(req, res, 200, {
+          ok: true,
+          port: boundPort,
+          uptimeMs: Math.max(0, Date.now() - startedAtMs),
+        });
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/custom-pet") {
+        serveCustomPet(req, res);
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/pets") {
+        sendJson(req, res, 200, { ok: true, pets: listPets({ petsDir, configDir }) });
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/pet-asset") {
+        const packId = url.searchParams.get("id") || "";
+        const fileName = url.searchParams.get("file") || "";
+        try {
+          const asset = getPetAsset(packId, fileName, { petsDir, configDir });
+          if (!asset) {
+            sendJson(req, res, 404, { ok: false, error: "Pet asset not found" });
+            return;
+          }
+          res.writeHead(200, {
+            "Content-Type": asset.mime,
+            "Cache-Control": "no-cache",
+            ...buildCorsHeaders(req),
+          });
+          res.end(asset.data);
+        } catch (err) {
+          sendJson(req, res, err?.statusCode || 400, { ok: false, error: err?.message || "Invalid asset request" });
+        }
+        return;
+      }
+
+      if (method === "GET" && pathname.startsWith("/api/pets/")) {
+        const assetMatch = pathname.match(/^\/api\/pets\/([^/]+)\/assets\/(.+)$/);
+        if (!assetMatch) {
+          sendJson(req, res, 404, { ok: false, error: "Not found" });
+          return;
+        }
+        let packId;
+        let fileName;
+        try {
+          packId = decodeURIComponent(assetMatch[1]);
+          fileName = decodeURIComponent(assetMatch[2]);
+        } catch {
+          sendJson(req, res, 400, { ok: false, error: "Invalid pet asset path" });
+          return;
+        }
+        try {
+          const asset = getPetAsset(packId, fileName, { petsDir, configDir });
+          if (!asset) {
+            sendJson(req, res, 404, { ok: false, error: "Pet asset not found" });
+            return;
+          }
+          res.writeHead(200, {
+            "Content-Type": asset.mime,
+            "Cache-Control": "no-cache",
+            ...buildCorsHeaders(req),
+          });
+          res.end(asset.data);
+        } catch (err) {
+          sendJson(req, res, err?.statusCode || 400, { ok: false, error: err?.message || "Invalid asset request" });
+        }
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/pet-settings") {
+        sendJson(req, res, 200, { ok: true, settings: loadPetSettings(configDir) });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/pet-settings") {
+        let body;
+        try {
+          body = await readJsonBody(req);
+        } catch (err) {
+          sendJson(req, res, 400, { ok: false, error: err.message });
+          return;
+        }
+        try {
+          const settings = savePetSettings(body, configDir);
+          broadcastPetSettings(settings);
+          broadcastState(buildState(false));
+          sendJson(req, res, 200, { ok: true, settings });
+        } catch (err) {
+          sendJson(req, res, err?.statusCode || 400, { ok: false, error: err?.message || "Invalid pet settings" });
+        }
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/pets/upload") {
+        let body;
+        try {
+          body = await readJsonBody(req, 10 * 1024 * 1024);
+        } catch (err) {
+          const status = err?.message === "Request body too large" ? 413 : 400;
+          sendJson(req, res, status, { ok: false, error: err.message });
+          return;
+        }
+        try {
+          const result = uploadPetPack(body, { petsDir, configDir });
+          broadcastPetSettings(result.settings);
+          broadcastState(buildState(false));
+          sendJson(req, res, 200, { ok: true, pet: result.pet, settings: result.settings });
+        } catch (err) {
+          sendJson(req, res, err?.statusCode || 400, { ok: false, error: err?.message || "Failed to upload pet pack" });
+        }
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/pets/delete") {
+        let body;
+        try {
+          body = await readJsonBody(req);
+        } catch (err) {
+          sendJson(req, res, 400, { ok: false, error: err.message });
+          return;
+        }
+        try {
+          const settings = deleteUserPetPack(body?.id, { petsDir, configDir });
+          broadcastPetSettings(settings);
+          broadcastState(buildState(false));
+          sendJson(req, res, 200, { ok: true, settings });
+        } catch (err) {
+          sendJson(req, res, err?.statusCode || 400, { ok: false, error: err?.message || "Failed to delete pet pack" });
+        }
+        return;
+      }
+
+      if (method === "DELETE" && pathname.startsWith("/api/pets/")) {
+        const delMatch = pathname.match(/^\/api\/pets\/([^/]+)$/);
+        if (!delMatch) {
+          sendJson(req, res, 404, { ok: false, error: "Not found" });
+          return;
+        }
+        let packId;
+        try {
+          packId = decodeURIComponent(delMatch[1]);
+        } catch {
+          sendJson(req, res, 400, { ok: false, error: "Invalid pet pack id" });
+          return;
+        }
+        try {
+          const settings = deleteUserPetPack(packId, { petsDir, configDir });
+          broadcastPetSettings(settings);
+          broadcastState(buildState(false));
+          sendJson(req, res, 200, { ok: true, settings });
+        } catch (err) {
+          sendJson(req, res, err?.statusCode || 400, { ok: false, error: err?.message || "Failed to delete pet pack" });
+        }
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/state") {
+        sendJson(req, res, 200, buildState(false));
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/analytics") {
+        sendJson(req, res, 200, buildAnalytics(url.searchParams));
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/quota/calibrate") {
+        let body;
+        try {
+          body = await readJsonBody(req);
+        } catch (err) {
+          sendJson(req, res, 400, { ok: false, error: err.message });
+          return;
+        }
+        const nowMs = getNowMs();
+        const snapshot = getSnapshot(nowMs, false);
+        calibrateQuota(body, { configDir, nowMs, allTurns: snapshot.allTurns });
+        invalidateMemo();
+        const nextState = buildState(true);
+        broadcastState(nextState);
+        sendJson(req, res, 200, nextState);
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/refresh") {
+        refreshTelemetryCache();
+        invalidateMemo();
+        const nextState = buildState(true);
+        broadcastState(nextState);
+        sendJson(req, res, 200, { ok: true });
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/events") {
+        handleSse(req, res);
+        return;
+      }
+
+      if (method === "GET") {
+        serveStatic(req, pathname, res);
+        return;
+      }
+
+      sendJson(req, res, 404, { ok: false, error: "Not found" });
+    } catch (err) {
+      sendJson(req, res, 500, { ok: false, error: err?.message || "Internal server error" });
+    }
+  });
+
+  function cleanupAllSse() {
+    for (const client of [...sseClients]) {
+      client.cleanup?.();
+      if (!client.res.writableEnded) {
+        try {
+          client.res.end();
+        } catch {
+          // ignore
+        }
+      }
+    }
+    stopSharedSseTimersIfIdle();
+  }
+
+  server.on("close", cleanupAllSse);
+
+  return {
+    server,
+    getBoundPort: () => boundPort,
+    setBoundPort: (p) => {
+      boundPort = p;
+    },
+    closeAllSse: cleanupAllSse,
+  };
+}
+
+function listenOnce(server, port, host) {
+  return new Promise((resolve, reject) => {
+    const onError = (err) => {
+      server.off("listening", onListening);
+      reject(err);
+    };
+    const onListening = () => {
+      server.off("error", onError);
+      resolve(server.address());
+    };
+    server.once("error", onError);
+    server.once("listening", onListening);
+    server.listen(port, host);
+  });
+}
+
+/**
+ * Start the HTTP + SSE telemetry server, falling back to ephemeral port 0 if EADDRINUSE.
+ */
+export async function startServer(options = {}) {
+  const host = options.host || "127.0.0.1";
+  const requestedPort = Number.isInteger(options.port) ? options.port : 19527;
+  const app = createAppServer(options);
+
+  let address;
+  try {
+    address = await listenOnce(app.server, requestedPort, host);
+  } catch (err) {
+    if (err?.code === "EADDRINUSE" && requestedPort !== 0) {
+      address = await listenOnce(app.server, 0, host);
+    } else {
+      throw err;
+    }
+  }
+
+  const actualPort = typeof address === "object" && address ? address.port : requestedPort;
+  app.setBoundPort(actualPort);
+
+  return {
+    server: app.server,
+    host,
+    port: actualPort,
+    url: `http://${host}:${actualPort}`,
+    close: async () => {
+      app.closeAllSse();
+      await new Promise((resolve) => app.server.close(() => resolve()));
+    },
+  };
+}
+
+function isExecutedDirectly() {
+  if (!process.argv[1]) return false;
+  try {
+    const entryReal = fs.realpathSync(process.argv[1]);
+    return import.meta.url === pathToFileURL(entryReal).href;
+  } catch {
+    return false;
+  }
+}
+
+if (isExecutedDirectly()) {
+  const { port, host } = parseCliArgs(process.argv.slice(2));
+  const instance = await startServer({ port, host });
+  process.stdout.write(`READY ${instance.url}\n`);
+
+  const shutdown = async () => {
+    await instance.close();
+    process.exit(0);
+  };
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+}

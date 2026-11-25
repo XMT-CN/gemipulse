@@ -1,0 +1,1192 @@
+import fs from "node:fs";
+import path from "node:path";
+import { DEFAULT_CONFIG_DIR, ensureMigratedConfigDir } from "./config-dir.mjs";
+import { listPools, resolveModelInfo } from "./model-catalog.mjs";
+import { estimateTurnCostUsd, loadPricingTable } from "./pricing.mjs";
+
+export { DEFAULT_CONFIG_DIR };
+
+export const FIVE_HOUR_MS = 5 * 3600_000;
+export const WEEKLY_MS = 7 * 86400_000;
+export const STALE_CALIBRATION_MS = 12 * 3600_000;
+
+export const DEFAULT_POOL_BUDGETS = Object.freeze({
+  gemini: Object.freeze({
+    fiveHourBudgetTokens: 250_000_000,
+    weeklyBudgetTokens: 2_000_000_000,
+  }),
+  claudeGpt: Object.freeze({
+    fiveHourBudgetTokens: 80_000_000,
+    weeklyBudgetTokens: 600_000_000,
+  }),
+});
+
+export const PLAN_TIERS = Object.freeze(["ultra", "pro"]);
+export const DEFAULT_PLAN_TIER = "ultra";
+
+export const PLAN_TIER_USD_PRESETS = Object.freeze({
+  ultra: Object.freeze({
+    gemini: Object.freeze({ fiveHourBudgetUsd: 200, weeklyBudgetUsd: 780 }),
+    claudeGpt: Object.freeze({ fiveHourBudgetUsd: 52, weeklyBudgetUsd: 105 }),
+  }),
+  pro: Object.freeze({
+    gemini: Object.freeze({ fiveHourBudgetUsd: 40, weeklyBudgetUsd: 160 }),
+    claudeGpt: Object.freeze({ fiveHourBudgetUsd: 12, weeklyBudgetUsd: 25 }),
+  }),
+});
+
+export const DEFAULT_POOL_USD_BUDGETS = PLAN_TIER_USD_PRESETS.ultra;
+
+const LEGACY_DEFAULT_USD_BUDGETS = new Set([35, 260, 25, 180]);
+
+export function normalizePlanTier(rawTier) {
+  if (typeof rawTier !== "string") return DEFAULT_PLAN_TIER;
+  const clean = rawTier.trim().toLowerCase();
+  return PLAN_TIERS.includes(clean) ? clean : DEFAULT_PLAN_TIER;
+}
+
+function getTierPoolBudgets(planTier, poolId) {
+  const tier = normalizePlanTier(planTier);
+  const preset = PLAN_TIER_USD_PRESETS[tier] || PLAN_TIER_USD_PRESETS.ultra;
+  return preset[poolId] || preset.gemini;
+}
+
+function round1(num) {
+  return Number(num.toFixed(1));
+}
+
+function clamp(num, min, max) {
+  return Math.min(max, Math.max(min, num));
+}
+
+function getTurnCostUsd(turn, pricingTable) {
+  if (Number.isFinite(turn?.costUsd) && turn.costUsd >= 0) {
+    return turn.costUsd;
+  }
+  return estimateTurnCostUsd(turn, pricingTable);
+}
+
+function measureRollingWindow(poolTurns, windowMs, nowMs, pricingTable) {
+  const windowStart = nowMs - windowMs;
+  let usedTokens = 0;
+  let usedCostUsd = 0;
+  let turns = 0;
+  let oldestTurnMs = 0;
+
+  for (const t of poolTurns) {
+    if (t.createdAtMs > windowStart && t.createdAtMs <= nowMs) {
+      usedTokens += Math.max(0, Number(t.totalTokens) || 0);
+      usedCostUsd += getTurnCostUsd(t, pricingTable);
+      turns += 1;
+      if (oldestTurnMs === 0 || t.createdAtMs < oldestTurnMs) {
+        oldestTurnMs = t.createdAtMs;
+      }
+    }
+  }
+
+  return {
+    usedTokens,
+    usedCostUsd,
+    turns,
+    oldestTurnMs,
+  };
+}
+
+/**
+ * Format a remaining millisecond duration as "6d 18h", "4h 42m", or "15m".
+ */
+export function formatResetIn(diffMs) {
+  if (!Number.isFinite(diffMs) || diffMs <= 0) return "0m";
+  const dayMs = 86400_000;
+  const hourMs = 3600_000;
+  const minMs = 60_000;
+
+  if (diffMs >= dayMs) {
+    const days = Math.floor(diffMs / dayMs);
+    const hours = Math.floor((diffMs % dayMs) / hourMs);
+    return `${days}d ${hours}h`;
+  }
+  if (diffMs >= hourMs) {
+    const hours = Math.floor(diffMs / hourMs);
+    const mins = Math.floor((diffMs % hourMs) / minMs);
+    return `${hours}h ${mins}m`;
+  }
+  const mins = Math.max(1, Math.ceil(diffMs / minMs));
+  return `${mins}m`;
+}
+
+function parseDurationTextMs(text) {
+  if (typeof text !== "string" || !text.trim()) return null;
+  let totalMs = 0;
+  let matched = false;
+  const regex = /(\d+(?:\.\d+)?)\s*(d|天|h|小时|hr|hrs|m|分|分钟|min|mins)\b/gi;
+  let match;
+  while ((match = regex.exec(text)) !== null) {
+    matched = true;
+    const val = Number(match[1]);
+    const unit = match[2].toLowerCase();
+    if (unit === "d" || unit === "天") totalMs += val * 86400_000;
+    else if (unit === "h" || unit === "小时" || unit === "hr" || unit === "hrs") totalMs += val * 3600_000;
+    else totalMs += val * 60_000;
+  }
+  return matched ? Math.round(totalMs) : null;
+}
+
+function resolveResetAtIso(input, nowMs, defaultWindowMs) {
+  if (input?.resetAt) {
+    const ms = typeof input.resetAt === "number" ? input.resetAt : Date.parse(input.resetAt);
+    if (Number.isFinite(ms) && ms > 0) {
+      return new Date(ms).toISOString();
+    }
+  }
+  if (Number.isFinite(Number(input?.resetInMinutes)) && input.resetInMinutes !== "" && input.resetInMinutes !== null) {
+    return new Date(nowMs + Math.max(1, Number(input.resetInMinutes)) * 60_000).toISOString();
+  }
+  if (Number.isFinite(Number(input?.resetInHours)) && input.resetInHours !== "" && input.resetInHours !== null) {
+    return new Date(nowMs + Math.max(0.02, Number(input.resetInHours)) * 3600_000).toISOString();
+  }
+  if (Number.isFinite(Number(input?.resetInDays)) && input.resetInDays !== "" && input.resetInDays !== null) {
+    return new Date(nowMs + Math.max(0.01, Number(input.resetInDays)) * 86400_000).toISOString();
+  }
+  if (typeof input?.resetInText === "string") {
+    const parsedMs = parseDurationTextMs(input.resetInText);
+    if (parsedMs !== null && parsedMs > 0) {
+      return new Date(nowMs + parsedMs).toISOString();
+    }
+  }
+  return new Date(nowMs + defaultWindowMs).toISOString();
+}
+
+function createDefaultPoolConfig(poolId, planTier = DEFAULT_PLAN_TIER) {
+  const defaults = DEFAULT_POOL_BUDGETS[poolId] || DEFAULT_POOL_BUDGETS.gemini;
+  const usdDefaults = getTierPoolBudgets(planTier, poolId);
+  return {
+    mode: "usage",
+    fiveHour: {
+      budgetTokens: defaults.fiveHourBudgetTokens,
+      budgetUsd: usdDefaults.fiveHourBudgetUsd,
+      customBudgetUsd: false,
+      deductBy: "usd",
+      anchorAt: null,
+      remainingPct: null,
+      resetAt: null,
+    },
+    weekly: {
+      budgetTokens: defaults.weeklyBudgetTokens,
+      budgetUsd: usdDefaults.weeklyBudgetUsd,
+      customBudgetUsd: false,
+      deductBy: "usd",
+      anchorAt: null,
+      remainingPct: null,
+      resetAt: null,
+    },
+  };
+}
+
+function normalizePoolConfig(poolId, rawPool, planTier = DEFAULT_PLAN_TIER) {
+  const base = createDefaultPoolConfig(poolId, planTier);
+  if (!rawPool || typeof rawPool !== "object") return base;
+
+  const hasAnchorOrPct =
+    Boolean(rawPool.fiveHour?.anchorAt) ||
+    Boolean(rawPool.weekly?.anchorAt) ||
+    (rawPool.fiveHour?.remainingPct !== null && rawPool.fiveHour?.remainingPct !== undefined) ||
+    (rawPool.weekly?.remainingPct !== null && rawPool.weekly?.remainingPct !== undefined);
+
+  let mode = "usage";
+  if (rawPool.mode === "calibrated") {
+    mode = "calibrated";
+  } else if (rawPool.mode === "budget") {
+    mode = hasAnchorOrPct || rawPool.explicitBudget === true ? "budget" : "usage";
+  } else if (rawPool.mode === "usage") {
+    mode = "usage";
+  }
+
+  const normalizeWin = (winRaw, defWin) => {
+    const budget = Number(winRaw?.budgetTokens);
+    const budgetUsdRaw = Number(winRaw?.budgetUsd);
+    const hasBudgetUsd = Number.isFinite(budgetUsdRaw) && budgetUsdRaw > 0;
+    const isCustomUsd =
+      hasBudgetUsd &&
+      (winRaw?.customBudgetUsd === true ||
+        (winRaw?.customBudgetUsd !== false &&
+          budgetUsdRaw !== defWin.budgetUsd &&
+          !LEGACY_DEFAULT_USD_BUDGETS.has(budgetUsdRaw)));
+    const hasCustomTokenBudget =
+      Number.isFinite(budget) && budget > 0 && Math.round(budget) !== defWin.budgetTokens;
+    const rem = winRaw?.remainingPct;
+    const deductBy =
+      winRaw?.deductBy === "tokens" ||
+      (winRaw?.deductBy !== "usd" && !hasBudgetUsd && (hasCustomTokenBudget || rem != null))
+        ? "tokens"
+        : "usd";
+
+    return {
+      budgetTokens: Number.isFinite(budget) && budget > 0 ? Math.round(budget) : defWin.budgetTokens,
+      budgetUsd: isCustomUsd ? Number(budgetUsdRaw) : defWin.budgetUsd,
+      customBudgetUsd: Boolean(isCustomUsd),
+      deductBy,
+      anchorAt: typeof winRaw?.anchorAt === "string" && winRaw.anchorAt ? winRaw.anchorAt : null,
+      remainingPct:
+        rem !== null && rem !== undefined && Number.isFinite(Number(rem))
+          ? round1(clamp(Number(rem), 0, 100))
+          : null,
+      resetAt: typeof winRaw?.resetAt === "string" && winRaw.resetAt ? winRaw.resetAt : null,
+    };
+  };
+
+  const out = {
+    mode,
+    fiveHour: normalizeWin(rawPool.fiveHour, base.fiveHour),
+    weekly: normalizeWin(rawPool.weekly, base.weekly),
+  };
+  if (mode === "budget" && rawPool.explicitBudget === true) {
+    out.explicitBudget = true;
+  }
+  return out;
+}
+
+/**
+ * Load persistent quota_config.json (or defaults if not yet created).
+ */
+export function loadQuotaConfig(configDir = DEFAULT_CONFIG_DIR) {
+  ensureMigratedConfigDir(configDir);
+  const configPath = path.join(configDir, "quota_config.json");
+  let raw = null;
+  if (fs.existsSync(configPath)) {
+    try {
+      raw = JSON.parse(fs.readFileSync(configPath, "utf8"));
+    } catch {
+      raw = null;
+    }
+  }
+
+  const planTier = normalizePlanTier(raw?.planTier);
+  return {
+    version: 1,
+    planTier,
+    updatedAt: typeof raw?.updatedAt === "string" ? raw.updatedAt : null,
+    pools: {
+      gemini: normalizePoolConfig("gemini", raw?.pools?.gemini, planTier),
+      claudeGpt: normalizePoolConfig("claudeGpt", raw?.pools?.claudeGpt, planTier),
+    },
+  };
+}
+
+function normalizeSnapshotWindow(winRaw, defaultBudget, defaultBudgetUsd, nowMs, defaultWindowMs, windowLabel) {
+  if (!winRaw || typeof winRaw !== "object") return null;
+  const rawRem = Number(winRaw.remainingPct);
+  const rawUsed = Number(winRaw.usedPct);
+  const budgetTokens =
+    Number.isFinite(Number(winRaw.budgetTokens)) && Number(winRaw.budgetTokens) > 0
+      ? Math.round(Number(winRaw.budgetTokens))
+      : defaultBudget;
+  const budgetUsd =
+    Number.isFinite(Number(winRaw.budgetUsd)) && Number(winRaw.budgetUsd) > 0
+      ? Number(winRaw.budgetUsd)
+      : defaultBudgetUsd;
+
+  let remainingPct;
+  if (Number.isFinite(rawRem)) {
+    remainingPct = round1(clamp(rawRem, 0, 100));
+  } else if (Number.isFinite(rawUsed)) {
+    remainingPct = round1(clamp(100 - rawUsed, 0, 100));
+  } else {
+    return null;
+  }
+
+  const usedPct = round1(100 - remainingPct);
+  const hasExplicitUsedTokens =
+    Number.isFinite(Number(winRaw.usedTokens)) && Number(winRaw.usedTokens) >= 0;
+  const usedTokens = hasExplicitUsedTokens
+    ? Math.round(Number(winRaw.usedTokens))
+    : Math.round((usedPct / 100) * budgetTokens);
+
+  const hasExplicitCost =
+    Number.isFinite(Number(winRaw.usedCostUsd)) && Number(winRaw.usedCostUsd) >= 0;
+  const hasExplicitTurns =
+    Number.isFinite(Number(winRaw.turns)) && Number(winRaw.turns) >= 0;
+
+  const resetMs = winRaw.resetAt ? Date.parse(winRaw.resetAt) : NaN;
+  const hasValidResetAt = Number.isFinite(resetMs) && resetMs > 0;
+  const resetAt = hasValidResetAt
+    ? new Date(resetMs).toISOString()
+    : new Date(nowMs + defaultWindowMs).toISOString();
+  const resetInText = hasValidResetAt
+    ? formatResetIn(resetMs - nowMs)
+    : typeof winRaw.resetInText === "string" && winRaw.resetInText.trim()
+      ? winRaw.resetInText.trim()
+      : formatResetIn(defaultWindowMs);
+
+  return {
+    remainingPct,
+    usedPct,
+    usedTokens,
+    usedCostUsd: hasExplicitCost ? Number(winRaw.usedCostUsd) : null,
+    turns: hasExplicitTurns ? Math.round(Number(winRaw.turns)) : null,
+    budgetTokens,
+    budgetUsd,
+    windowLabel,
+    resetAt,
+    resetInText,
+    _hasExplicitUsedTokens: hasExplicitUsedTokens,
+  };
+}
+
+/**
+ * Load optional external quota_snapshot.json if present and valid.
+ */
+export function loadQuotaSnapshot(configDir = DEFAULT_CONFIG_DIR, nowMs = Date.now()) {
+  ensureMigratedConfigDir(configDir);
+  const snapshotPath = path.join(configDir, "quota_snapshot.json");
+  if (!fs.existsSync(snapshotPath)) return null;
+
+  let raw;
+  try {
+    raw = JSON.parse(fs.readFileSync(snapshotPath, "utf8"));
+  } catch {
+    return null;
+  }
+  if (!raw || typeof raw !== "object") return null;
+
+  const mapById = new Map();
+  if (Array.isArray(raw.pools)) {
+    for (const p of raw.pools) {
+      if (p?.id) mapById.set(p.id, p);
+    }
+  } else if (raw.pools && typeof raw.pools === "object") {
+    for (const [id, p] of Object.entries(raw.pools)) {
+      mapById.set(id, p);
+    }
+  } else {
+    if (raw.gemini) mapById.set("gemini", raw.gemini);
+    if (raw.claudeGpt) mapById.set("claudeGpt", raw.claudeGpt);
+  }
+
+  const result = new Map();
+  for (const poolDef of listPools()) {
+    const entry = mapById.get(poolDef.id);
+    if (!entry) continue;
+    const defaults = DEFAULT_POOL_BUDGETS[poolDef.id];
+    const usdDefaults = DEFAULT_POOL_USD_BUDGETS[poolDef.id];
+    const fiveHour = normalizeSnapshotWindow(
+      entry.fiveHour,
+      defaults.fiveHourBudgetTokens,
+      usdDefaults.fiveHourBudgetUsd,
+      nowMs,
+      FIVE_HOUR_MS,
+      "5h"
+    );
+    const weekly = normalizeSnapshotWindow(
+      entry.weekly,
+      defaults.weeklyBudgetTokens,
+      usdDefaults.weeklyBudgetUsd,
+      nowMs,
+      WEEKLY_MS,
+      "7d"
+    );
+    if (fiveHour || weekly) {
+      result.set(poolDef.id, { fiveHour, weekly });
+    }
+  }
+
+  return result.size > 0 ? result : null;
+}
+
+function evaluateUsageWindow(
+  poolTurns,
+  winConfig,
+  windowMs,
+  windowLabel,
+  nowMs,
+  pricingTable,
+  options = {}
+) {
+  const rolling = measureRollingWindow(poolTurns, windowMs, nowMs, pricingTable);
+  const planTier = normalizePlanTier(options.planTier);
+  const tierBudgetUsd =
+    Number(options.tierBudgetUsd) > 0 ? Number(options.tierBudgetUsd) : winConfig.budgetUsd;
+  const rawUsedPct = tierBudgetUsd > 0 ? (rolling.usedCostUsd / tierBudgetUsd) * 100 : 0;
+  const estimatedRemainingPct = round1(clamp(100 - rawUsedPct, 0, 100));
+  const estimatedUsedPct = round1(100 - estimatedRemainingPct);
+
+  return {
+    remainingPct: null,
+    usedPct: null,
+    estimatedRemainingPct,
+    estimatedUsedPct,
+    estimatedBudgetUsd: tierBudgetUsd,
+    planTier,
+    usedTokens: rolling.usedTokens,
+    usedCostUsd: rolling.usedCostUsd,
+    turns: rolling.turns,
+    budgetTokens: winConfig.budgetTokens,
+    budgetUsd: winConfig.budgetUsd,
+    windowLabel,
+    resetAt: null,
+    resetInText: null,
+  };
+}
+
+function evaluateRollingBudgetWindow(poolTurns, winConfig, windowMs, windowLabel, nowMs, pricingTable) {
+  const budgetTokens = winConfig.budgetTokens;
+  const rolling = measureRollingWindow(poolTurns, windowMs, nowMs, pricingTable);
+  const usedPctRaw = budgetTokens > 0 ? clamp((rolling.usedTokens / budgetTokens) * 100, 0, 100) : 100;
+  const remainingPct = round1(clamp(100 - usedPctRaw, 0, 100));
+  const usedPct = round1(100 - remainingPct);
+  const resetMs = rolling.oldestTurnMs > 0 ? rolling.oldestTurnMs + windowMs : nowMs + windowMs;
+
+  return {
+    remainingPct,
+    usedPct,
+    usedTokens: rolling.usedTokens,
+    usedCostUsd: rolling.usedCostUsd,
+    turns: rolling.turns,
+    budgetTokens,
+    budgetUsd: winConfig.budgetUsd,
+    windowLabel,
+    resetAt: new Date(resetMs).toISOString(),
+    resetInText: formatResetIn(resetMs - nowMs),
+  };
+}
+
+function evaluateCalibratedWindow(
+  poolTurns,
+  winConfig,
+  windowMs,
+  windowLabel,
+  nowMs,
+  pricingTable,
+  usageOptions = {}
+) {
+  const budgetTokens = winConfig.budgetTokens;
+  const effectiveBudgetUsd =
+    winConfig.customBudgetUsd && Number(winConfig.budgetUsd) > 0
+      ? Number(winConfig.budgetUsd)
+      : Number(usageOptions.tierBudgetUsd) > 0
+        ? Number(usageOptions.tierBudgetUsd)
+        : Number(winConfig.budgetUsd);
+  if (
+    winConfig.remainingPct === null ||
+    !winConfig.anchorAt ||
+    !winConfig.resetAt
+  ) {
+    return evaluateUsageWindow(
+      poolTurns,
+      winConfig,
+      windowMs,
+      windowLabel,
+      nowMs,
+      pricingTable,
+      usageOptions
+    );
+  }
+
+  const rawAnchorMs = Date.parse(winConfig.anchorAt);
+  const rawResetMs = Date.parse(winConfig.resetAt);
+  if (!Number.isFinite(rawAnchorMs) || !Number.isFinite(rawResetMs)) {
+    return evaluateUsageWindow(
+      poolTurns,
+      winConfig,
+      windowMs,
+      windowLabel,
+      nowMs,
+      pricingTable,
+      usageOptions
+    );
+  }
+
+  let effectiveAnchorMs = rawAnchorMs;
+  let effectiveBaseRemaining = clamp(winConfig.remainingPct, 0, 100);
+  let effectiveResetMs = rawResetMs;
+
+  // Auto-reset whenever the calibrated resetAt boundary has passed.
+  if (nowMs >= effectiveResetMs) {
+    let cycleStartMs = effectiveResetMs;
+    let nextResetMs = effectiveResetMs + windowMs;
+    while (nextResetMs <= nowMs) {
+      cycleStartMs = nextResetMs;
+      nextResetMs += windowMs;
+    }
+    effectiveAnchorMs = cycleStartMs;
+    effectiveBaseRemaining = 100;
+    effectiveResetMs = nextResetMs;
+  }
+
+  let incrementalTokens = 0;
+  let incrementalCostUsd = 0;
+  for (const t of poolTurns) {
+    if (t.createdAtMs > effectiveAnchorMs && t.createdAtMs <= nowMs) {
+      incrementalTokens += Math.max(0, Number(t.totalTokens) || 0);
+      incrementalCostUsd += getTurnCostUsd(t, pricingTable);
+    }
+  }
+
+  const useTokens = winConfig.deductBy === "tokens";
+  const incrementalPct = useTokens
+    ? (budgetTokens > 0 ? (incrementalTokens / budgetTokens) * 100 : 0)
+    : (effectiveBudgetUsd > 0 ? (incrementalCostUsd / effectiveBudgetUsd) * 100 : 0);
+  const remainingPct = round1(clamp(effectiveBaseRemaining - incrementalPct, 0, 100));
+  const usedPct = round1(100 - remainingPct);
+  const rolling = measureRollingWindow(poolTurns, windowMs, nowMs, pricingTable);
+
+  return {
+    remainingPct,
+    usedPct,
+    usedTokens: rolling.usedTokens,
+    usedCostUsd: rolling.usedCostUsd,
+    turns: rolling.turns,
+    budgetTokens,
+    budgetUsd: effectiveBudgetUsd,
+    calibratedAt: new Date(effectiveAnchorMs).toISOString(),
+    stale: (nowMs - effectiveAnchorMs) > STALE_CALIBRATION_MS,
+    windowLabel,
+    resetAt: new Date(effectiveResetMs).toISOString(),
+    resetInText: formatResetIn(effectiveResetMs - nowMs),
+  };
+}
+
+function finalizeSnapshotWindow(
+  snapWin,
+  poolTurns,
+  winConfig,
+  windowMs,
+  windowLabel,
+  nowMs,
+  pricingTable,
+  usageOptions = {}
+) {
+  if (!snapWin) {
+    return evaluateUsageWindow(
+      poolTurns,
+      winConfig,
+      windowMs,
+      windowLabel,
+      nowMs,
+      pricingTable,
+      usageOptions
+    );
+  }
+  const rolling = measureRollingWindow(poolTurns, windowMs, nowMs, pricingTable);
+  const { _hasExplicitUsedTokens, ...rest } = snapWin;
+  return {
+    ...rest,
+    usedTokens: _hasExplicitUsedTokens ? rest.usedTokens : rolling.usedTokens,
+    usedCostUsd: rest.usedCostUsd !== null ? rest.usedCostUsd : rolling.usedCostUsd,
+    turns: rest.turns !== null ? rest.turns : rolling.turns,
+    windowLabel,
+  };
+}
+
+function computePoolBurnForecast(poolTurns, fiveHour, weekly, tierBudgets, nowMs, pricingTable) {
+  const oneHourStart = nowMs - 3600_000;
+  const fiveHourStart = nowMs - FIVE_HOUR_MS;
+  let cost1h = 0;
+  let cost5h = 0;
+  let oldest5hMs = 0;
+
+  for (const t of poolTurns) {
+    if (t.createdAtMs > fiveHourStart && t.createdAtMs <= nowMs) {
+      const c = getTurnCostUsd(t, pricingTable);
+      cost5h += c;
+      if (oldest5hMs === 0 || t.createdAtMs < oldest5hMs) {
+        oldest5hMs = t.createdAtMs;
+      }
+      if (t.createdAtMs > oneHourStart) {
+        cost1h += c;
+      }
+    }
+  }
+
+  const rawRate = cost1h > 0 ? cost1h : cost5h > 0 ? cost5h / 5 : 0;
+  const burnRateUsdPerHour = Number(rawRate.toFixed(2));
+
+  if (burnRateUsdPerHour <= 0.05) {
+    return {
+      burnRateUsdPerHour,
+      estExhaustHours: null,
+      willExhaustBeforeReset: false,
+    };
+  }
+
+  const b5Usd = Number(
+    fiveHour?.budgetUsd || fiveHour?.estimatedBudgetUsd || tierBudgets?.fiveHourBudgetUsd || 0
+  );
+  const rem5Pct =
+    fiveHour?.remainingPct !== null && fiveHour?.remainingPct !== undefined
+      ? fiveHour.remainingPct
+      : fiveHour?.estimatedRemainingPct ?? 100;
+  const rem5Usd = Math.max(0, b5Usd * (clamp(rem5Pct, 0, 100) / 100));
+
+  const b7Usd = Number(
+    weekly?.budgetUsd || weekly?.estimatedBudgetUsd || tierBudgets?.weeklyBudgetUsd || 0
+  );
+  const rem7Pct =
+    weekly?.remainingPct !== null && weekly?.remainingPct !== undefined
+      ? weekly.remainingPct
+      : weekly?.estimatedRemainingPct ?? 100;
+  const rem7Usd = Math.max(0, b7Usd * (clamp(rem7Pct, 0, 100) / 100));
+
+  const est5hHours = rem5Usd / burnRateUsdPerHour;
+  const est7dHours = rem7Usd / burnRateUsdPerHour;
+  const estExhaustHours = Number(Math.max(0, Math.min(est5hHours, est7dHours)).toFixed(1));
+
+  const reset5Ms = fiveHour?.resetAt ? Date.parse(fiveHour.resetAt) : NaN;
+  const hoursTo5hReset =
+    Number.isFinite(reset5Ms) && reset5Ms > nowMs
+      ? (reset5Ms - nowMs) / 3600_000
+      : oldest5hMs > 0
+        ? Math.max(0, (oldest5hMs + FIVE_HOUR_MS - nowMs) / 3600_000)
+        : 5;
+
+  const reset7Ms = weekly?.resetAt ? Date.parse(weekly.resetAt) : NaN;
+  const hoursTo7dReset =
+    Number.isFinite(reset7Ms) && reset7Ms > nowMs ? (reset7Ms - nowMs) / 3600_000 : 168;
+
+  const willExhaust5h = est5hHours < hoursTo5hReset;
+  const willExhaust7d =
+    est7dHours < hoursTo7dReset && (est7dHours <= 8 || clamp(rem7Pct, 0, 100) <= 15);
+
+  return {
+    burnRateUsdPerHour,
+    estExhaustHours,
+    willExhaustBeforeReset: Boolean(willExhaust5h || willExhaust7d),
+  };
+}
+
+function attachBurnForecast(poolObj, poolTurns, tierBudgets, nowMs, pricingTable) {
+  const forecast = computePoolBurnForecast(
+    poolTurns,
+    poolObj.fiveHour,
+    poolObj.weekly,
+    tierBudgets,
+    nowMs,
+    pricingTable
+  );
+  return {
+    ...poolObj,
+    ...forecast,
+    fiveHour: poolObj.fiveHour ? { ...poolObj.fiveHour, ...forecast } : poolObj.fiveHour,
+  };
+}
+
+/**
+ * Compute current quota status for every model pool using usage, calibrated, budget, or snapshot mode.
+ */
+export function computeQuotaPools(allTurns = [], options = {}) {
+  const configDir = options.configDir || DEFAULT_CONFIG_DIR;
+  const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
+
+  const config = options.config || loadQuotaConfig(configDir);
+  const pricingTable = options.pricingTable || loadPricingTable(configDir);
+  const snapshotMap =
+    options.snapshotMap !== undefined
+      ? options.snapshotMap
+      : loadQuotaSnapshot(configDir, nowMs);
+
+  const turnsByPool = {
+    gemini: [],
+    claudeGpt: [],
+  };
+  for (const t of allTurns) {
+    const info = resolveModelInfo(t.model);
+    if (info.poolId === "gemini") turnsByPool.gemini.push(t);
+    else if (info.poolId === "claudeGpt") turnsByPool.claudeGpt.push(t);
+  }
+
+  const planTier = normalizePlanTier(config.planTier);
+
+  return listPools().map((poolDef) => {
+    const poolTurns = turnsByPool[poolDef.id] || [];
+    const poolConfig = config.pools[poolDef.id] || createDefaultPoolConfig(poolDef.id);
+    const tierBudgets = getTierPoolBudgets(planTier, poolDef.id);
+    const fiveHourUsageOpts = { planTier, tierBudgetUsd: tierBudgets.fiveHourBudgetUsd };
+    const weeklyUsageOpts = { planTier, tierBudgetUsd: tierBudgets.weeklyBudgetUsd };
+    const snap = snapshotMap?.get(poolDef.id);
+
+    if (snap) {
+      return attachBurnForecast(
+        {
+          id: poolDef.id,
+          name: poolDef.name,
+          modelsLabel: poolDef.modelsLabel,
+          sourceMode: "snapshot",
+          planTier,
+          fiveHour: finalizeSnapshotWindow(
+            snap.fiveHour,
+            poolTurns,
+            poolConfig.fiveHour,
+            FIVE_HOUR_MS,
+            "5h",
+            nowMs,
+            pricingTable,
+            fiveHourUsageOpts
+          ),
+          weekly: finalizeSnapshotWindow(
+            snap.weekly,
+            poolTurns,
+            poolConfig.weekly,
+            WEEKLY_MS,
+            "7d",
+            nowMs,
+            pricingTable,
+            weeklyUsageOpts
+          ),
+        },
+        poolTurns,
+        tierBudgets,
+        nowMs,
+        pricingTable
+      );
+    }
+
+    if (poolConfig.mode === "calibrated") {
+      return attachBurnForecast(
+        {
+          id: poolDef.id,
+          name: poolDef.name,
+          modelsLabel: poolDef.modelsLabel,
+          sourceMode: "calibrated",
+          planTier,
+          fiveHour: evaluateCalibratedWindow(
+            poolTurns,
+            poolConfig.fiveHour,
+            FIVE_HOUR_MS,
+            "5h",
+            nowMs,
+            pricingTable,
+            fiveHourUsageOpts
+          ),
+          weekly: evaluateCalibratedWindow(
+            poolTurns,
+            poolConfig.weekly,
+            WEEKLY_MS,
+            "7d",
+            nowMs,
+            pricingTable,
+            weeklyUsageOpts
+          ),
+        },
+        poolTurns,
+        tierBudgets,
+        nowMs,
+        pricingTable
+      );
+    }
+
+    if (poolConfig.mode === "budget") {
+      return attachBurnForecast(
+        {
+          id: poolDef.id,
+          name: poolDef.name,
+          modelsLabel: poolDef.modelsLabel,
+          sourceMode: "budget",
+          planTier,
+          fiveHour: evaluateRollingBudgetWindow(
+            poolTurns,
+            poolConfig.fiveHour,
+            FIVE_HOUR_MS,
+            "5h",
+            nowMs,
+            pricingTable
+          ),
+          weekly: evaluateRollingBudgetWindow(
+            poolTurns,
+            poolConfig.weekly,
+            WEEKLY_MS,
+            "7d",
+            nowMs,
+            pricingTable
+          ),
+        },
+        poolTurns,
+        tierBudgets,
+        nowMs,
+        pricingTable
+      );
+    }
+
+    return attachBurnForecast(
+      {
+        id: poolDef.id,
+        name: poolDef.name,
+        modelsLabel: poolDef.modelsLabel,
+        sourceMode: "usage",
+        planTier,
+        fiveHour: evaluateUsageWindow(
+          poolTurns,
+          poolConfig.fiveHour,
+          FIVE_HOUR_MS,
+          "5h",
+          nowMs,
+          pricingTable,
+          fiveHourUsageOpts
+        ),
+        weekly: evaluateUsageWindow(
+          poolTurns,
+          poolConfig.weekly,
+          WEEKLY_MS,
+          "7d",
+          nowMs,
+          pricingTable,
+          weeklyUsageOpts
+        ),
+      },
+      poolTurns,
+      tierBudgets,
+      nowMs,
+      pricingTable
+    );
+  });
+}
+
+function measureSpanCostUsd(poolTurns, fromMs, toMs, pricingTable) {
+  let costUsd = 0;
+  for (const t of poolTurns) {
+    if (t.createdAtMs > fromMs && t.createdAtMs <= toMs) {
+      costUsd += getTurnCostUsd(t, pricingTable);
+    }
+  }
+  return costUsd;
+}
+
+function applyWindowCalibration(
+  existingWin,
+  inputWin,
+  tokenBudgetOverride,
+  usdBudgetOverride,
+  nowMs,
+  defaultWindowMs,
+  learnCtx = null
+) {
+  const next = { ...existingWin };
+  const usdCandidate = Number(inputWin?.budgetUsd ?? usdBudgetOverride);
+  const tokenCandidate = Number(inputWin?.budgetTokens ?? tokenBudgetOverride);
+  const hasUsd = Number.isFinite(usdCandidate) && usdCandidate > 0;
+  const hasTokens = Number.isFinite(tokenCandidate) && tokenCandidate > 0;
+
+  if (hasUsd) {
+    next.budgetUsd = Number(usdCandidate);
+    next.customBudgetUsd = inputWin?.customBudgetUsd !== false;
+    next.deductBy = "usd";
+  }
+  if (hasTokens) {
+    next.budgetTokens = Math.round(tokenCandidate);
+    if (!hasUsd) {
+      next.deductBy = "tokens";
+    }
+  }
+
+  const remCandidate = inputWin?.remainingPct;
+  const hasRem = hasNumericRem(remCandidate);
+  let anchorMs = nowMs;
+  if (inputWin?.anchorAt) {
+    const parsedAnchor =
+      typeof inputWin.anchorAt === "number" ? inputWin.anchorAt : Date.parse(inputWin.anchorAt);
+    if (Number.isFinite(parsedAnchor) && parsedAnchor > 0) {
+      anchorMs = parsedAnchor;
+    }
+  }
+
+  // Two-point self-learning: refine budgetUsd when user recalibrates later in the same cycle.
+  if (
+    !hasUsd &&
+    !hasTokens &&
+    hasRem &&
+    learnCtx?.poolTurns?.length > 0 &&
+    existingWin.anchorAt &&
+    existingWin.resetAt &&
+    existingWin.remainingPct !== null &&
+    existingWin.remainingPct !== undefined
+  ) {
+    const prevAnchorMs = Date.parse(existingWin.anchorAt);
+    const prevResetMs = Date.parse(existingWin.resetAt);
+    if (
+      Number.isFinite(prevAnchorMs) &&
+      Number.isFinite(prevResetMs) &&
+      anchorMs > prevAnchorMs &&
+      anchorMs < prevResetMs
+    ) {
+      const newRem = round1(clamp(Number(remCandidate), 0, 100));
+      const deltaPct = existingWin.remainingPct - newRem;
+      if (deltaPct >= 3) {
+        const deltaCostUsd = measureSpanCostUsd(
+          learnCtx.poolTurns,
+          prevAnchorMs,
+          anchorMs,
+          learnCtx.pricingTable
+        );
+        if (deltaCostUsd > 0) {
+          const tierBudget =
+            Number(learnCtx.tierBudgetUsd) > 0 ? Number(learnCtx.tierBudgetUsd) : existingWin.budgetUsd;
+          const observed = clamp(deltaCostUsd / (deltaPct / 100), tierBudget * 0.3, tierBudget * 3.0);
+          const prevBase =
+            existingWin.customBudgetUsd && existingWin.budgetUsd > 0 ? existingWin.budgetUsd : tierBudget;
+          next.budgetUsd = round1(prevBase * 0.5 + observed * 0.5);
+          next.customBudgetUsd = true;
+          next.deductBy = "usd";
+        }
+      }
+    }
+  }
+
+  if (hasRem) {
+    next.remainingPct = round1(clamp(Number(remCandidate), 0, 100));
+    next.anchorAt = new Date(anchorMs).toISOString();
+    next.resetAt = resolveResetAtIso(inputWin, anchorMs, defaultWindowMs);
+  }
+  return next;
+}
+
+function hasNumericRem(value) {
+  return (
+    value !== undefined &&
+    value !== null &&
+    value !== "" &&
+    Number.isFinite(Number(value))
+  );
+}
+
+function applyPoolCalibration(poolId, existingPoolCfg, poolPayload, fallbackMode, nowMs, poolLearnCtx = null) {
+  if (!poolPayload || typeof poolPayload !== "object") {
+    return existingPoolCfg;
+  }
+  const planTier = poolLearnCtx?.planTier || DEFAULT_PLAN_TIER;
+  if (poolPayload.resetToDefault === true) {
+    return createDefaultPoolConfig(poolId, planTier);
+  }
+
+  const poolCfg = {
+    ...existingPoolCfg,
+    fiveHour: { ...existingPoolCfg.fiveHour },
+    weekly: { ...existingPoolCfg.weekly },
+  };
+
+  const fiveHourInput = {
+    ...(poolPayload.fiveHour || {}),
+    ...(poolPayload.fiveHourRemainingPct !== undefined
+      ? { remainingPct: poolPayload.fiveHourRemainingPct }
+      : {}),
+    ...(poolPayload.fiveHourResetAt !== undefined ? { resetAt: poolPayload.fiveHourResetAt } : {}),
+    ...(poolPayload.fiveHourResetInMinutes !== undefined
+      ? { resetInMinutes: poolPayload.fiveHourResetInMinutes }
+      : {}),
+    ...(poolPayload.fiveHourResetInHours !== undefined
+      ? { resetInHours: poolPayload.fiveHourResetInHours }
+      : {}),
+    ...(poolPayload.fiveHourResetInText !== undefined
+      ? { resetInText: poolPayload.fiveHourResetInText }
+      : {}),
+  };
+  const weeklyInput = {
+    ...(poolPayload.weekly || {}),
+    ...(poolPayload.weeklyRemainingPct !== undefined
+      ? { remainingPct: poolPayload.weeklyRemainingPct }
+      : {}),
+    ...(poolPayload.weeklyResetAt !== undefined ? { resetAt: poolPayload.weeklyResetAt } : {}),
+    ...(poolPayload.weeklyResetInMinutes !== undefined
+      ? { resetInMinutes: poolPayload.weeklyResetInMinutes }
+      : {}),
+    ...(poolPayload.weeklyResetInHours !== undefined
+      ? { resetInHours: poolPayload.weeklyResetInHours }
+      : {}),
+    ...(poolPayload.weeklyResetInDays !== undefined
+      ? { resetInDays: poolPayload.weeklyResetInDays }
+      : {}),
+    ...(poolPayload.weeklyResetInText !== undefined
+      ? { resetInText: poolPayload.weeklyResetInText }
+      : {}),
+  };
+
+  const hasCalibrationInput =
+    hasNumericRem(fiveHourInput.remainingPct) || hasNumericRem(weeklyInput.remainingPct);
+
+  const explicitMode = poolPayload.mode ?? fallbackMode;
+  let requestedMode = poolCfg.mode;
+  if (explicitMode === "usage" || explicitMode === "budget" || explicitMode === "calibrated") {
+    requestedMode = explicitMode;
+  } else if (hasCalibrationInput) {
+    requestedMode = "calibrated";
+  }
+
+  const tierBudgets = getTierPoolBudgets(planTier, poolId);
+  const fiveHourLearnCtx = poolLearnCtx
+    ? {
+        poolTurns: poolLearnCtx.poolTurns,
+        pricingTable: poolLearnCtx.pricingTable,
+        tierBudgetUsd: tierBudgets.fiveHourBudgetUsd,
+      }
+    : null;
+  const weeklyLearnCtx = poolLearnCtx
+    ? {
+        poolTurns: poolLearnCtx.poolTurns,
+        pricingTable: poolLearnCtx.pricingTable,
+        tierBudgetUsd: tierBudgets.weeklyBudgetUsd,
+      }
+    : null;
+
+  poolCfg.fiveHour = applyWindowCalibration(
+    poolCfg.fiveHour,
+    fiveHourInput,
+    poolPayload.fiveHourBudgetTokens,
+    poolPayload.fiveHourBudgetUsd,
+    nowMs,
+    FIVE_HOUR_MS,
+    fiveHourLearnCtx
+  );
+  poolCfg.weekly = applyWindowCalibration(
+    poolCfg.weekly,
+    weeklyInput,
+    poolPayload.weeklyBudgetTokens,
+    poolPayload.weeklyBudgetUsd,
+    nowMs,
+    WEEKLY_MS,
+    weeklyLearnCtx
+  );
+
+  if (requestedMode === "usage") {
+    poolCfg.mode = "usage";
+    delete poolCfg.explicitBudget;
+    poolCfg.fiveHour.anchorAt = null;
+    poolCfg.fiveHour.remainingPct = null;
+    poolCfg.fiveHour.resetAt = null;
+    poolCfg.weekly.anchorAt = null;
+    poolCfg.weekly.remainingPct = null;
+    poolCfg.weekly.resetAt = null;
+  } else if (requestedMode === "budget") {
+    poolCfg.mode = "budget";
+    poolCfg.explicitBudget = true;
+    poolCfg.fiveHour.anchorAt = null;
+    poolCfg.fiveHour.remainingPct = null;
+    poolCfg.fiveHour.resetAt = null;
+    poolCfg.weekly.anchorAt = null;
+    poolCfg.weekly.remainingPct = null;
+    poolCfg.weekly.resetAt = null;
+  } else {
+    poolCfg.mode = "calibrated";
+    delete poolCfg.explicitBudget;
+  }
+
+  return poolCfg;
+}
+
+/**
+ * Update and persist ~/.gemini/config/gemipulse/quota_config.json.
+ */
+export function calibrateQuota(payload = {}, options = {}) {
+  const configDir = options.configDir || DEFAULT_CONFIG_DIR;
+  ensureMigratedConfigDir(configDir);
+  const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
+  const config = loadQuotaConfig(configDir);
+
+  const prevPlanTier = config.planTier;
+  if (typeof payload.planTier === "string" && payload.planTier.trim()) {
+    config.planTier = normalizePlanTier(payload.planTier);
+  }
+  if (config.planTier !== prevPlanTier) {
+    for (const poolId of ["gemini", "claudeGpt"]) {
+      const tierBudgets = getTierPoolBudgets(config.planTier, poolId);
+      const poolCfg = config.pools[poolId];
+      if (!poolCfg.fiveHour.customBudgetUsd) {
+        poolCfg.fiveHour.budgetUsd = tierBudgets.fiveHourBudgetUsd;
+      }
+      if (!poolCfg.weekly.customBudgetUsd) {
+        poolCfg.weekly.budgetUsd = tierBudgets.weeklyBudgetUsd;
+      }
+    }
+  }
+
+  let turnsByPool = null;
+  let pricingTable = null;
+  if (Array.isArray(options.allTurns) && options.allTurns.length > 0) {
+    turnsByPool = { gemini: [], claudeGpt: [] };
+    for (const t of options.allTurns) {
+      const info = resolveModelInfo(t.model);
+      if (info.poolId === "gemini") turnsByPool.gemini.push(t);
+      else if (info.poolId === "claudeGpt") turnsByPool.claudeGpt.push(t);
+    }
+    pricingTable = options.pricingTable || loadPricingTable(configDir);
+  }
+
+  const getPoolLearnCtx = (poolId) => ({
+    planTier: config.planTier,
+    poolTurns: turnsByPool ? turnsByPool[poolId] : null,
+    pricingTable,
+  });
+
+  const hasSinglePoolFields =
+    payload.poolId !== undefined ||
+    payload.mode !== undefined ||
+    payload.fiveHour !== undefined ||
+    payload.weekly !== undefined ||
+    payload.fiveHourRemainingPct !== undefined ||
+    payload.weeklyRemainingPct !== undefined ||
+    payload.fiveHourBudgetTokens !== undefined ||
+    payload.fiveHourBudgetUsd !== undefined ||
+    payload.weeklyBudgetTokens !== undefined ||
+    payload.weeklyBudgetUsd !== undefined;
+
+  if (payload.resetToDefault === true) {
+    const targetPoolId = payload.poolId;
+    if (targetPoolId && config.pools[targetPoolId]) {
+      config.pools[targetPoolId] = createDefaultPoolConfig(targetPoolId, config.planTier);
+    } else {
+      config.pools.gemini = createDefaultPoolConfig("gemini", config.planTier);
+      config.pools.claudeGpt = createDefaultPoolConfig("claudeGpt", config.planTier);
+    }
+  } else if (payload.pools && typeof payload.pools === "object" && !Array.isArray(payload.pools)) {
+    for (const poolId of ["gemini", "claudeGpt"]) {
+      const poolPayload = payload.pools[poolId];
+      if (!poolPayload || typeof poolPayload !== "object") continue;
+      config.pools[poolId] = applyPoolCalibration(
+        poolId,
+        config.pools[poolId] || createDefaultPoolConfig(poolId, config.planTier),
+        poolPayload,
+        payload.mode,
+        nowMs,
+        getPoolLearnCtx(poolId)
+      );
+    }
+  } else if (hasSinglePoolFields) {
+    const isGlobalUsageReset =
+      !payload.poolId &&
+      payload.mode === "usage" &&
+      payload.fiveHour === undefined &&
+      payload.weekly === undefined &&
+      payload.fiveHourRemainingPct === undefined &&
+      payload.weeklyRemainingPct === undefined;
+
+    if (isGlobalUsageReset) {
+      for (const poolId of ["gemini", "claudeGpt"]) {
+        config.pools[poolId] = applyPoolCalibration(
+          poolId,
+          config.pools[poolId] || createDefaultPoolConfig(poolId, config.planTier),
+          { mode: "usage" },
+          "usage",
+          nowMs,
+          getPoolLearnCtx(poolId)
+        );
+      }
+    } else {
+      const poolId = payload.poolId === "claudeGpt" ? "claudeGpt" : "gemini";
+      config.pools[poolId] = applyPoolCalibration(
+        poolId,
+        config.pools[poolId] || createDefaultPoolConfig(poolId, config.planTier),
+        payload,
+        payload.mode,
+        nowMs,
+        getPoolLearnCtx(poolId)
+      );
+    }
+  }
+
+  config.updatedAt = new Date(nowMs).toISOString();
+
+  fs.mkdirSync(configDir, { recursive: true });
+  const configPath = path.join(configDir, "quota_config.json");
+  const tmpPath = `${configPath}.tmp-${process.pid}-${Date.now()}`;
+  fs.writeFileSync(tmpPath, `${JSON.stringify(config, null, 2)}\n`, "utf8");
+  fs.renameSync(tmpPath, configPath);
+
+  return { config, configPath };
+}

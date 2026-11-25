@@ -1,0 +1,631 @@
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { SidecarApp, Response } from 'sidecar_sdk';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const startedAtMs = Date.now();
+
+function resolveResourceDir(name) {
+  const candidates = [
+    path.join(os.homedir(), '.gemini', 'config', 'plugins', 'gemipulse', name),
+    path.resolve(__dirname, '..', '..', name),
+    path.resolve(__dirname, '..', '..', '..', name),
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return candidates[candidates.length - 1];
+}
+
+const CORE_DIR = resolveResourceDir('core');
+const UI_DIR = resolveResourceDir('ui');
+const PETS_DIR = resolveResourceDir('pets');
+const BIN_DIR = resolveResourceDir('bin');
+const OVERLAY_BIN = path.join(BIN_DIR, 'gemipulse-pet');
+
+const importCore = (file) => import(pathToFileURL(path.join(CORE_DIR, file)).href);
+const [
+  { computeAnalytics, computePetState, loadTelemetrySnapshot, refreshTelemetryCache, getDefaultTimeZone },
+  { DEFAULT_CONFIG_DIR: QUOTA_DEFAULT_CONFIG_DIR, calibrateQuota, computeQuotaPools },
+  { deleteUserPetPack, getPetAsset, listPets, loadPetSettings, savePetSettings, uploadPetPack },
+] = await Promise.all([
+  importCore('telemetry.mjs'),
+  importCore('quota.mjs'),
+  importCore('pet-store.mjs'),
+]);
+
+const configDir = process.env.GEMIPULSE_CONFIG_DIR || process.env.AGY_PET_CONFIG_DIR || QUOTA_DEFAULT_CONFIG_DIR;
+const antigravityDir = process.env.GEMIPULSE_ANTIGRAVITY_DIR || process.env.AGY_PET_ANTIGRAVITY_DIR || undefined;
+const timeZone = getDefaultTimeZone();
+
+const LOOPBACK_ORIGIN_RE = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i;
+const SSE_POLL_MS = 1500;
+const SSE_HEARTBEAT_MS = 15000;
+
+let snapshotMemo = null;
+
+function getSnapshot(nowMs = Date.now(), force = false) {
+  const wallNow = Date.now();
+  if (!force && snapshotMemo && wallNow - snapshotMemo.wallMs < 350) {
+    return snapshotMemo.snapshot;
+  }
+  const snapshot = loadTelemetrySnapshot({ antigravityDir, configDir, timeZone, nowMs });
+  snapshotMemo = { wallMs: wallNow, snapshot };
+  return snapshot;
+}
+
+function invalidateMemo() {
+  snapshotMemo = null;
+}
+
+function jsonError(err, defaultStatus = 400) {
+  return new Response(
+    JSON.stringify({ ok: false, error: err?.message || 'Request failed' }),
+    { contentType: 'application/json', status: err?.statusCode || defaultStatus },
+  );
+}
+
+function buildState(force = false) {
+  const nowMs = Date.now();
+  const snapshot = getSnapshot(nowMs, force);
+  const pools = computeQuotaPools(snapshot.allTurns, { configDir, nowMs });
+  const petState = computePetState(snapshot, pools, { nowMs, timeZone });
+  return {
+    ...petState,
+    petSettings: loadPetSettings(configDir),
+  };
+}
+
+function stateSignature(state) {
+  return JSON.stringify({
+    pet: state.pet,
+    pill: state.pill,
+    pools: state.pools,
+    today: state.today,
+    last30d: state.last30d,
+    petSettings: state.petSettings,
+  });
+}
+
+function formatStateSseFrames(state) {
+  return `event: state\ndata: ${JSON.stringify(state)}\n\n`;
+}
+
+// --- Shared lightweight SSE broadcaster for /api/events ---
+const sseClients = new Set();
+let sharedSsePollTimer = null;
+let sharedSseHeartbeatTimer = null;
+
+function stopSharedSseTimersIfIdle() {
+  if (sseClients.size > 0) return;
+  if (sharedSsePollTimer) {
+    clearInterval(sharedSsePollTimer);
+    sharedSsePollTimer = null;
+  }
+  if (sharedSseHeartbeatTimer) {
+    clearInterval(sharedSseHeartbeatTimer);
+    sharedSseHeartbeatTimer = null;
+  }
+}
+
+function ensureSharedSseTimers() {
+  if (sseClients.size === 0 || shuttingDown) return;
+  if (!sharedSsePollTimer) {
+    sharedSsePollTimer = setInterval(() => {
+      if (sseClients.size === 0 || shuttingDown) {
+        stopSharedSseTimersIfIdle();
+        return;
+      }
+      try {
+        const nextState = buildState(true);
+        const sig = stateSignature(nextState);
+        let frames = null;
+        for (const client of sseClients) {
+          if (client.res.writableEnded) continue;
+          if (client.lastSig !== sig) {
+            client.lastSig = sig;
+            if (!frames) frames = formatStateSseFrames(nextState);
+            try {
+              client.res.write(frames);
+            } catch {
+              // Cleaned up on socket close
+            }
+          }
+        }
+      } catch {
+        // Keep SSE poll loop resilient
+      }
+    }, SSE_POLL_MS);
+    sharedSsePollTimer.unref?.();
+  }
+
+  if (!sharedSseHeartbeatTimer) {
+    sharedSseHeartbeatTimer = setInterval(() => {
+      if (sseClients.size === 0 || shuttingDown) {
+        stopSharedSseTimersIfIdle();
+        return;
+      }
+      for (const client of sseClients) {
+        if (client.res.writableEnded) continue;
+        try {
+          client.res.write(': heartbeat\n\n');
+        } catch {
+          // Ignore closing socket
+        }
+      }
+    }, SSE_HEARTBEAT_MS);
+    sharedSseHeartbeatTimer.unref?.();
+  }
+}
+
+function broadcastState(state) {
+  if (sseClients.size === 0) return;
+  const sig = stateSignature(state);
+  const frames = formatStateSseFrames(state);
+  for (const client of sseClients) {
+    if (client.res.writableEnded) continue;
+    client.lastSig = sig;
+    try {
+      client.res.write(frames);
+    } catch {
+      // Cleaned up on socket close
+    }
+  }
+}
+
+function broadcastPetSettings(settings) {
+  if (sseClients.size === 0) return;
+  const frame = `event: pet-settings\ndata: ${JSON.stringify({ settings })}\n\n`;
+  for (const client of sseClients) {
+    if (client.res.writableEnded) continue;
+    try {
+      client.res.write(frame);
+    } catch {
+      // Cleaned up on socket close
+    }
+  }
+}
+
+function handleSidecarSse(req, res) {
+  const origin = req.headers.origin;
+  if (origin && !LOOPBACK_ORIGIN_RE.test(origin.trim())) {
+    res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify({ ok: false, error: 'Forbidden cross-origin request' }));
+    return;
+  }
+
+  const headers = {
+    'Content-Type': 'text/event-stream; charset=utf-8',
+    'Cache-Control': 'no-cache, no-transform',
+    Connection: 'keep-alive',
+    Vary: 'Origin',
+  };
+  if (origin && LOOPBACK_ORIGIN_RE.test(origin.trim())) {
+    headers['Access-Control-Allow-Origin'] = origin.trim();
+  }
+
+  res.writeHead(200, headers);
+  res.flushHeaders?.();
+
+  const initialState = buildState(false);
+  const client = {
+    res,
+    lastSig: stateSignature(initialState),
+    cleanup: () => {
+      sseClients.delete(client);
+      stopSharedSseTimersIfIdle();
+    },
+  };
+  sseClients.add(client);
+  res.write(formatStateSseFrames(initialState));
+  ensureSharedSseTimers();
+
+  req.on('close', () => {
+    client.cleanup();
+  });
+}
+
+function renderIndexHtml() {
+  let html = fs.readFileSync(path.join(UI_DIR, 'modal.html'), 'utf8');
+  html = html.replace(/<html([^>]*)>/i, (full, attrs) =>
+    /data-host=/i.test(attrs) ? full : `<html${attrs} data-host="sidecar">`,
+  );
+  if (!/href=["']\/pet\.css["']/i.test(html)) {
+    html = html.replace(/<\/head>/i, '  <link rel="stylesheet" href="/pet.css" />\n</head>');
+  }
+  if (!/src=["']\/pet-skins\.js["']/i.test(html)) {
+    html = html.replace(/<\/head>/i, '  <script src="/pet-skins.js" defer></script>\n</head>');
+  }
+  if (!/src=["']\/preload\.js["']/i.test(html)) {
+    html = html.replace(/<\/head>/i, '  <script src="/preload.js"></script>\n</head>');
+  }
+  return new Response(html, {
+    contentType: 'text/html; charset=utf-8',
+    headers: { 'Cache-Control': 'no-cache' },
+  });
+}
+
+function renderPetHtml() {
+  let html = fs.readFileSync(path.join(UI_DIR, 'pet.html'), 'utf8');
+  html = html.replace(/<html([^>]*)>/i, (full, attrs) =>
+    /data-host=/i.test(attrs) ? full : `<html${attrs} data-host="sidecar">`,
+  );
+  // Do NOT inject /preload.js into pet.html: preload.js paints body background (#fafafa),
+  // which breaks WKWebView transparency. pet-rig.js handles ?token= auth directly.
+  return new Response(html, {
+    contentType: 'text/html; charset=utf-8',
+    headers: { 'Cache-Control': 'no-cache' },
+  });
+}
+
+function serveUiAsset(filename, contentType) {
+  const filePath = path.join(UI_DIR, filename);
+  if (!fs.existsSync(filePath)) {
+    return new Response(`/* missing ${filename} */`, { contentType, status: 404 });
+  }
+  return new Response(fs.readFileSync(filePath), {
+    contentType,
+    headers: { 'Cache-Control': 'no-cache' },
+  });
+}
+
+const app = new SidecarApp({ name: 'gemipulse' });
+
+app.page('/', () => renderIndexHtml());
+app.page('/pet.html', () => renderPetHtml());
+app.page('/styles.css', () => serveUiAsset('styles.css', 'text/css; charset=utf-8'));
+app.page('/pet.css', () => serveUiAsset('pet.css', 'text/css; charset=utf-8'));
+app.page('/insights-charts.js', () => serveUiAsset('insights-charts.js', 'application/javascript; charset=utf-8'));
+app.page('/pet-skins.js', () => serveUiAsset('pet-skins.js', 'application/javascript; charset=utf-8'));
+app.page('/pet-studio.js', () => serveUiAsset('pet-studio.js', 'application/javascript; charset=utf-8'));
+app.page('/pet-rig.js', () => serveUiAsset('pet-rig.js', 'application/javascript; charset=utf-8'));
+app.page('/modal-app.js', () => serveUiAsset('modal-app.js', 'application/javascript; charset=utf-8'));
+app.page('/favicon.ico', () => new Response('', { contentType: 'image/x-icon', status: 204 }));
+
+app.api('/api/health', () => ({
+  ok: true,
+  service: 'gemipulse-sidecar',
+  uptimeMs: Math.max(0, Date.now() - startedAtMs),
+}), 'GET');
+
+app.api('/api/state', () => buildState(false), 'GET');
+
+app.api('/api/analytics', (data = {}) => {
+  const nowMs = Date.now();
+  const snapshot = getSnapshot(nowMs, false);
+  const pools = computeQuotaPools(snapshot.allTurns, { configDir, nowMs });
+  return computeAnalytics(
+    {
+      view: data.view || 'overview',
+      model: data.model || undefined,
+      session: data.session || undefined,
+      range: data.range || 'today',
+      from: data.from || undefined,
+      to: data.to || undefined,
+      day: data.day || undefined,
+      workspace: data.workspace || undefined,
+      skill: data.skill || undefined,
+      command: data.command || undefined,
+      q: data.q || undefined,
+      sort: data.sort || undefined,
+      tab: data.tab || undefined,
+      page: data.page || undefined,
+      pageSize: data.pageSize || undefined,
+      tool: data.tool || undefined,
+    },
+    { snapshot, pools, timeZone, nowMs },
+  );
+}, 'GET');
+
+app.api('/api/pets', () => ({
+  ok: true,
+  pets: listPets({ petsDir: PETS_DIR, configDir }),
+}), 'GET');
+
+app.api('/api/pet-asset', (data = {}) => {
+  const packId = typeof data.id === 'string' ? data.id : '';
+  const fileName = typeof data.file === 'string' ? data.file : '';
+  if (!packId || !fileName) {
+    return new Response(JSON.stringify({ ok: false, error: 'Missing id or file parameter' }), {
+      contentType: 'application/json',
+      status: 400,
+    });
+  }
+  try {
+    const asset = getPetAsset(packId, fileName, { petsDir: PETS_DIR, configDir });
+    if (!asset) {
+      return new Response(JSON.stringify({ ok: false, error: 'Pet asset not found' }), {
+        contentType: 'application/json',
+        status: 404,
+      });
+    }
+    return new Response(asset.data, {
+      contentType: asset.mime,
+      headers: { 'Cache-Control': 'no-cache' },
+    });
+  } catch (err) {
+    return jsonError(err, 400);
+  }
+}, 'GET');
+
+let boundPort = 0;
+let overlayChild = null;
+let shuttingDown = false;
+let stoppingOverlayIntentionally = false;
+let respawnTimer = null;
+let respawnAttempts = 0;
+
+function clearOverlayRespawnTimer() {
+  if (respawnTimer) {
+    clearTimeout(respawnTimer);
+    respawnTimer = null;
+  }
+}
+
+function isExternalOverlayAlive() {
+  try {
+    const pidFile = path.join(configDir, 'overlay.pid');
+    if (!fs.existsSync(pidFile)) return false;
+    const pid = Number.parseInt(fs.readFileSync(pidFile, 'utf8').trim(), 10);
+    if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return false;
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function stopOverlayProcess() {
+  stoppingOverlayIntentionally = true;
+  clearOverlayRespawnTimer();
+  if (!overlayChild) return;
+  const child = overlayChild;
+  overlayChild = null;
+  if (child.exitCode === null && !child.killed) {
+    try {
+      child.kill('SIGTERM');
+    } catch {
+      // ignore
+    }
+    const timer = setTimeout(() => {
+      if (child.exitCode === null && !child.killed) {
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // ignore
+        }
+      }
+    }, 1000);
+    timer.unref?.();
+  }
+}
+
+function scheduleOverlayRespawn(childSpawnedAtMs) {
+  if (shuttingDown || stoppingOverlayIntentionally) return;
+  clearOverlayRespawnTimer();
+
+  // Reset attempt counter if helper ran healthily for > 15s (e.g. killed by install.sh pkill).
+  if (Date.now() - childSpawnedAtMs > 15_000) {
+    respawnAttempts = 0;
+  }
+  if (respawnAttempts >= 8) {
+    console.error('[gemipulse-pet] max rapid respawn attempts reached; waiting for settings toggle');
+    return;
+  }
+
+  const baseDelay = Math.min(30_000, 1200 * Math.pow(2, Math.min(respawnAttempts, 5)));
+  const jitter = Math.floor(Math.random() * 350);
+  respawnAttempts += 1;
+
+  respawnTimer = setTimeout(() => {
+    respawnTimer = null;
+    if (shuttingDown || stoppingOverlayIntentionally) return;
+    const settings = loadPetSettings(configDir);
+    if (settings.desktopPetEnabled === false) return;
+    if (isExternalOverlayAlive()) return;
+    syncOverlayProcess(true);
+  }, baseDelay + jitter);
+  respawnTimer.unref?.();
+}
+
+function syncOverlayProcess(enabled) {
+  if (shuttingDown) return;
+  const shouldRun = (
+    process.platform === 'darwin' &&
+    enabled !== false &&
+    process.env.GEMIPULSE_NO_OVERLAY !== '1' &&
+    boundPort > 0 &&
+    fs.existsSync(OVERLAY_BIN)
+  );
+  if (!shouldRun) {
+    stopOverlayProcess();
+    return;
+  }
+  stoppingOverlayIntentionally = false;
+  clearOverlayRespawnTimer();
+
+  if (overlayChild && overlayChild.exitCode === null && !overlayChild.killed) {
+    return;
+  }
+  const spawnedAtMs = Date.now();
+  const child = spawn(OVERLAY_BIN, [], {
+    stdio: ['ignore', 'ignore', 'pipe'],
+    env: {
+      ...process.env,
+      GEMIPULSE_SERVER_URL: `http://127.0.0.1:${boundPort}`,
+      GEMIPULSE_SIDECAR_TOKEN: process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN || '',
+      GEMIPULSE_PARENT_PID: String(process.pid),
+      GEMIPULSE_CONFIG_DIR: configDir,
+    },
+  });
+  overlayChild = child;
+  child.stderr?.on('data', (chunk) => {
+    const msg = chunk.toString('utf8').trim();
+    if (msg) console.error(`[gemipulse-pet] ${msg}`);
+  });
+  child.on('error', (err) => {
+    if (overlayChild === child) overlayChild = null;
+    console.error(`[gemipulse-pet] spawn error: ${err.message}`);
+    scheduleOverlayRespawn(spawnedAtMs);
+  });
+  child.on('exit', () => {
+    if (overlayChild === child) overlayChild = null;
+    if (!shuttingDown && !stoppingOverlayIntentionally) {
+      const settings = loadPetSettings(configDir);
+      if (settings.desktopPetEnabled !== false) {
+        scheduleOverlayRespawn(spawnedAtMs);
+      }
+    }
+  });
+}
+
+app.api('/api/pet-settings', () => ({
+  ok: true,
+  settings: loadPetSettings(configDir),
+}), 'GET');
+
+app.api('/api/pet-settings', (data = {}) => {
+  try {
+    respawnAttempts = 0;
+    const settings = savePetSettings(data, configDir);
+    lastPetSettingsMtimeMs = getPetSettingsMtimeMs();
+    syncOverlayProcess(settings.desktopPetEnabled);
+    broadcastPetSettings(settings);
+    broadcastState(buildState(false));
+    return { ok: true, settings };
+  } catch (err) {
+    return jsonError(err, 400);
+  }
+}, 'POST');
+
+app.api('/api/pets/upload', (data = {}) => {
+  try {
+    const result = uploadPetPack(data, { petsDir: PETS_DIR, configDir });
+    lastPetSettingsMtimeMs = getPetSettingsMtimeMs();
+    broadcastPetSettings(result.settings);
+    broadcastState(buildState(false));
+    return { ok: true, pet: result.pet, settings: result.settings };
+  } catch (err) {
+    return jsonError(err, 400);
+  }
+}, 'POST');
+
+app.api('/api/pets/delete', (data = {}) => {
+  try {
+    const settings = deleteUserPetPack(data?.id, { petsDir: PETS_DIR, configDir });
+    lastPetSettingsMtimeMs = getPetSettingsMtimeMs();
+    broadcastPetSettings(settings);
+    broadcastState(buildState(false));
+    return { ok: true, settings };
+  } catch (err) {
+    return jsonError(err, 400);
+  }
+}, 'POST');
+
+app.api('/api/quota/calibrate', (data = {}) => {
+  try {
+    const nowMs = Date.now();
+    const snapshot = getSnapshot(nowMs, false);
+    calibrateQuota(data, { configDir, nowMs, allTurns: snapshot.allTurns });
+    invalidateMemo();
+    const nextState = buildState(true);
+    broadcastState(nextState);
+    return nextState;
+  } catch (err) {
+    return jsonError(err, 400);
+  }
+}, 'POST');
+
+app.api('/api/refresh', () => {
+  refreshTelemetryCache();
+  invalidateMemo();
+  const nextState = buildState(true);
+  broadcastState(nextState);
+  return { ok: true };
+}, 'POST');
+
+function getPetSettingsMtimeMs() {
+  try {
+    const filePath = path.join(configDir, 'pet_settings.json');
+    return fs.existsSync(filePath) ? fs.statSync(filePath).mtimeMs : 0;
+  } catch {
+    return 0;
+  }
+}
+
+let lastPetSettingsMtimeMs = getPetSettingsMtimeMs();
+let settingsWatchTimer = null;
+
+function closeAllSseClients() {
+  for (const client of [...sseClients]) {
+    client.cleanup?.();
+    if (!client.res.writableEnded) {
+      try {
+        client.res.end();
+      } catch {
+        // ignore
+      }
+    }
+  }
+  stopSharedSseTimersIfIdle();
+}
+
+function handleShutdown() {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  clearOverlayRespawnTimer();
+  if (settingsWatchTimer) {
+    clearInterval(settingsWatchTimer);
+    settingsWatchTimer = null;
+  }
+  closeAllSseClients();
+  stopOverlayProcess();
+  Promise.resolve(app.close?.()).finally(() => {
+    process.exit(0);
+  });
+}
+
+process.on('SIGINT', handleShutdown);
+process.on('SIGTERM', handleShutdown);
+process.on('exit', () => {
+  shuttingDown = true;
+  clearOverlayRespawnTimer();
+  stopOverlayProcess();
+});
+
+const server = await app.run();
+boundPort = server?.address()?.port || Number(process.env.ANTIGRAVITY_SIDECAR_WEB_PORT) || 0;
+
+if (server && typeof server.listeners === 'function') {
+  const sdkListeners = server.listeners('request');
+  server.removeAllListeners('request');
+  server.on('request', (req, res) => {
+    const reqUrl = new URL(req.url || '/', `http://127.0.0.1:${boundPort || 80}`);
+    if ((req.method || 'GET').toUpperCase() === 'GET' && reqUrl.pathname === '/api/events') {
+      handleSidecarSse(req, res);
+      return;
+    }
+    for (const listener of sdkListeners) {
+      listener.call(server, req, res);
+    }
+  });
+}
+
+lastPetSettingsMtimeMs = getPetSettingsMtimeMs();
+syncOverlayProcess(loadPetSettings(configDir).desktopPetEnabled);
+settingsWatchTimer = setInterval(() => {
+  if (shuttingDown) return;
+  const mtime = getPetSettingsMtimeMs();
+  if (mtime !== lastPetSettingsMtimeMs) {
+    lastPetSettingsMtimeMs = mtime;
+    respawnAttempts = 0;
+    const settings = loadPetSettings(configDir);
+    syncOverlayProcess(settings.desktopPetEnabled);
+    broadcastPetSettings(settings);
+    broadcastState(buildState(false));
+  }
+}, 2000);
+settingsWatchTimer.unref?.();

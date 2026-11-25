@@ -1,0 +1,436 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+export const UI_DIR = path.resolve(__dirname, "../../ui");
+export const PETS_DIR = path.resolve(__dirname, "../../pets");
+export const PREBUILT_HTML_PATH = path.resolve(__dirname, "dashboard.html");
+
+const HOST_ADAPT_CSS = `
+:root {
+  --modal-bg: var(--color-background-primary, rgba(13, 17, 26, 0.94));
+  --card-bg: var(--color-background-secondary, rgba(255, 255, 255, 0.036));
+  --card-bg-hover: var(--color-background-tertiary, rgba(255, 255, 255, 0.068));
+  --border-subtle: var(--color-border-primary, rgba(255, 255, 255, 0.11));
+  --border-soft: var(--color-border-secondary, rgba(255, 255, 255, 0.075));
+  --text-primary: var(--color-text-primary, #f8fafc);
+  --text-secondary: var(--color-text-secondary, #cbd5e1);
+  --text-muted: var(--color-text-tertiary, #94a3b8);
+  --text-dim: var(--color-text-disabled, #64748b);
+}
+[data-theme="light"] thead th { background: var(--color-background-secondary, #f1f5f9) !important; }
+[data-theme="light"] .table-card,
+[data-theme="light"] .kpi-card,
+[data-theme="light"] .dsh-card,
+[data-theme="light"] .kpi6-tile,
+[data-theme="light"] .session-card { background: var(--card-bg); }
+html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; overflow-y: visible; }
+.modal-shell { min-height: 540px; height: auto; flex: 1; border-radius: 10px; border-color: var(--border-subtle); }
+.modal-header { cursor: default; }
+#closeBtn { display: none !important; }
+`;
+
+const FALLBACK_PACK_META = [
+  { id: "gemini-neko-tan", name: "双子猫娘 · 胖次狐Q版", accentColor: "#ec4899", description: "蓝紫渐变猫耳团子 · 粉金异瞳 · 香蕉画笔 Q版", builtin: false },
+  { id: "gemini-star", name: "星穹双子娘", accentColor: "#6366f1", description: "银白双马尾 · 星穹发卡 · 透明星纱斗篷", builtin: true },
+  { id: "gemini-neko", name: "星辉猫娘", accentColor: "#a78bfa", description: "薰衣草渐层短发 · 全息星光猫耳", builtin: true },
+  { id: "gemini-witch", name: "星轨魔女", accentColor: "#38bdf8", description: "夜空星云裙 · 星辉尖顶魔女帽", builtin: true },
+];
+
+function buildEmbeddedPetsData(petsDir = PETS_DIR) {
+  const pets = [];
+  const assetDataUris = {};
+  const userPetsDir = path.join(os.homedir(), ".gemini", "config", "gemipulse", "pets");
+  for (const meta of FALLBACK_PACK_META) {
+    const builtinPackDir = path.join(petsDir, meta.id);
+    const userPackDir = path.join(userPetsDir, meta.id);
+    const packDir = fs.existsSync(builtinPackDir) ? builtinPackDir : (fs.existsSync(userPackDir) ? userPackDir : builtinPackDir);
+    const manifestPath = path.join(packDir, "pet.json");
+    let manifest = null;
+    if (fs.existsSync(manifestPath)) {
+      try {
+        manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+      } catch {
+        manifest = null;
+      }
+    }
+    const idlePath = path.join(packDir, "idle.png");
+    let idleDataUri = null;
+    if (fs.existsSync(idlePath)) {
+      try {
+        const stat = fs.statSync(idlePath);
+        if (stat.isFile() && stat.size <= 512 * 1024) {
+          const b64 = fs.readFileSync(idlePath).toString("base64");
+          idleDataUri = `data:image/png;base64,${b64}`;
+          assetDataUris[`${meta.id}:idle.png`] = idleDataUri;
+        }
+      } catch {
+        idleDataUri = null;
+      }
+    }
+    pets.push({
+      id: manifest?.id || meta.id,
+      name: manifest?.name || meta.name,
+      type: manifest?.type || "states",
+      builtin: meta.builtin ?? fs.existsSync(builtinPackDir),
+      accentColor: manifest?.accentColor || meta.accentColor,
+      description: manifest?.description || meta.description,
+      ...(idleDataUri ? { idleDataUri, states: { idle: idleDataUri } } : {}),
+    });
+  }
+  return { pets, assetDataUris };
+}
+
+function createMcpBridgeShim(embeddedPetsData) {
+  return `(() => {
+  'use strict';
+  const EMBEDDED_PETS = ${JSON.stringify(embeddedPetsData.pets)};
+  const EMBEDDED_ASSETS = ${JSON.stringify(embeddedPetsData.assetDataUris)};
+  let nextRpcId = 1, activeTools = 0, ready = false, initialConsumed = false, refreshNext = false;
+  let cachedResult = null;
+  const pendingRpc = new Map(), toolQueue = [], resultWaiters = [];
+  let resolveReady;
+  const readyPromise = new Promise((r) => { resolveReady = r; });
+
+  const sendRpc = (msg) => {
+    if (window.parent && window.parent !== window) window.parent.postMessage(msg, '*');
+  };
+  const callParent = (method, params) => new Promise((resolve, reject) => {
+    const id = nextRpcId++;
+    pendingRpc.set(id, { resolve, reject });
+    sendRpc({ jsonrpc: '2.0', id, method, params });
+  });
+  const callTool = (name, args) => new Promise((resolve, reject) => {
+    const run = () => {
+      activeTools++;
+      callParent('tools/call', { name, arguments: args || {} })
+        .then((res) => {
+          if (res?.isError) throw new Error(res.content?.[0]?.text || 'Tool call failed');
+          resolve(res?.structuredContent ?? {});
+        })
+        .catch(reject)
+        .finally(() => { activeTools--; if (toolQueue.length) toolQueue.shift()(); });
+    };
+    if (activeTools < 4) run(); else toolQueue.push(run);
+  });
+
+  function getStoredThemeMode() {
+    try {
+      return (
+        localStorage.getItem('gemipulse.themeMode') ||
+        localStorage.getItem('gemipulse-theme-mode') ||
+        localStorage.getItem('agy-pet-theme-mode') ||
+        'system'
+      );
+    } catch {
+      return 'system';
+    }
+  }
+
+  function applyHostContext(ctx) {
+    if (!ctx || typeof ctx !== 'object') return;
+    if (ctx.theme === 'light' || ctx.theme === 'dark') {
+      if (window.GemiPulseTheme && typeof window.GemiPulseTheme.setHostTheme === 'function') {
+        window.GemiPulseTheme.setHostTheme(ctx.theme);
+      }
+      const mode = window.GemiPulseTheme?.getMode?.() || window.__gemipulseThemeMode || getStoredThemeMode();
+      if (mode === 'system') {
+        document.documentElement.setAttribute('data-theme', ctx.theme);
+        document.documentElement.style.colorScheme = ctx.theme;
+      }
+    }
+    const vars = ctx.styles?.variables;
+    if (vars && typeof vars === 'object') {
+      for (const [k, v] of Object.entries(vars)) {
+        if (k.startsWith('--') && v != null) document.documentElement.style.setProperty(k, String(v));
+      }
+    }
+  }
+
+  function handleToolResult(sc) {
+    cachedResult = { data: sc, ts: Date.now() };
+    const hadWaiter = resultWaiters.length > 0;
+    while (resultWaiters.length) resultWaiters.shift()(sc);
+    const activeRange = document.querySelector('.range-pill.active')?.dataset?.range || 'today';
+    const needsSwitch = (sc.view === 'model' && sc.model) || (sc.view === 'session' && sc.session?.conversationId) || (sc.range && sc.range !== activeRange) || !hadWaiter;
+    if (!needsSwitch || typeof window.__agyModalSetView !== 'function') return;
+    if (sc.range === 'custom' && sc.dateRange) {
+      const f = document.getElementById('customFromInput'), t = document.getElementById('customToInput');
+      if (f && sc.dateRange.start) f.value = sc.dateRange.start;
+      if (t && sc.dateRange.end) t.value = sc.dateRange.end;
+    }
+    const pill = sc.range ? document.querySelector('.range-pill[data-range="' + sc.range + '"]') : null;
+    if (pill && !pill.classList.contains('active')) pill.click();
+    if (sc.view === 'model' && sc.model) window.__agyModalSetView('model', sc.model);
+    else if (sc.view === 'session' && sc.session?.conversationId) window.__agyModalSetView('session', sc.session.conversationId);
+    else window.__agyModalSetView('overview', '');
+  }
+
+  window.addEventListener('message', (ev) => {
+    if (ev.source !== window.parent) return;
+    const msg = ev.data;
+    if (!msg || typeof msg !== 'object' || msg.jsonrpc !== '2.0') return;
+    if (msg.id !== undefined && (Object.hasOwn(msg, 'result') || Object.hasOwn(msg, 'error'))) {
+      const p = pendingRpc.get(msg.id);
+      if (!p) return;
+      pendingRpc.delete(msg.id);
+      if (msg.error) p.reject(new Error(msg.error.message || 'JSON-RPC error')); else p.resolve(msg.result);
+      return;
+    }
+    if (msg.method === 'ping' || msg.method === 'ui/resource-teardown') {
+      if (msg.id !== undefined) sendRpc({ jsonrpc: '2.0', id: msg.id, result: {} });
+    } else if (msg.method === 'ui/notifications/host-context-changed') {
+      applyHostContext(msg.params);
+    } else if (msg.method === 'ui/notifications/tool-result') {
+      const sc = msg.params?.structuredContent;
+      if (sc && typeof sc === 'object' && (sc.kpi || sc.view)) handleToolResult(sc);
+    } else if (msg.id !== undefined) {
+      sendRpc({ jsonrpc: '2.0', id: msg.id, result: {} });
+    }
+  });
+
+  window.EventSource = class NoopEventSource {
+    constructor() { this.readyState = 2; }
+    addEventListener() {}
+    removeEventListener() {}
+    close() {}
+  };
+
+  const jsonRes = (data, status = 200) => new Response(JSON.stringify(data), {
+    status, headers: { 'Content-Type': 'application/json' },
+  });
+  let studioCache = null;
+  let studioReq = null;
+  const clearStudioCache = () => { studioCache = null; studioReq = null; };
+  const hydratePetForMcp = (pet) => {
+    if (!pet || typeof pet !== 'object') return pet;
+    const embeddedIdle = EMBEDDED_ASSETS[pet.id + ':idle.png'];
+    const idleUri =
+      (typeof pet.idleDataUri === 'string' && pet.idleDataUri.startsWith('data:')) ? pet.idleDataUri :
+      (typeof pet.previewUrl === 'string' && pet.previewUrl.startsWith('data:')) ? pet.previewUrl :
+      embeddedIdle;
+    if (!idleUri) return pet;
+    return {
+      ...pet,
+      previewUrl: idleUri,
+      idleDataUri: idleUri,
+      assetUrls: { ...(pet.assetUrls || {}), idle: idleUri },
+      states: { ...(pet.states || {}), idle: idleUri },
+    };
+  };
+  const fetchPetStudio = async () => {
+    if (studioCache && (Date.now() - studioCache.ts) < 1000) return studioCache.data;
+    if (!studioReq) {
+      studioReq = callTool('get_pet_studio', {})
+        .then((data) => {
+          const hydrated = {
+            ...data,
+            pets: Array.isArray(data?.pets) ? data.pets.map(hydratePetForMcp) : EMBEDDED_PETS,
+          };
+          studioCache = { data: hydrated, ts: Date.now() };
+          return hydrated;
+        })
+        .finally(() => { studioReq = null; });
+    }
+    return studioReq;
+  };
+  const origFetch = window.fetch ? window.fetch.bind(window) : null;
+  window.fetch = async (input, init) => {
+    const url = new URL(String(input), 'http://local');
+    if (url.pathname === '/api/refresh') {
+      cachedResult = null;
+      refreshNext = true;
+      return jsonRes({ ok: true });
+    }
+    if (url.pathname === '/api/quota/calibrate') {
+      try {
+        const body = init?.body ? JSON.parse(String(init.body)) : {};
+        return jsonRes(await callTool('calibrate_quota', body));
+      } catch (err) {
+        return jsonRes({ ok: false, error: err?.message || 'Calibration failed' }, 400);
+      }
+    }
+    if (url.pathname === '/api/analytics') {
+      await Promise.race([readyPromise, new Promise((r) => setTimeout(r, 1500))]);
+      const p = url.searchParams;
+      const reqView = p.get('view') || 'overview';
+      const reqModel = p.get('model') || '';
+      const reqRange = p.get('range') || 'today';
+      if (!initialConsumed) {
+        initialConsumed = true;
+        if (!cachedResult) await new Promise((r) => {
+          const timer = setTimeout(r, 400);
+          resultWaiters.push(() => { clearTimeout(timer); r(); });
+        });
+      }
+      if (cachedResult && Date.now() - cachedResult.ts < 3000) {
+        const d = cachedResult.data;
+        const match = d.view === reqView && (!d.range || d.range === reqRange) && (reqView !== 'model' || d.model === reqModel) && (reqView !== 'session' || d.session?.conversationId === (p.get('session') || ''));
+        if (match && !p.get('tool') && !p.get('day') && !p.get('workspace') && !p.get('skill') && !p.get('command') && !p.get('q') && (Number(p.get('page') || 1) === 1)) {
+          cachedResult = null;
+          return jsonRes(d);
+        }
+      }
+      const args = { view: reqView, range: reqRange };
+      for (const k of ['model', 'session', 'from', 'to', 'day', 'workspace', 'skill', 'command', 'q', 'sort', 'tab', 'tool']) {
+        const v = p.get(k);
+        if (v) args[k] = v;
+      }
+      args.page = Number(p.get('page') || 1) || 1;
+      args.pageSize = Number(p.get('pageSize') || 10) || 10;
+      if (refreshNext) { args.refresh = true; refreshNext = false; }
+      return jsonRes(await callTool('get_usage_analytics', args));
+    }
+    if (url.pathname === '/api/pets' && (!init?.method || init.method.toUpperCase() === 'GET')) {
+      try {
+        const studio = await fetchPetStudio();
+        return jsonRes({ ok: true, pets: studio.pets });
+      } catch {
+        return jsonRes({ ok: true, mcpSandbox: true, pets: EMBEDDED_PETS });
+      }
+    }
+    if (url.pathname === '/api/pet-asset' && (!init?.method || init.method.toUpperCase() === 'GET')) {
+      const id = url.searchParams.get('id') || '';
+      const file = url.searchParams.get('file') || 'idle.png';
+      const dataUri = EMBEDDED_ASSETS[id + ':' + file] || EMBEDDED_ASSETS[id + ':idle.png'];
+      if (dataUri) return origFetch ? origFetch(dataUri) : jsonRes({ ok: false }, 404);
+      return jsonRes({ ok: false, error: 'Asset not embedded in MCP sandbox' }, 404);
+    }
+    if (url.pathname === '/api/pet-settings' && (!init?.method || init.method.toUpperCase() === 'GET')) {
+      try {
+        const studio = await fetchPetStudio();
+        return jsonRes({ ok: true, settings: studio.settings });
+      } catch {
+        return jsonRes({
+          ok: true,
+          mcpSandbox: true,
+          settings: {
+            activePetId: 'gemini-star',
+            desktopPetEnabled: true,
+            scale: 1.0,
+            showSpeechBubble: true,
+            showPill: false,
+            compactPill: false,
+            roamEnabled: false,
+            alwaysOnTop: true,
+            themeMode: 'system',
+            customPhrases: {}
+          }
+        });
+      }
+    }
+    if (url.pathname === '/api/pet-settings' && init?.method?.toUpperCase() === 'POST') {
+      try {
+        const body = init?.body ? JSON.parse(String(init.body)) : {};
+        clearStudioCache();
+        return jsonRes(await callTool('save_pet_settings', body));
+      } catch (err) {
+        return jsonRes({ ok: false, error: err?.message || 'Failed to save pet settings' }, 400);
+      }
+    }
+    if (url.pathname === '/api/pets/upload' && init?.method?.toUpperCase() === 'POST') {
+      try {
+        const body = init?.body ? JSON.parse(String(init.body)) : {};
+        clearStudioCache();
+        return jsonRes(await callTool('upload_pet_pack', body));
+      } catch (err) {
+        return jsonRes({ ok: false, error: err?.message || 'Failed to upload pet pack' }, 400);
+      }
+    }
+    if (url.pathname === '/api/pets/delete' && init?.method?.toUpperCase() === 'POST') {
+      try {
+        const body = init?.body ? JSON.parse(String(init.body)) : {};
+        clearStudioCache();
+        return jsonRes(await callTool('delete_pet_pack', { id: body?.id }));
+      } catch (err) {
+        return jsonRes({ ok: false, error: err?.message || 'Failed to delete pet pack' }, 400);
+      }
+    }
+    if (init?.method?.toUpperCase() === 'DELETE' && url.pathname.startsWith('/api/pets/')) {
+      try {
+        const id = decodeURIComponent(url.pathname.slice('/api/pets/'.length));
+        clearStudioCache();
+        return jsonRes(await callTool('delete_pet_pack', { id }));
+      } catch (err) {
+        return jsonRes({ ok: false, error: err?.message || 'Failed to delete pet pack' }, 400);
+      }
+    }
+    return origFetch ? origFetch(input, init) : jsonRes({ error: 'Network disabled' }, 503);
+  };
+
+  (async () => {
+    const info = { name: 'gemipulse', version: '3.0.0' };
+    try {
+      let res;
+      try {
+        res = await callParent('ui/initialize', { appInfo: info, appCapabilities: {}, protocolVersion: '2026-01-26' });
+      } catch {
+        res = await callParent('ui/initialize', { appInfo: info, appCapabilities: {}, protocolVersion: '2025-06-18' });
+      }
+      applyHostContext(res?.hostContext);
+      sendRpc({ jsonrpc: '2.0', method: 'ui/notifications/initialized', params: {} });
+    } catch {} finally {
+      if (!ready) { ready = true; resolveReady(); }
+    }
+    let lastW = 0, lastH = 0;
+    const target = document.querySelector('.modal-shell') || document.documentElement;
+    if (typeof ResizeObserver === 'function' && target) {
+      new ResizeObserver(() => {
+        const r = target.getBoundingClientRect();
+        const w = Math.ceil(r.width), h = Math.ceil(r.height);
+        if (w > 0 && h > 0 && (w !== lastW || h !== lastH)) {
+          lastW = w; lastH = h;
+          sendRpc({ jsonrpc: '2.0', method: 'ui/notifications/size-changed', params: { width: w, height: h } });
+        }
+      }).observe(target);
+    }
+  })();
+})();`;
+}
+
+export function buildDashboardHtml(uiDir = UI_DIR, petsDir = path.resolve(uiDir, "../pets")) {
+  let html = fs.readFileSync(path.join(uiDir, "modal.html"), "utf8");
+  const css = fs.readFileSync(path.join(uiDir, "styles.css"), "utf8");
+  const petCssPath = path.join(uiDir, "pet.css");
+  const petCss = fs.existsSync(petCssPath) ? fs.readFileSync(petCssPath, "utf8") : "";
+  const chartsJs = fs.readFileSync(path.join(uiDir, "insights-charts.js"), "utf8");
+  const petSkinsPath = path.join(uiDir, "pet-skins.js");
+  const petSkinsJs = fs.existsSync(petSkinsPath) ? fs.readFileSync(petSkinsPath, "utf8") : "";
+  const petStudioPath = path.join(uiDir, "pet-studio.js");
+  const petStudioJs = fs.existsSync(petStudioPath) ? fs.readFileSync(petStudioPath, "utf8") : "";
+  const appJs = fs.readFileSync(path.join(uiDir, "modal-app.js"), "utf8");
+  const shim = createMcpBridgeShim(buildEmbeddedPetsData(petsDir));
+
+  html = html.replace(/<link\s+rel="stylesheet"\s+href="\/styles\.css"\s*\/?>/i, () => `<style>\n${css}\n${petCss ? `${petCss}\n` : ""}${HOST_ADAPT_CSS}\n</style>`);
+  if (/<link\s+rel="stylesheet"\s+href="\/pet\.css"\s*\/?>/i.test(html)) {
+    html = html.replace(/<link\s+rel="stylesheet"\s+href="\/pet\.css"\s*\/?>/i, "");
+  }
+  html = html.replace(/<script\s+src="\/insights-charts\.js"[^>]*><\/script>/i, () => `<script>\n${chartsJs}\n</script>`);
+  if (/<script\s+src="\/pet-skins\.js"[^>]*><\/script>/i.test(html)) {
+    html = html.replace(/<script\s+src="\/pet-skins\.js"[^>]*><\/script>/i, () => petSkinsJs ? `<script>\n${petSkinsJs}\n</script>` : "");
+  } else if (petSkinsJs) {
+    html = html.replace(/<script\s+src="\/modal-app\.js"[^>]*><\/script>/i, (m) => `<script>\n${petSkinsJs}\n</script>\n${m}`);
+  }
+  html = html.replace(/<script\s+src="\/pet-studio\.js"[^>]*><\/script>/i, () => petStudioJs ? `<script>\n${petStudioJs}\n</script>` : "");
+  html = html.replace(/<script\s+src="\/modal-app\.js"[^>]*><\/script>/i, () => `<script>\n${shim}\n</script>\n<script>\n${appJs}\n</script>`);
+  return html;
+}
+
+export function loadOrBuildDashboardHtml() {
+  const envHtml = process.env.GEMIPULSE_APP_HTML || process.env.AGY_PET_APP_HTML;
+  if (envHtml && fs.existsSync(envHtml)) return fs.readFileSync(envHtml, "utf8");
+  if (fs.existsSync(path.join(UI_DIR, "modal.html")) && fs.existsSync(path.join(UI_DIR, "styles.css")) && fs.existsSync(path.join(UI_DIR, "insights-charts.js")) && fs.existsSync(path.join(UI_DIR, "modal-app.js"))) {
+    return buildDashboardHtml(UI_DIR, PETS_DIR);
+  }
+  if (fs.existsSync(PREBUILT_HTML_PATH)) return fs.readFileSync(PREBUILT_HTML_PATH, "utf8");
+  throw new Error(`Dashboard HTML source not found under ${UI_DIR} or ${PREBUILT_HTML_PATH}`);
+}
+
+const isCli = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isCli && process.argv.includes("--write")) {
+  const out = buildDashboardHtml(UI_DIR, PETS_DIR);
+  fs.writeFileSync(PREBUILT_HTML_PATH, out, "utf8");
+  console.log(`Wrote ${PREBUILT_HTML_PATH} (${Buffer.byteLength(out, "utf8")} bytes)`);
+}

@@ -1,0 +1,478 @@
+(() => {
+  'use strict';
+
+  const TYPE_LABELS = { single: '单图', states: '多状态', spritesheet: '帧表', 'builtin-svg': '内置' };
+  const STATE_KEYS = [
+    ['idle', '待机 (idle)*'],
+    ['thinking', '思考 (thinking)'],
+    ['working', '工作 (working)'],
+    ['happy', '开心 (happy)'],
+    ['drag', '拖拽 (drag)'],
+    ['sleep', '睡眠 (sleep)'],
+  ];
+  const TOGGLE_ITEMS = [
+    ['desktopPetEnabled', '桌面悬浮星灵'],
+    ['showSpeechBubble', '气泡提示'],
+    ['showPill', '状态胶囊'],
+    ['compactPill', '紧凑胶囊'],
+    ['roamEnabled', '桌面漫步'],
+    ['alwaysOnTop', '窗口置顶'],
+  ];
+  const THEME_OPTIONS = [
+    ['light', '☀ 白天'],
+    ['dark', '☾ 黑夜'],
+    ['system', '◐ 系统'],
+  ];
+  const FALLBACK_PETS = [
+    { id: 'gemini-neko-tan', name: '双子猫娘 · 胖次狐Q版', type: 'states', builtin: false, accentColor: '#ec4899', description: '蓝紫渐变猫耳团子 · 粉金异瞳 · 香蕉画笔 Q版' },
+    { id: 'gemini-star', name: '星穹双子娘', type: 'states', builtin: true, accentColor: '#6366f1', description: '银白双马尾 · 星穹发卡 · 透明星纱斗篷' },
+    { id: 'gemini-neko', name: '星辉猫娘', type: 'states', builtin: true, accentColor: '#a78bfa', description: '薰衣草渐层短发 · 全息星光猫耳' },
+    { id: 'gemini-witch', name: '星轨魔女', type: 'states', builtin: true, accentColor: '#38bdf8', description: '夜空星云裙 · 星辉尖顶魔女帽' },
+  ];
+  const DEFAULTS = {
+    activePetId: 'gemini-star',
+    desktopPetEnabled: true,
+    scale: 1.0,
+    showSpeechBubble: true,
+    showPill: false,
+    compactPill: false,
+    roamEnabled: false,
+    alwaysOnTop: true,
+    themeMode: 'system',
+    customPhrases: {},
+  };
+
+  let rootEl = null;
+  let saveTimer = null;
+  let importTab = 'single';
+  let state = { pets: [], settings: { ...DEFAULTS }, mcpSandbox: false, statusText: '', statusErr: false };
+  let draft = { single: '', states: {}, sheet: '', fw: 64, fh: 64, fps: 8 };
+
+  const h = (tag, cls, text) => {
+    const el = document.createElement(tag);
+    if (cls) el.className = cls;
+    if (text !== undefined) el.textContent = text;
+    return el;
+  };
+
+  function apiFetch(url, opts) {
+    if (window.sidecar && typeof window.sidecar.fetch === 'function') {
+      return window.sidecar.fetch(url, opts);
+    }
+    return window.fetch(url, opts);
+  }
+
+  function makeFallbackSvg(accent = '#6366f1') {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 64 64');
+    svg.setAttribute('class', 'skin-svg-fallback');
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', 'M32 8 C35 23 41 29 56 32 C41 35 35 41 32 56 C29 41 23 35 8 32 C23 29 29 23 32 8 Z');
+    path.setAttribute('fill', accent || '#6366f1');
+    svg.appendChild(path);
+    return svg;
+  }
+
+  function renderPreviewInto(box, pet) {
+    box.textContent = '';
+    if (window.AgyPetSkins?.render) {
+      try {
+        window.AgyPetSkins.render(box, pet, { state: 'idle', preview: true });
+        if (box.childElementCount > 0) return;
+      } catch {}
+    }
+    if (pet.previewUrl) {
+      const img = h('img', 'skin-preview-img');
+      img.src = pet.previewUrl;
+      img.alt = pet.name || pet.id;
+      img.onerror = () => {
+        box.textContent = '';
+        box.appendChild(makeFallbackSvg(pet.accentColor));
+      };
+      box.appendChild(img);
+      return;
+    }
+    box.appendChild(makeFallbackSvg(pet.accentColor));
+  }
+
+  async function apiJson(url, opts) {
+    try {
+      const res = await apiFetch(url, opts);
+      return { ok: res.ok, data: await res.json().catch(() => ({})) };
+    } catch {
+      return { ok: false, data: {} };
+    }
+  }
+
+  function setStatus(msg, isErr = false) {
+    state.statusText = msg || '';
+    state.statusErr = Boolean(isErr);
+    const el = rootEl?.querySelector('#studioStatusMsg');
+    if (el) {
+      el.textContent = state.statusText;
+      el.classList.toggle('error', state.statusErr);
+    }
+  }
+
+  function notifyPetUpdated() {
+    try {
+      window.dispatchEvent(new CustomEvent('gemipulse:pet-updated', {
+        detail: { settings: state.settings, pets: state.pets },
+      }));
+    } catch {}
+  }
+
+  async function loadStudioData() {
+    const [petsRes, setRes] = await Promise.all([
+      apiJson('/api/pets', { cache: 'no-store' }),
+      apiJson('/api/pet-settings', { cache: 'no-store' }),
+    ]);
+    state.mcpSandbox = Boolean(petsRes.data?.mcpSandbox || setRes.data?.mcpSandbox || (!petsRes.ok && !setRes.ok));
+    state.pets = Array.isArray(petsRes.data?.pets) && petsRes.data.pets.length ? petsRes.data.pets : FALLBACK_PETS;
+    if (setRes.data?.settings) {
+      state.settings = { ...DEFAULTS, ...setRes.data.settings };
+      if (window.GemiPulseTheme?.syncFromSettings && state.settings.themeMode) {
+        window.GemiPulseTheme.syncFromSettings(state.settings.themeMode);
+      }
+    }
+    render();
+    notifyPetUpdated();
+  }
+
+  function queueSaveSettings(patch, immediate = false) {
+    state.settings = { ...state.settings, ...patch };
+    notifyPetUpdated();
+    if (state.mcpSandbox) return setStatus('MCP 沙盒模式仅支持只读预览', true);
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(async () => {
+      setStatus('保存设置中...');
+      const res = await apiJson('/api/pet-settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      });
+      if (res.ok && res.data?.settings) {
+        state.settings = { ...DEFAULTS, ...res.data.settings };
+        setStatus('已同步到星灵伴侣');
+        notifyPetUpdated();
+      } else {
+        setStatus(res.data?.error || '保存失败', true);
+      }
+    }, immediate ? 0 : 220);
+  }
+
+  function readDataUrl(file) {
+    return new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(String(r.result || ''));
+      r.onerror = () => reject(new Error('读取图片失败'));
+      r.readAsDataURL(file);
+    });
+  }
+
+  function buildDropzone(label, currentUrl, onFile) {
+    const zone = h('label', `dropzone${currentUrl ? ' has-file' : ''}`);
+    const input = Object.assign(h('input', 'dropzone-input'), {
+      type: 'file',
+      accept: 'image/png,image/gif,image/webp,image/svg+xml',
+    });
+    if (currentUrl) {
+      zone.appendChild(Object.assign(h('img', 'dropzone-thumb'), { src: currentUrl, alt: label }));
+    }
+    zone.append(h('span', 'dropzone-text', currentUrl ? `${label} · 已就绪 (点击替换)` : label), input);
+    const acceptFile = async (file) => {
+      if (!file) return;
+      try {
+        onFile(await readDataUrl(file));
+        render();
+      } catch (err) {
+        setStatus(err.message, true);
+      }
+    };
+    input.addEventListener('change', () => acceptFile(input.files?.[0]));
+    zone.addEventListener('dragover', (e) => { e.preventDefault(); zone.classList.add('dragover'); });
+    zone.addEventListener('dragleave', () => zone.classList.remove('dragover'));
+    zone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      zone.classList.remove('dragover');
+      acceptFile(e.dataTransfer?.files?.[0]);
+    });
+    return zone;
+  }
+
+  function renderGallerySection() {
+    const card = h('section', 'dsh-card');
+    const head = h('div', 'dsh-card-head');
+    head.append(h('span', 'dsh-card-title', '星灵皮肤库'), h('span', 'dsh-card-sub', `${state.pets.length} 款可用`));
+    const grid = h('div', 'studio-grid');
+    for (const pet of state.pets) {
+      const isActive = state.settings.activePetId === pet.id;
+      const item = h('article', `skin-card${isActive ? ' active' : ''}`);
+      const preview = h('div', 'skin-preview');
+      renderPreviewInto(preview, pet);
+      const top = h('div', 'skin-card-top');
+      top.append(h('span', 'skin-name', pet.name || pet.id), h('span', 'skin-type-badge', TYPE_LABELS[pet.type] || '自定义'));
+      const desc = h('div', 'skin-desc', pet.description || (pet.author ? `作者: ${pet.author}` : '自定义星灵'));
+      const actions = h('div', 'skin-actions');
+      const useBtn = Object.assign(
+        h('button', `btn-xs${isActive ? ' primary' : ''}`, isActive ? '使用中' : '启用'),
+        { type: 'button', disabled: state.mcpSandbox || isActive }
+      );
+      useBtn.addEventListener('click', () => {
+        queueSaveSettings({ activePetId: pet.id }, true);
+        render();
+      });
+      actions.appendChild(useBtn);
+      if (!pet.builtin) {
+        const delBtn = Object.assign(h('button', 'btn-xs danger', '删除'), {
+          type: 'button',
+          disabled: state.mcpSandbox,
+        });
+        delBtn.addEventListener('click', async () => {
+          const res = await apiJson('/api/pets/delete', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: pet.id }),
+          });
+          if (res.ok) {
+            setStatus(`已删除 ${pet.name || pet.id}`);
+            await loadStudioData();
+          } else {
+            setStatus(res.data?.error || '删除失败', true);
+          }
+        });
+        actions.appendChild(delBtn);
+      }
+      item.append(preview, top, desc, actions);
+      grid.appendChild(item);
+    }
+    card.append(head, grid);
+    return card;
+  }
+
+  function renderControlsSection() {
+    const card = h('section', 'dsh-card');
+    const head = h('div', 'dsh-card-head');
+    head.append(h('span', 'dsh-card-title', '行为与外观设置'), h('span', 'dsh-card-sub', '实时同步星灵与浮窗'));
+    const body = h('div', 'studio-controls-grid');
+
+    const currentThemeMode = window.GemiPulseTheme?.getMode?.() || state.settings.themeMode || 'system';
+    const themeRow = h('div', 'studio-theme-row');
+    themeRow.appendChild(h('span', 'studio-field-lbl', '外观主题'));
+    const themeSeg = h('div', 'theme-switcher');
+    for (const [mode, label] of THEME_OPTIONS) {
+      const btn = Object.assign(h('button', `theme-switch-btn${currentThemeMode === mode ? ' active' : ''}`, label), {
+        type: 'button',
+      });
+      btn.dataset.themeMode = mode;
+      btn.addEventListener('click', () => {
+        if (window.GemiPulseTheme?.setMode) {
+          window.GemiPulseTheme.setMode(mode, { persist: !state.mcpSandbox });
+        } else {
+          queueSaveSettings({ themeMode: mode }, true);
+        }
+        state.settings.themeMode = mode;
+        for (const sibling of themeSeg.querySelectorAll('.theme-switch-btn')) {
+          sibling.classList.toggle('active', sibling.dataset.themeMode === mode);
+        }
+      });
+      themeSeg.appendChild(btn);
+    }
+    themeRow.appendChild(themeSeg);
+
+    const pct = Math.round(Number(state.settings.scale || 1) * 100);
+    const scaleLbl = h('span', 'studio-field-lbl', `桌宠缩放: ${pct}%`);
+    const slider = Object.assign(h('input', 'studio-range'), {
+      type: 'range',
+      min: '60',
+      max: '160',
+      step: '5',
+      value: String(pct),
+      disabled: state.mcpSandbox,
+    });
+    slider.addEventListener('input', () => {
+      scaleLbl.textContent = `桌宠缩放: ${slider.value}%`;
+      queueSaveSettings({ scale: Number(slider.value) / 100 });
+    });
+    const scaleBox = h('div', 'studio-slider-row');
+    scaleBox.append(scaleLbl, slider);
+
+    const toggles = h('div', 'studio-toggles');
+    for (const [key, label] of TOGGLE_ITEMS) {
+      const wrap = h('label', 'studio-toggle-chip');
+      const chk = Object.assign(h('input'), {
+        type: 'checkbox',
+        checked: Boolean(state.settings[key]),
+        disabled: state.mcpSandbox,
+      });
+      chk.addEventListener('change', () => queueSaveSettings({ [key]: chk.checked }, true));
+      wrap.append(chk, h('span', '', label));
+      toggles.appendChild(wrap);
+    }
+
+    const activeId = state.settings.activePetId || 'gemini-star';
+    const rawPhrases = state.settings.customPhrases?.[activeId]?.idle || state.settings.customPhrases?.idle || [];
+    const ta = Object.assign(h('textarea', 'studio-textarea'), {
+      rows: 3,
+      disabled: state.mcpSandbox,
+      placeholder: '例如:\n喝杯水继续写代码~\nCache 命中率真稳!',
+      value: Array.isArray(rawPhrases) ? rawPhrases.join('\n') : String(rawPhrases || ''),
+    });
+    ta.addEventListener('input', () => {
+      const lines = ta.value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+      queueSaveSettings({
+        customPhrases: {
+          ...(state.settings.customPhrases || {}),
+          [activeId]: { ...(state.settings.customPhrases?.[activeId] || {}), idle: lines },
+        },
+      });
+    });
+    const phraseBox = h('div', 'studio-phrase-box');
+    phraseBox.append(h('span', 'studio-field-lbl', `自定义闲置台词 (${activeId} · 每行一条)`), ta);
+    body.append(themeRow, scaleBox, toggles, phraseBox);
+    card.append(head, body);
+    return card;
+  }
+
+  function renderImporterSection() {
+    const card = h('section', 'dsh-card');
+    const head = h('div', 'dsh-card-head');
+    head.append(h('span', 'dsh-card-title', '自定义星灵导入'));
+    const seg = h('div', 'seg-mini');
+    for (const [tab, label] of [['single', '单图快速导入'], ['states', '多状态图包'], ['spritesheet', 'Spritesheet 帧表']]) {
+      const btn = Object.assign(h('button', `seg-mini-btn${importTab === tab ? ' active' : ''}`, label), { type: 'button' });
+      btn.addEventListener('click', () => { importTab = tab; render(); });
+      seg.appendChild(btn);
+    }
+    head.appendChild(seg);
+
+    const form = h('form', 'studio-import-form');
+    const nameIn = Object.assign(h('input', 'cal-input'), { placeholder: '星灵名称 (必填)', required: true });
+    const authorIn = Object.assign(h('input', 'cal-input'), { placeholder: '作者 (可选)' });
+    const descIn = Object.assign(h('input', 'cal-input'), { placeholder: '简介 (可选)' });
+    const metaRow = h('div', 'studio-meta-row');
+    metaRow.append(nameIn, authorIn, descIn);
+    form.appendChild(metaRow);
+
+    if (importTab === 'single') {
+      form.appendChild(buildDropzone('拖拽或点击上传 PNG / GIF / WebP / SVG', draft.single, (url) => { draft.single = url; }));
+    } else if (importTab === 'states') {
+      const sGrid = h('div', 'studio-states-grid');
+      for (const [key, label] of STATE_KEYS) {
+        sGrid.appendChild(buildDropzone(label, draft.states[key] || '', (url) => { draft.states[key] = url; }));
+      }
+      form.appendChild(sGrid);
+    } else {
+      form.appendChild(buildDropzone('拖拽或点击上传 Spritesheet 帧表图片', draft.sheet, (url) => { draft.sheet = url; }));
+      const spRow = h('div', 'studio-meta-row');
+      for (const [k, title, min, max] of [['fw', '单帧宽 (px)', '8', '512'], ['fh', '单帧高 (px)', '8', '512'], ['fps', '帧率 (FPS)', '1', '60']]) {
+        const inp = Object.assign(h('input', 'cal-input tabular'), {
+          type: 'number',
+          min,
+          max,
+          value: String(draft[k]),
+          title,
+        });
+        inp.addEventListener('input', () => { draft[k] = Number(inp.value) || (k === 'fps' ? 8 : 64); });
+        spRow.appendChild(inp);
+      }
+      form.appendChild(spRow);
+    }
+
+    const submitBtn = Object.assign(h('button', 'btn-xs primary', '导入并启用'), {
+      type: 'submit',
+      disabled: state.mcpSandbox,
+    });
+    const foot = h('div', 'cal-actions');
+    foot.appendChild(submitBtn);
+    form.appendChild(foot);
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (state.mcpSandbox) return setStatus('请在 Antigravity 的 GemiPulse 侧边栏面板中上传', true);
+      const name = nameIn.value.trim();
+      if (!name) return setStatus('请填写星灵名称', true);
+      const slug = name.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32);
+      const id = slug ? `${slug}-${Date.now().toString(36).slice(-4)}` : `pet-${Date.now().toString(36)}`;
+      const payload = {
+        id,
+        name,
+        type: importTab,
+        author: authorIn.value.trim(),
+        description: descIn.value.trim(),
+        assets: {},
+      };
+      if (importTab === 'single') {
+        if (!draft.single) return setStatus('请先上传图片', true);
+        payload.assets = { idle: draft.single };
+      } else if (importTab === 'states') {
+        if (!draft.states.idle) return setStatus('请至少上传 idle 状态图', true);
+        payload.assets = { ...draft.states };
+      } else {
+        if (!draft.sheet) return setStatus('请先上传 Spritesheet 图片', true);
+        payload.assets = { sheet: draft.sheet };
+        payload.spritesheet = {
+          frameWidth: draft.fw,
+          frameHeight: draft.fh,
+          fps: draft.fps,
+          rows: { idle: 0, walk: 1, thinking: 2, working: 3, happy: 4, drag: 5, sleep: 6 },
+        };
+      }
+      submitBtn.disabled = true;
+      setStatus('上传图包中...');
+      const res = await apiJson('/api/pets/upload', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      submitBtn.disabled = false;
+      if (res.ok) {
+        draft = { single: '', states: {}, sheet: '', fw: 64, fh: 64, fps: 8 };
+        setStatus(`已导入并启用 ${name}`);
+        await loadStudioData();
+      } else {
+        setStatus(res.data?.error || '导入失败', true);
+      }
+    });
+    card.append(head, form);
+    return card;
+  }
+
+  function render() {
+    if (!rootEl) return;
+    rootEl.textContent = '';
+    const bar = h('div', 'studio-topbar');
+    const notice = state.mcpSandbox
+      ? h('span', 'studio-sandbox-pill', 'MCP 沙盒预览模式（只读）· 保存配置请打开 GemiPulse 侧边栏面板')
+      : h('span', 'studio-hint', '切换星灵皮肤、主题或导入图包后会即时同步至桌面悬浮星灵');
+    const status = Object.assign(h('span', `cal-status${state.statusErr ? ' error' : ''}`, state.statusText), {
+      id: 'studioStatusMsg',
+    });
+    bar.append(notice, status);
+    rootEl.append(bar, renderGallerySection(), renderControlsSection(), renderImporterSection());
+  }
+
+  window.addEventListener('gemipulse:theme-changed', (ev) => {
+    const mode = ev?.detail?.mode;
+    if (mode && state.settings) state.settings.themeMode = mode;
+    if (!rootEl) return;
+    for (const btn of rootEl.querySelectorAll('.theme-switch-btn')) {
+      btn.classList.toggle('active', btn.dataset.themeMode === mode);
+    }
+  });
+
+  window.AgyPetStudio = {
+    mount(el) {
+      if (!el) return;
+      const firstMount = rootEl !== el;
+      rootEl = el;
+      if (firstMount || !state.pets.length) {
+        render();
+        loadStudioData();
+      } else {
+        render();
+      }
+    },
+    reload: loadStudioData,
+  };
+})();

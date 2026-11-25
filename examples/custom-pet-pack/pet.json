@@ -1,0 +1,34 @@
+{
+  "id": "example-star-slime",
+  "name": "Star Slime",
+  "version": "1.0.0",
+  "author": "GemiPulse Contributors",
+  "description": "Minimal starter Pet Pack v1 example with a glowing vector slime.",
+  "type": "single",
+  "image": "idle.svg",
+  "scale": 1.0,
+  "phrases": {
+    "idle": [
+      "Ready to code whenever you are!",
+      "Local telemetry looking crisp~"
+    ],
+    "working": [
+      "Crunching tokens at warp speed!",
+      "Tools firing cleanly..."
+    ],
+    "thinking": [
+      "Tracing the call graph...",
+      "Hmm, let's check that edge case."
+    ],
+    "celebrate": [
+      "All tests green!",
+      "Shipped!"
+    ],
+    "sleepy": [
+      "Zzz... waiting for the next prompt..."
+    ],
+    "petted": [
+      "Bloop! Thanks for the headpat!"
+    ]
+  }
+}

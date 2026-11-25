@@ -1,0 +1,12 @@
+{
+  "name": "gemipulse",
+  "displayName": "GemiPulse",
+  "version": "3.2.0",
+  "description": "GemiPulse — Antigravity built-in Gemini-chan companion & SQLite-first local usage telemetry: real-time Token & USD reference cost tracking, cache savings, 5h/weekly pool burn-rate forecasts, and Pet Studio.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "打开 GemiPulse 侧边栏面板，查看今日各模型 Token 消耗、参考费用与星灵状态",
+    "分析近 7 天 Gemini 和 Claude 模型池的缓存节省费用、主从代理分布与高频工具调用",
+    "在 GemiPulse 的 Pet Studio 中切换星灵皮肤或校准本地额度"
+  ]
+}

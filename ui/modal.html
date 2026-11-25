@@ -1,0 +1,458 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GemiPulse</title>
+  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/pet.css" />
+</head>
+<body class="modal-body">
+  <main class="modal-shell">
+    <!-- Top Header (Draggable in Standalone Popup) -->
+    <header id="modalHeader" class="modal-header">
+      <div class="modal-header-left">
+        <button id="backOverviewBtn" class="back-btn hidden" type="button">← 返回总览</button>
+        <div class="brand-heading">
+          <span class="brand-badge" aria-hidden="true">✦</span>
+          <h1 id="modalTitle" class="modal-title">GemiPulse</h1>
+        </div>
+        <span id="modalDrillBadge" class="modal-drill-badge hidden"></span>
+        <span id="modalDateRange" class="modal-date-range">---- -- -- ~ ---- -- --</span>
+      </div>
+
+      <div class="modal-header-right">
+        <div id="overviewModeSwitcher" class="view-switcher">
+          <button id="modeInsightsBtn" class="view-switch-btn active" type="button" data-subview="insights">概览</button>
+          <button id="modeModelsBtn" class="view-switch-btn" type="button" data-subview="models">模型分布</button>
+          <button id="modeStudioBtn" class="view-switch-btn" type="button" data-subview="studio">星灵定制</button>
+        </div>
+        <div id="themeSwitcher" class="theme-switcher" role="group" aria-label="外观主题">
+          <button class="theme-switch-btn" type="button" data-theme-mode="light" title="白天模式">☀<span class="theme-btn-text"> 白天</span></button>
+          <button class="theme-switch-btn" type="button" data-theme-mode="dark" title="黑夜模式">☾<span class="theme-btn-text"> 黑夜</span></button>
+          <button class="theme-switch-btn active" type="button" data-theme-mode="system" title="跟随系统或宿主主题">◐<span class="theme-btn-text"> 系统</span></button>
+        </div>
+        <button id="copyReportBtn" class="header-action-btn" type="button" title="复制当前区间 Markdown 简报" aria-label="复制简报">
+          <span id="copyReportIcon" aria-hidden="true">⎘</span>
+          <span id="copyReportLabel" class="header-action-label">复制简报</span>
+        </button>
+        <button id="refreshBtn" class="header-icon-btn" type="button" title="立即刷新数据" aria-label="刷新">
+          <span>↻</span>
+        </button>
+        <button id="closeBtn" class="header-icon-btn" type="button" title="关闭面板 (Esc)" aria-label="关闭">
+          <span>×</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Time Range Pills -->
+    <section id="rangeBar" class="range-bar" aria-label="时间范围">
+      <button class="range-pill active" type="button" data-range="today">今日</button>
+      <button class="range-pill" type="button" data-range="7d">近 7 天</button>
+      <button class="range-pill" type="button" data-range="30d">近 30 天</button>
+      <button class="range-pill" type="button" data-range="all">全部</button>
+      <button class="range-pill" type="button" data-range="custom">自定义</button>
+
+      <div id="customDateBox" class="custom-date-box hidden">
+        <input id="customFromInput" class="date-input" type="date" aria-label="开始日期" />
+        <span class="cell-muted">~</span>
+        <input id="customToInput" class="date-input" type="date" aria-label="结束日期" />
+      </div>
+    </section>
+
+    <!-- Quota Pool Banner -->
+    <section id="quotaBanner" class="quota-banner" aria-label="额度与实耗状态">
+      <div id="quotaBannerRows"></div>
+
+      <!-- Inline Calibration Drawer inside Modal -->
+      <form id="modalCalDrawer" class="calibrate-drawer hidden">
+        <div class="cal-helper-row">
+          <span id="mCalTierHint" class="cal-helper-text">套餐参考 (Ultra)：Gemini $200/$780 · Claude/GPT $52/$105（默认保留两点 EMA 自动学习预算，无需手填 $）</span>
+          <span id="mCalStaleBadge" class="stale-badge hidden">校准已超 12h</span>
+        </div>
+
+        <div class="cal-grid cal-grid-3">
+          <div class="cal-field">
+            <span>套餐档位</span>
+            <div id="mCalPlanTierSeg" class="cal-tier-seg" role="group" aria-label="套餐档位">
+              <button class="cal-tier-btn active" type="button" data-tier="ultra" title="Ultra 参考预算: Gemini 5h $200 / 周 $780 · Claude/GPT 5h $52 / 周 $105">Ultra</button>
+              <button class="cal-tier-btn" type="button" data-tier="pro" title="Pro 参考预算: Gemini 5h $40 / 周 $160 · Claude/GPT 5h $20 / 周 $60">Pro</button>
+            </div>
+          </div>
+          <label class="cal-field">
+            <span>额度池</span>
+            <select id="mCalPool" class="cal-select">
+              <option value="gemini">Gemini Models</option>
+              <option value="claudeGpt">Claude and GPT models</option>
+            </select>
+          </label>
+          <label class="cal-field">
+            <span>显示模式</span>
+            <select id="mCalMode" class="cal-select">
+              <option value="usage">仅本地实耗（默认）</option>
+              <option value="calibrated">已校准官方 %（按费用 $ 扣减）</option>
+            </select>
+          </label>
+        </div>
+
+        <div id="mCalCalibratedFields" class="cal-calibrated-block hidden">
+          <div class="cal-grid cal-grid-4">
+            <label class="cal-field">
+              <span>5h 剩余 %</span>
+              <input id="mCal5hPct" class="cal-input tabular" type="number" min="0" max="100" step="0.1" value="100" />
+            </label>
+            <label class="cal-field">
+              <span>5h 重置</span>
+              <input id="mCal5hReset" class="cal-input tabular" type="text" value="5h 0m" placeholder="4h 42m" />
+            </label>
+            <label class="cal-field">
+              <span>周 剩余 %</span>
+              <input id="mCal7dPct" class="cal-input tabular" type="number" min="0" max="100" step="0.1" value="100" />
+            </label>
+            <label class="cal-field">
+              <span>周 重置</span>
+              <input id="mCal7dReset" class="cal-input tabular" type="text" value="7d 0h" placeholder="6d 18h" />
+            </label>
+          </div>
+
+          <div class="cal-custom-budget-wrap">
+            <label class="cal-custom-toggle">
+              <input id="mCalCustomBudgetToggle" type="checkbox" />
+              <span>手动覆盖自定义预算 ($)（不勾选则保留两点校准 EMA 自学习）</span>
+            </label>
+            <div id="mCalCustomBudgetFields" class="cal-grid hidden">
+              <label class="cal-field">
+                <span>5h 自定义预算 ($)</span>
+                <input id="mCal5hBudgetUsd" class="cal-input tabular" type="number" min="1" step="1" value="200" placeholder="200" />
+              </label>
+              <label class="cal-field">
+                <span>周 自定义预算 ($)</span>
+                <input id="mCal7dBudgetUsd" class="cal-input tabular" type="number" min="5" step="5" value="780" placeholder="780" />
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <div class="cal-actions">
+          <span id="mCalStatus" class="cal-status"></span>
+          <button id="mCalResetBtn" class="btn-xs" type="button">恢复默认实耗</button>
+          <button id="mCalCancelBtn" class="btn-xs" type="button">收起</button>
+          <button id="mCalSaveBtn" class="btn-xs primary" type="submit">保存设置</button>
+        </div>
+      </form>
+    </section>
+
+    <!-- VIEW 1: INSIGHTS OVERVIEW -->
+    <div id="insightsView" class="insights-scroll">
+      <div id="activeFiltersBar" class="active-filters-bar hidden"></div>
+
+      <!-- Row 1: 6-KPI Grid + Swarm Split + Dynamic Date-Range Usage Bar Chart -->
+      <section class="insights-top-grid">
+        <div class="insights-kpi-col">
+          <div class="kpi6-grid">
+            <article class="kpi6-tile">
+              <span class="kpi6-label">活跃会话</span>
+              <div id="iKpiSessions" class="kpi6-val">--</div>
+              <span id="iKpiSessionsSub" class="kpi6-sub">主 -- · 子 --</span>
+            </article>
+            <article class="kpi6-tile">
+              <span class="kpi6-label">Token 消耗</span>
+              <div id="iKpiTokens" class="kpi6-val">--</div>
+              <span id="iKpiTokensSub" class="kpi6-sub">均轮 --</span>
+            </article>
+            <article class="kpi6-tile">
+              <span id="iKpiQuotaLabel" class="kpi6-label">参考费用</span>
+              <div id="iKpiQuota" class="kpi6-val">--</div>
+              <span id="iKpiQuotaSub" class="kpi6-sub">均轮 --</span>
+            </article>
+            <article class="kpi6-tile">
+              <span class="kpi6-label">缓存命中</span>
+              <div class="kpi-val-badge-row">
+                <div id="iKpiCache" class="kpi6-val green">--</div>
+                <span id="iKpiCacheSaved" class="cache-saved-pill hidden"></span>
+              </div>
+              <span id="iKpiCacheSub" class="kpi6-sub">命中 --</span>
+            </article>
+            <article class="kpi6-tile">
+              <span class="kpi6-label">工具调用</span>
+              <div id="iKpiTools" class="kpi6-val">--</div>
+              <span id="iKpiToolsSub" class="kpi6-sub">执行 --</span>
+            </article>
+            <article class="kpi6-tile">
+              <span class="kpi6-label">活跃时长</span>
+              <div id="iKpiTime" class="kpi6-val">--</div>
+              <span id="iKpiTimeSub" class="kpi6-sub">模型调用 --</span>
+            </article>
+          </div>
+
+          <div id="agentSplitStrip" class="agent-split-strip" aria-label="主代理与子代理占比">
+            <div class="agent-split-top">
+              <span id="agentSplitText" class="agent-split-label">主代理 --% · 子代理 --%</span>
+              <span id="agentSplitMeta" class="agent-split-meta tabular">--</span>
+            </div>
+            <div class="agent-split-track" aria-hidden="true">
+              <div id="agentSplitMainBar" class="agent-split-fill-main" style="width:100%"></div>
+              <div id="agentSplitSubBar" class="agent-split-fill-sub" style="width:0%"></div>
+            </div>
+          </div>
+        </div>
+
+        <article class="dsh-card">
+          <div class="dsh-card-head">
+            <span id="dailyChartTitle" class="dsh-card-title">近 7 天用量</span>
+            <div class="dsh-card-head-right">
+              <span id="daily7dSub" class="dsh-card-sub">近 7 个自然日</span>
+              <div id="dailyMetricSwitch" class="seg-mini">
+                <button class="seg-mini-btn active" type="button" data-metric="tokens">Token</button>
+                <button class="seg-mini-btn" type="button" data-metric="cost">费用</button>
+              </div>
+            </div>
+          </div>
+          <div id="daily7dChart"></div>
+          <div id="dailyModelBreakdown" class="daily-model-breakdown hidden"></div>
+        </article>
+      </section>
+
+      <!-- Row 2: Token Composition Donut + Timing Stats Donut -->
+      <section class="insights-donut-grid">
+        <article class="dsh-card">
+          <div class="dsh-card-head">
+            <div class="dsh-card-title-group">
+              <span class="dsh-card-title">Token 统计</span>
+              <span id="tokenDonutSub" class="dsh-card-sub donut-clarify-sub" title="「按构成」展示单会话峰值窗口构成，不等同于顶部 KPI 多轮累计 Token 消耗">单会话峰值窗口构成</span>
+            </div>
+            <div id="tokenModeSeg" class="mini-seg">
+              <button class="mini-seg-btn active" type="button" data-tmode="category" title="单会话峰值窗口构成（非多轮累计流水）">按构成</button>
+              <button class="mini-seg-btn" type="button" data-tmode="model" title="按模型拆分当前区间累计 Token">按模型</button>
+              <button class="mini-seg-btn" type="button" data-tmode="billing" title="按输入/缓存/输出拆分当前区间累计 Token">按计费</button>
+            </div>
+          </div>
+          <div class="donut-card-body">
+            <div id="tokenDonut"></div>
+            <div id="tokenBreakdown" class="donut-breakdown"></div>
+          </div>
+        </article>
+
+        <article class="dsh-card">
+          <div class="dsh-card-head">
+            <span class="dsh-card-title">耗时统计</span>
+            <span id="timingTps" class="dsh-card-sub">输出速度 -- tok/s</span>
+          </div>
+          <div class="donut-card-body">
+            <div id="timingDonut"></div>
+            <div id="timingBreakdown" class="donut-breakdown"></div>
+          </div>
+        </article>
+      </section>
+
+      <!-- Row 3: 4-Col Activity Heatmap / Skills / Tools / Commands -->
+      <section class="insights-mid-grid">
+        <article class="dsh-card">
+          <div class="dsh-card-head">
+            <span class="dsh-card-title">活跃度</span>
+            <span class="dsh-card-sub">按日期筛选</span>
+          </div>
+          <div id="heatmapChart"></div>
+        </article>
+
+        <article class="dsh-card">
+          <div class="dsh-card-head">
+            <span class="dsh-card-title">技能加载</span>
+            <div id="skillSortSeg" class="mini-seg">
+              <button class="mini-seg-btn active" type="button" data-sort="count">次数</button>
+              <button class="mini-seg-btn" type="button" data-sort="recent">最近</button>
+            </div>
+          </div>
+          <div id="skillCountSub" class="dsh-card-sub">0 个技能</div>
+          <input id="skillSearch" class="mini-search" type="search" placeholder="搜索技能..." />
+          <div id="skillRankList" class="rank-list"></div>
+        </article>
+
+        <article class="dsh-card">
+          <div class="dsh-card-head">
+            <span class="dsh-card-title">工具调用</span>
+            <div id="toolSortSeg" class="mini-seg">
+              <button class="mini-seg-btn active" type="button" data-sort="count">次数</button>
+              <button class="mini-seg-btn" type="button" data-sort="recent">最近</button>
+            </div>
+          </div>
+          <div id="toolCountSub" class="dsh-card-sub">0 个工具</div>
+          <input id="toolSearch" class="mini-search" type="search" placeholder="搜索工具..." />
+          <div id="toolRankList" class="rank-list"></div>
+        </article>
+
+        <article class="dsh-card">
+          <div class="dsh-card-head">
+            <span class="dsh-card-title">命令执行</span>
+            <div id="cmdSortSeg" class="mini-seg">
+              <button class="mini-seg-btn active" type="button" data-sort="count">次数</button>
+              <button class="mini-seg-btn" type="button" data-sort="recent">最近</button>
+            </div>
+          </div>
+          <div id="cmdCountSub" class="dsh-card-sub">0 个程序</div>
+          <input id="cmdSearch" class="mini-search" type="search" placeholder="搜索程序..." />
+          <div id="cmdRankList" class="rank-list"></div>
+        </article>
+      </section>
+
+      <!-- Row 4: Searchable Workspace-Grouped Session Cards -->
+      <section class="sessions-section">
+        <div class="sessions-toolbar">
+          <div class="sessions-toolbar-left">
+            <span id="sessionsTitle" class="dsh-card-title">会话 (0)</span>
+            <input id="sessionSearch" class="sessions-search" type="search" placeholder="搜索标题 / 工作区 / 模型 / 消息..." />
+          </div>
+          <div id="sessionSortSeg" class="mini-seg">
+            <button class="mini-seg-btn active" type="button" data-ssort="recent">最近更新</button>
+            <button class="mini-seg-btn" type="button" data-ssort="tokens">Token 总量</button>
+            <button class="mini-seg-btn" type="button" data-ssort="context">当前 Context</button>
+          </div>
+        </div>
+        <div id="workspacePills" class="workspace-pills"></div>
+        <div id="sessionsCardsGrid" class="sessions-grid"></div>
+      </section>
+    </div>
+
+    <!-- VIEW 2: SESSION DETAIL (CONTEXT + TIMELINE + CALLS) -->
+    <div id="sessionView" class="insights-scroll hidden">
+      <section class="kpi-grid">
+        <article class="kpi-card">
+          <span class="kpi-label">当前上下文</span>
+          <div id="sKpiCtx" class="kpi-value">--</div>
+          <span id="sKpiCtxSub" class="kpi-sub">上限 --</span>
+        </article>
+        <article class="kpi-card">
+          <span class="kpi-label">会话总消耗</span>
+          <div id="sKpiTokens" class="kpi-value">--</div>
+          <span id="sKpiTokensSub" class="kpi-sub">主 -- · 子代理 --</span>
+        </article>
+        <article class="kpi-card">
+          <span class="kpi-label">缓存命中率</span>
+          <div class="kpi-val-badge-row left">
+            <div id="sKpiCache" class="kpi-value green">--</div>
+            <span id="sKpiCacheSaved" class="cache-saved-pill hidden"></span>
+          </div>
+          <span id="sKpiCacheSub" class="kpi-sub">命中 --</span>
+        </article>
+        <article class="kpi-card">
+          <span class="kpi-label">活跃时长与速度</span>
+          <div id="sKpiTiming" class="kpi-value">--</div>
+          <span id="sKpiTimingSub" class="kpi-sub">-- tok/s</span>
+        </article>
+      </section>
+
+      <article class="dsh-card">
+        <div class="dsh-card-head">
+          <span id="sessionCtxTitle" class="dsh-card-title">当前上下文构成</span>
+          <span id="sessionCtxPct" class="dsh-card-sub">--</span>
+        </div>
+        <div id="sessionContextBar"></div>
+      </article>
+
+      <article class="dsh-card">
+        <div class="dsh-card-head">
+          <span class="dsh-card-title">上下文时间线</span>
+          <span id="sessionCompactBadge" class="dsh-card-sub">每步堆叠 Token · 红线表示压缩</span>
+        </div>
+        <div id="sessionTimelineChart"></div>
+      </article>
+
+      <article class="dsh-card">
+        <div class="dsh-card-head">
+          <span id="sessionCallsTitle" class="dsh-card-title">调用明细</span>
+          <div class="table-meta-right">
+            <span id="sessionCallsMeta">每页 10 条</span>
+            <div class="page-controls">
+              <button id="sPrevPageBtn" class="page-btn" type="button" aria-label="上一页">‹</button>
+              <span id="sPageIndicator" class="page-indicator">1 / 1</span>
+              <button id="sNextPageBtn" class="page-btn" type="button" aria-label="下一页">›</button>
+            </div>
+          </div>
+        </div>
+        <div class="table-scroll" style="max-height:240px;">
+          <table class="data-table">
+            <thead id="sessionCallsHead"></thead>
+            <tbody id="sessionCallsBody"></tbody>
+          </table>
+          <div id="sessionCallsEmpty" class="empty-state hidden">暂无调用记录</div>
+        </div>
+      </article>
+    </div>
+
+    <!-- VIEW 3: CLASSIC MODEL DISTRIBUTION / MODEL DETAIL -->
+    <div id="classicView" class="hidden" style="flex:1;min-height:0;display:flex;flex-direction:column;gap:8px;">
+      <!-- 4 KPI Cards Grid -->
+      <section class="kpi-grid" aria-label="关键指标">
+        <article class="kpi-card">
+          <span id="kpi1Label" class="kpi-label">全局总消耗</span>
+          <div id="kpi1Value" class="kpi-value">--</div>
+          <span id="kpi1Sub" class="kpi-sub">均轮 --</span>
+        </article>
+
+        <article class="kpi-card">
+          <span class="kpi-label">缓存命中率</span>
+          <div class="kpi-val-badge-row left">
+            <div id="kpi2Value" class="kpi-value green">--</div>
+            <span id="kpi2Saved" class="cache-saved-pill hidden"></span>
+          </div>
+          <span id="kpi2Sub" class="kpi-sub">命中 --</span>
+        </article>
+
+        <article class="kpi-card">
+          <span class="kpi-label">新输入 / 输出</span>
+          <div id="kpi3Value" class="kpi-value">--</div>
+          <span id="kpi3Sub" class="kpi-sub">主 -- 轮 · 子代理 -- 轮</span>
+        </article>
+
+        <article class="kpi-card">
+          <span class="kpi-label">关联会话与工具</span>
+          <div id="kpi4Value" class="kpi-value">--</div>
+          <span id="kpi4Sub" class="kpi-sub">-- 轮 · -- 次工具</span>
+        </article>
+      </section>
+
+      <!-- High-Frequency Tools Row -->
+      <section class="tools-row" aria-label="高频工具">
+        <span class="tools-row-label">高频工具:</span>
+        <div id="topToolsList" style="display:flex;align-items:center;gap:7px;"></div>
+      </section>
+
+      <!-- Bottom Data Table Card -->
+      <section class="table-card" aria-label="数据明细">
+        <div class="table-toolbar">
+          <div id="tableTabs" class="tab-group"></div>
+
+          <div class="table-meta-right">
+            <span id="pageSizeLabel">每页 10 条</span>
+            <div id="pageControls" class="page-controls hidden">
+              <button id="prevPageBtn" class="page-btn" type="button" aria-label="上一页">‹</button>
+              <span id="pageIndicator" class="page-indicator">1 / 1</span>
+              <button id="nextPageBtn" class="page-btn" type="button" aria-label="下一页">›</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="tableScroll" class="table-scroll">
+          <table class="data-table">
+            <thead id="tableHead"></thead>
+            <tbody id="tableBody"></tbody>
+          </table>
+          <div id="tableEmpty" class="empty-state hidden">暂无匹配记录</div>
+        </div>
+      </section>
+    </div>
+
+    <!-- VIEW 4: PET STUDIO -->
+    <div id="studioView" class="studio-scroll hidden"></div>
+
+    <footer id="modalFooter" class="modal-footer hidden">
+      <span id="costDisclaimerNote" class="cost-disclaimer"></span>
+    </footer>
+  </main>
+
+  <script src="/insights-charts.js" defer></script>
+  <script src="/pet-skins.js" defer></script>
+  <script src="/pet-studio.js" defer></script>
+  <script src="/modal-app.js" defer></script>
+</body>
+</html>
