@@ -450,7 +450,7 @@
       activeSkinCtrl?.setState?.(peekPose);
       if (edgePeekSide === 'left') {
         activeSkinCtrl?.setFlip?.(true, false);
-      } else if (edgePeekSide === 'right') {
+      } else {
         activeSkinCtrl?.setFlip?.(false, false);
       }
       activeSkinCtrl?.setTelemetryFx?.({
@@ -1844,7 +1844,7 @@
     currentVisLeft = nextVisLeft;
     currentVisRight = nextVisRight;
     applyEdgeHorizontalClamping();
-    if (changed || edgePeekSide) {
+    if (changed) {
       measureAndReportLayout(false);
     }
   };

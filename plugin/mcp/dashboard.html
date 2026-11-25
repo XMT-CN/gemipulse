@@ -4084,11 +4084,18 @@ body.is-edge-peeking .control-bar:not(.pill-hidden) {
 
 body.is-edge-peeking[data-peek-side="right"] .control-bar:not(.pill-hidden),
 body.is-edge-peeking[data-peek-side="left"] .control-bar:not(.pill-hidden) {
-  transform: translate3d(var(--pill-shift-x, 0px), 12px, 0);
+  transform: translate3d(var(--pill-shift-x, 0px), 24px, 0);
 }
 
 body.is-edge-peeking[data-peek-side="bottom"] .control-bar:not(.pill-hidden) {
   transform: translate3d(var(--pill-shift-x, 0px), 48px, 0);
+}
+
+body.is-edge-peeking .pet-hd-spark,
+body.is-edge-peeking .pet-orbit-star,
+body.is-edge-peeking .pet-hd-halo,
+body.is-edge-peeking .pet-hd-sweat {
+  opacity: 0 !important;
 }
 
 body.is-edge-peeking .pet-treat-btn,
