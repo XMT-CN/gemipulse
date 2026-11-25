@@ -9,6 +9,7 @@
     ['happy', '开心 (happy)'],
     ['drag', '拖拽 (drag)'],
     ['sleep', '睡眠 (sleep)'],
+    ['peek', '探头 (peek)'],
   ];
   const TOGGLE_ITEMS = [
     ['desktopPetEnabled', '桌面悬浮星灵'],
@@ -16,8 +17,17 @@
     ['showPill', '状态胶囊'],
     ['compactPill', '紧凑胶囊'],
     ['roamEnabled', '桌面漫步'],
+    ['edgePeekEnabled', '空闲自动躲边框探头'],
+    ['restReminderEnabled', '久坐护眼提醒 (45m)'],
     ['alwaysOnTop', '窗口置顶'],
   ];
+  const DEFAULT_TRUE_TOGGLES = new Set([
+    'desktopPetEnabled',
+    'showSpeechBubble',
+    'alwaysOnTop',
+    'edgePeekEnabled',
+    'restReminderEnabled',
+  ]);
   const THEME_OPTIONS = [
     ['light', '☀ 白天'],
     ['dark', '☾ 黑夜'],
@@ -37,6 +47,9 @@
     showPill: false,
     compactPill: false,
     roamEnabled: false,
+    edgePeekEnabled: true,
+    edgePeekIdleSec: 35,
+    restReminderEnabled: true,
     alwaysOnTop: true,
     themeMode: 'system',
     customPhrases: {},
@@ -300,9 +313,12 @@
     const toggles = h('div', 'studio-toggles');
     for (const [key, label] of TOGGLE_ITEMS) {
       const wrap = h('label', 'studio-toggle-chip');
+      const isChecked = DEFAULT_TRUE_TOGGLES.has(key)
+        ? state.settings[key] !== false
+        : Boolean(state.settings[key]);
       const chk = Object.assign(h('input'), {
         type: 'checkbox',
-        checked: Boolean(state.settings[key]),
+        checked: isChecked,
         disabled: state.mcpSandbox,
       });
       chk.addEventListener('change', () => queueSaveSettings({ [key]: chk.checked }, true));

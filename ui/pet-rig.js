@@ -47,11 +47,20 @@
     showPill: false,
     compactPill: false,
     roamEnabled: false,
+    edgePeekEnabled: true,
+    edgePeekIdleSec: 35,
+    restReminderEnabled: true,
     alwaysOnTop: true,
     themeMode: 'system',
     clickBehavior: 'interact',
     customPhrases: [],
   };
+
+  const PEEK_FALLBACK_PHRASES = [
+    '偷偷躲在屏幕边瞄你写代码喵～✦',
+    '嘘…只露个小脑袋应该没人发现吧？',
+    '探个小耳朵出来透透气～碰碰我就出来陪你哦！',
+  ];
 
   const PAT_FALLBACK_PHRASES = [
     '喵呜～头顶暖暖的，灵感满格啦 ✦',
@@ -115,7 +124,6 @@
     pill5hVal: document.getElementById('pill5hVal'),
     pill7dDot: document.getElementById('pill7dDot'),
     pill7dVal: document.getElementById('pill7dVal'),
-    analyticsBtn: document.getElementById('analyticsBtn'),
     petSpeechBubble: document.getElementById('petSpeechBubble'),
     petStage: document.getElementById('petStage'),
     petSkinHost: document.getElementById('petSkinHost'),
@@ -133,6 +141,18 @@
   let livePetMeta = { mood: 'idle', activeSubagents: 0, tokPerSec: 0, isToolBurst: false };
   let isDraggingNative = false;
   let walkDir = 0;
+
+  // Edge-Peek & Edge-Aware Clamping state
+  let edgePeekSide = null; // 'left' | 'right' | 'bottom' | null
+  let peekEnteredAt = 0;
+  let peekHoverWakeTimer = null;
+  let browserIdlePeekTimer = null;
+  let lastCuriousPeekSent = null;
+  let currentStageShiftX = 0;
+  let currentVisLeft = 4;
+  let currentVisRight = 0;
+  let cachedIdleAlphaRatios = null;
+  let cachedPeekAlphaRatios = null;
 
   // Interactive override state ('poke' | 'pat' | 'dizzy' | 'treat' | 'landing' | null)
   let interactionOverride = null;
@@ -244,7 +264,10 @@
   }
 
   function parseResetDurationMs(text, defaultMs) {
-    const raw = String(text || '').trim().toLowerCase();
+    const raw = String(text || '')
+      .trim()
+      .toLowerCase()
+      .replace(/^(?:resets?\s+in|重置(?:时间|于)?|剩余)\s*[:：]?\s*/i, '');
     if (!raw) return defaultMs;
     let totalMs = 0;
     let matched = false;
@@ -252,13 +275,88 @@
     if (d) { totalMs += Number(d[1]) * 86400000; matched = true; }
     const h = raw.match(/(\d+(?:\.\d+)?)\s*(?:h|hr|hrs|hour|hours|小时|时)/);
     if (h) { totalMs += Number(h[1]) * 3600000; matched = true; }
-    const m = raw.match(/(\d+(?:\.\d+)?)\s*(?:m|min|mins|minute|minutes|分钟|分)/);
+    const m = raw.match(/(\d+(?:\.\d+)?)\s*(?:m|min|mins|minute|minutes|分钟|分)(?![a-z])/);
     if (m) { totalMs += Number(m[1]) * 60000; matched = true; }
-    if (!matched && /^\d+(?:\.\d+)?$/.test(raw)) {
-      totalMs = Number(raw) * 3600000;
-      matched = true;
+    const s = raw.match(/(\d+(?:\.\d+)?)\s*(?:s|sec|secs|second|seconds|秒)(?![a-z])/);
+    if (s) { totalMs += Number(s[1]) * 1000; matched = true; }
+    if (!matched) {
+      const hm = raw.match(/^(\d{1,3})\s*:\s*(\d{1,2})$/);
+      if (hm) {
+        totalMs = Number(hm[1]) * 3600000 + Number(hm[2]) * 60000;
+        matched = true;
+      } else if (/^\d+(?:\.\d+)?$/.test(raw)) {
+        totalMs = Number(raw) * 3600000;
+        matched = true;
+      }
     }
     return matched && totalMs > 0 ? Math.round(totalMs) : defaultMs;
+  }
+
+  function formatCleanResetText(text, defaultMs) {
+    const ms = parseResetDurationMs(text, defaultMs);
+    const dayMs = 86400000;
+    const hourMs = 3600000;
+    const minMs = 60000;
+    if (ms >= dayMs) {
+      const days = Math.floor(ms / dayMs);
+      const hours = Math.floor((ms % dayMs) / hourMs);
+      const mins = Math.round((ms % hourMs) / minMs);
+      return mins > 0 && days === 0 ? `${hours}h ${mins}m` : `${days}d ${hours}h`;
+    }
+    if (ms >= hourMs) {
+      const hours = Math.floor(ms / hourMs);
+      const mins = Math.floor((ms % hourMs) / minMs);
+      return `${hours}h ${mins}m`;
+    }
+    return `${Math.max(1, Math.ceil(ms / minMs))}m`;
+  }
+
+  function tryApplyViewUsagePaste(rawClipboard) {
+    const txt = String(rawClipboard || '').trim();
+    if (!txt) return false;
+    const hasMulti = /gemini\s+models|claude\s+and\s+gpt|weekly\s+limit|5h\s+limit/i.test(txt);
+    if (!hasMulti) return false;
+
+    const parseSection = (sectionText) => {
+      if (!sectionText) return null;
+      const out = {};
+      const wkBlock = sectionText.match(/weekly\s+limit[\s\S]{0,120}?(\d+(?:\.\d+)?)\s*%\s*(?:left)?[\s\S]{0,80}?resets?\s+in\s+([^\n\r]+)/i);
+      if (wkBlock) {
+        out.wkPct = clampPct(wkBlock[1], 100);
+        out.wkReset = formatCleanResetText(wkBlock[2], 7 * 86400000);
+      }
+      const fhBlock = sectionText.match(/5h\s+limit[\s\S]{0,120}?(\d+(?:\.\d+)?)\s*%\s*(?:left)?[\s\S]{0,80}?resets?\s+in\s+([^\n\r]+)/i);
+      if (fhBlock) {
+        out.fhPct = clampPct(fhBlock[1], 100);
+        out.fhReset = formatCleanResetText(fhBlock[2], 5 * 3600000);
+      }
+      return (out.wkPct !== undefined || out.fhPct !== undefined) ? out : null;
+    };
+
+    const claudeIdx = txt.search(/claude\s+and\s+gpt/i);
+    const gemSlice = claudeIdx >= 0 ? txt.slice(0, claudeIdx) : txt;
+    const claudeSlice = claudeIdx >= 0 ? txt.slice(claudeIdx) : '';
+    const gem = parseSection(gemSlice);
+    const claude = parseSection(claudeSlice);
+    if (!gem && !claude) return false;
+
+    if (gem) {
+      if (gem.fhPct !== undefined && els.calGem5hPct) els.calGem5hPct.value = gem.fhPct.toFixed(1);
+      if (gem.fhReset && els.calGem5hReset) els.calGem5hReset.value = gem.fhReset;
+      if (gem.wkPct !== undefined && els.calGem7dPct) els.calGem7dPct.value = gem.wkPct.toFixed(1);
+      if (gem.wkReset && els.calGem7dReset) els.calGem7dReset.value = gem.wkReset;
+    }
+    if (claude) {
+      if (claude.fhPct !== undefined && els.calClaude5hPct) els.calClaude5hPct.value = claude.fhPct.toFixed(1);
+      if (claude.fhReset && els.calClaude5hReset) els.calClaude5hReset.value = claude.fhReset;
+      if (claude.wkPct !== undefined && els.calClaude7dPct) els.calClaude7dPct.value = claude.wkPct.toFixed(1);
+      if (claude.wkReset && els.calClaude7dReset) els.calClaude7dReset.value = claude.wkReset;
+    }
+    if (els.calStatus) {
+      els.calStatus.classList.remove('error');
+      els.calStatus.textContent = '已识别官方 View Usage';
+    }
+    return true;
   }
 
   function getActivePack() {
@@ -295,7 +393,51 @@
     activeSkinCtrl?.setDizzy?.(false);
   }
 
+  function isCuriousTelemetryMood(mood) {
+    return mood === 'thinking' || mood === 'working' || mood === 'tool' || mood === 'swarm';
+  }
+
+  function syncCuriousPeekState() {
+    const pack = getActivePack();
+    const hasDedicatedPeek = edgePeekSide !== 'bottom' && hasPackPose(pack, 'peek');
+    const curious = Boolean(edgePeekSide) && isCuriousTelemetryMood(liveMood);
+    els.petStage.classList.toggle('is-curious-peek', curious);
+    const sig = `${edgePeekSide || ''}|${curious ? 1 : 0}|${hasDedicatedPeek ? 1 : 0}`;
+    if (sig !== lastCuriousPeekSent) {
+      lastCuriousPeekSent = sig;
+      postBridge({ action: 'setCuriousPeek', curious, hasDedicatedPeek });
+    }
+    if (!isNative && edgePeekSide) {
+      if (edgePeekSide === 'right') {
+        document.body.style.setProperty('--browser-peek-nudge-x', hasDedicatedPeek ? '0px' : (curious ? '0px' : '8px'));
+      } else if (edgePeekSide === 'left') {
+        document.body.style.setProperty('--browser-peek-nudge-x', hasDedicatedPeek ? '0px' : (curious ? '0px' : '-8px'));
+      } else if (edgePeekSide === 'bottom') {
+        document.body.style.setProperty('--browser-peek-nudge-y', curious ? '-8px' : '0px');
+      }
+    }
+  }
+
   function applyEffectiveMood() {
+    if (edgePeekSide && !isDraggingNative) {
+      const pack = getActivePack();
+      const hasDedicatedPeek = edgePeekSide !== 'bottom' && hasPackPose(pack, 'peek');
+      els.petStage.classList.toggle('is-fallback-peek', !hasDedicatedPeek);
+      const peekPose = edgePeekSide === 'bottom' ? 'idle' : 'peek';
+      els.petStage.dataset.mood = isCuriousTelemetryMood(liveMood) ? liveMood : 'peek';
+      activeSkinCtrl?.setState?.(peekPose);
+      if (edgePeekSide === 'left') {
+        activeSkinCtrl?.setFlip?.(true, false);
+      } else if (edgePeekSide === 'right') {
+        activeSkinCtrl?.setFlip?.(false, false);
+      }
+      activeSkinCtrl?.setTelemetryFx?.({
+        ...livePetMeta,
+        mood: liveMood,
+      });
+      syncCuriousPeekState();
+      return;
+    }
     if (interactionOverride && !isDraggingNative) return;
     let mood = liveMood;
     if (isDraggingNative) mood = 'drag';
@@ -308,9 +450,29 @@
     });
   }
 
+  function refreshPackAlphaBounds() {
+    cachedIdleAlphaRatios = null;
+    cachedPeekAlphaRatios = null;
+    const ctrl = activeSkinCtrl;
+    if (!ctrl || typeof ctrl.measureAlphaBounds !== 'function') return;
+    ctrl.measureAlphaBounds('idle').then((ratios) => {
+      if (ctrl !== activeSkinCtrl || !ratios) return;
+      cachedIdleAlphaRatios = ratios;
+      measureAndReportLayout(false);
+    });
+    if (ctrl.hasPose?.('peek')) {
+      ctrl.measureAlphaBounds('peek').then((ratios) => {
+        if (ctrl !== activeSkinCtrl || !ratios) return;
+        cachedPeekAlphaRatios = ratios;
+        measureAndReportLayout(false);
+      });
+    }
+  }
+
   function applyPetSkin(force = false) {
     const pack = getActivePack();
-    const key = `${pack.id}|${pack.type || 'states'}|${pack.version || ''}|${pack.previewUrl || ''}`;
+    const poseCount = Object.keys(pack?.assetUrls || pack?.poses || pack?.assets || {}).length;
+    const key = `${pack.id}|${pack.type || 'states'}|${pack.version || ''}|${poseCount}|${pack.previewUrl || ''}`;
     const userScale = Math.max(0.6, Math.min(1.6, Number(petSettings.scale) || 1.0));
     const packScale = Math.max(0.5, Math.min(1.6, Number(pack.scale) || 1.0));
     const combinedScale = Math.max(0.6, Math.min(1.6, userScale * packScale));
@@ -321,8 +483,52 @@
       if (window.AgyPetSkins && typeof window.AgyPetSkins.render === 'function') {
         activeSkinCtrl = window.AgyPetSkins.render(els.petSkinHost, pack, els.petStage.dataset.mood || 'idle');
       }
+      refreshPackAlphaBounds();
     }
     applyEffectiveMood();
+  }
+
+  function applyEdgeHorizontalClamping() {
+    const vw = Math.max(200, window.innerWidth || 340);
+    const visLeft = Number.isFinite(currentVisLeft) ? currentVisLeft : 4;
+    const visRight = currentVisRight > visLeft ? currentVisRight : (vw - 4);
+    const petCenterInView = vw * 0.5 + currentStageShiftX;
+
+    els.petStage.style.setProperty('--pet-stage-shift-x', `${currentStageShiftX.toFixed(1)}px`);
+
+    if (!els.controlBar.classList.contains('pill-hidden') && !edgePeekSide) {
+      const pillW = Math.max(80, els.quotaPill.offsetWidth || 168);
+      const naturalLeft = vw * 0.5 - pillW * 0.5;
+      const desiredLeft = petCenterInView - pillW * 0.5;
+      const clampedLeft = clamp(desiredLeft, visLeft, Math.max(visLeft, visRight - pillW));
+      const pillShift = clampedLeft - naturalLeft;
+      els.controlBar.style.setProperty('--pill-shift-x', `${pillShift.toFixed(1)}px`);
+    } else {
+      els.controlBar.style.setProperty('--pill-shift-x', '0px');
+    }
+
+    if (popoverOpen) {
+      const popW = Math.max(240, els.quotaPopover.offsetWidth || 316);
+      const naturalPopLeft = vw * 0.5 - popW * 0.5;
+      const clampedPopLeft = clamp(naturalPopLeft, visLeft, Math.max(visLeft, visRight - popW));
+      const popShift = clampedPopLeft - naturalPopLeft;
+      els.quotaPopover.style.setProperty('--popover-shift-x', `${popShift.toFixed(1)}px`);
+    } else {
+      els.quotaPopover.style.setProperty('--popover-shift-x', '0px');
+    }
+
+    if (els.petSpeechBubble.classList.contains('visible')) {
+      const bubW = Math.max(80, els.petSpeechBubble.offsetWidth || 180);
+      const naturalBubLeft = vw * 0.5 - bubW * 0.5;
+      const desiredBubLeft = petCenterInView - bubW * 0.5;
+      const clampedBubLeft = clamp(desiredBubLeft, visLeft, Math.max(visLeft, visRight - bubW));
+      const bubShift = clampedBubLeft - naturalBubLeft;
+      const bubCenterAfterClamp = clampedBubLeft + bubW * 0.5;
+      const maxTailOffset = Math.max(0, bubW * 0.5 - 14);
+      const tailOffset = clamp(petCenterInView - bubCenterAfterClamp, -maxTailOffset, maxTailOffset);
+      els.petSpeechBubble.style.setProperty('--bubble-shift-x', `${bubShift.toFixed(1)}px`);
+      els.petSpeechBubble.style.setProperty('--bubble-tail-x', `${tailOffset.toFixed(1)}px`);
+    }
   }
 
   function applyPetSettings(next, notifyNative = true) {
@@ -337,7 +543,12 @@
     if (petSettings.showSpeechBubble === false) {
       hideSpeechBubble();
     }
+    if (petSettings.edgePeekEnabled === false && edgePeekSide) {
+      exitEdgePeek('settings');
+    }
+    resetIdlePeekTimer();
     applyPetSkin(false);
+    applyEdgeHorizontalClamping();
     measureAndReportLayout(false);
     if (notifyNative) {
       postBridge({ action: 'setPetSettings', settings: petSettings });
@@ -345,12 +556,13 @@
   }
 
   function showSpeechBubble(text, durationMs = 3400) {
-    if (petSettings.showSpeechBubble === false || isDraggingNative || popoverOpen) return;
+    if (petSettings.showSpeechBubble === false || isDraggingNative || popoverOpen || edgePeekSide) return;
     const msg = String(text || '').trim();
     if (!msg) return;
     clearTimeout(bubbleTimer);
     els.petSpeechBubble.textContent = msg;
     els.petSpeechBubble.classList.add('visible');
+    applyEdgeHorizontalClamping();
     bubbleTimer = setTimeout(() => {
       els.petSpeechBubble.classList.remove('visible');
     }, durationMs);
@@ -455,46 +667,161 @@
     return '';
   }
 
+  function computeUnshiftedSpriteBounds() {
+    const vw = Math.max(200, window.innerWidth || 340);
+    const vh = Math.max(180, window.innerHeight || 250);
+    const stageBox = els.petStage.getBoundingClientRect();
+    const stageW = Math.max(80, stageBox.width || 184);
+    const stageH = Math.max(80, stageBox.height || 158);
+    const unshiftedStageLeft = vw * 0.5 - stageW * 0.5;
+    const stageTop = vh - stageH;
+
+    const pack = getActivePack();
+    const hasDedicatedPeek = hasPackPose(pack, 'peek');
+    const visualEl = activeSkinCtrl?.getVisualElement?.();
+    let imgW = Math.min(stageW, 156 * (stageW / 184));
+    let imgH = Math.min(stageH, 156 * (stageH / 158));
+    if (visualEl) {
+      const vb = visualEl.getBoundingClientRect();
+      if (vb.width > 24 && vb.height > 24 && !edgePeekSide) {
+        imgW = vb.width;
+        imgH = vb.height;
+      }
+    }
+
+    const centeredImgLeft = vw * 0.5 - imgW * 0.5;
+    const centeredImgTop = vh - imgH;
+    const idleRatios = cachedIdleAlphaRatios || { left: 0.21, right: 0.79, top: 0.11, bottom: 0.935 };
+    const bodyX = centeredImgLeft + imgW * idleRatios.left;
+    const bodyRight = centeredImgLeft + imgW * idleRatios.right;
+    const bodyTop = centeredImgTop + imgH * idleRatios.top;
+    const bodyBottom = centeredImgTop + imgH * idleRatios.bottom;
+
+    let peekBounds = null;
+    if (hasDedicatedPeek) {
+      const peekImgW = Math.min(stageW, 132 * (stageW / 184));
+      const peekRatios = cachedPeekAlphaRatios || { left: 0.54, right: 1.0, top: 0.18, bottom: 0.89 };
+      // Right-edge peek aligns img flush to right edge of .pet-stage; left-edge aligns img flush to left edge with scaleX(-1)
+      const rightImgLeft = unshiftedStageLeft + stageW - peekImgW;
+      const leftImgLeft = unshiftedStageLeft;
+      peekBounds = {
+        rightEdgeBezelX: Math.round(rightImgLeft + peekImgW * peekRatios.right),
+        rightEdgeHeadLeftX: Math.round(rightImgLeft + peekImgW * peekRatios.left),
+        leftEdgeBezelX: Math.round(leftImgLeft + peekImgW * (1 - peekRatios.right)),
+        leftEdgeHeadRightX: Math.round(leftImgLeft + peekImgW * (1 - peekRatios.left)),
+        visibleHeadWidth: Math.max(44, Math.round(peekImgW * (peekRatios.right - peekRatios.left))),
+      };
+    }
+
+    return {
+      x: Math.round(bodyX),
+      y: Math.round(bodyTop),
+      width: Math.max(44, Math.round(bodyRight - bodyX)),
+      height: Math.max(56, Math.round(bodyBottom - bodyTop)),
+      stageLeft: Math.round(unshiftedStageLeft),
+      stageRight: Math.round(unshiftedStageLeft + stageW),
+      stageTop: Math.round(stageTop),
+      stageBottom: Math.round(vh),
+      hasDedicatedPeek,
+      peekBounds,
+    };
+  }
+
+  function toRoundedRect(box, pad = 0) {
+    if (!box || box.width <= 0 || box.height <= 0) return null;
+    return {
+      x: Math.round(box.left - pad),
+      y: Math.round(box.top - pad),
+      width: Math.max(1, Math.round(box.width + pad * 2)),
+      height: Math.max(1, Math.round(box.height + pad * 2)),
+    };
+  }
+
   function collectInteractiveHitRects() {
     const rects = [];
     const stageBox = els.petStage.getBoundingClientRect();
     if (stageBox.width > 0 && stageBox.height > 0) {
-      // Tight interactive bounds covering character silhouette + 🍬 corner button while leaving outer window click-through
-      const insetLeft = Math.round(stageBox.width * 0.08);
-      const insetRight = 2;
-      rects.push({
-        x: Math.round(stageBox.left + insetLeft),
-        y: Math.round(stageBox.top + 2),
-        width: Math.max(48, Math.round(stageBox.width - insetLeft - insetRight)),
-        height: Math.max(48, Math.round(stageBox.height - 2)),
-      });
-    }
-    if (!els.controlBar.classList.contains('pill-hidden')) {
-      const barBox = els.controlBar.getBoundingClientRect();
-      if (barBox.width > 0 && barBox.height > 0) {
+      if (edgePeekSide === 'right') {
+        const w = Math.max(58, Math.round(stageBox.width * 0.62));
         rects.push({
-          x: Math.round(barBox.left - 3),
-          y: Math.round(barBox.top - 3),
-          width: Math.round(barBox.width + 6),
-          height: Math.round(barBox.height + 6),
+          x: Math.round(stageBox.right - w),
+          y: Math.round(stageBox.top + 4),
+          width: w,
+          height: Math.max(48, Math.round(stageBox.height - 6)),
+        });
+      } else if (edgePeekSide === 'left') {
+        const w = Math.max(58, Math.round(stageBox.width * 0.62));
+        rects.push({
+          x: Math.round(stageBox.left),
+          y: Math.round(stageBox.top + 4),
+          width: w,
+          height: Math.max(48, Math.round(stageBox.height - 6)),
+        });
+      } else {
+        const insetLeft = Math.round(stageBox.width * 0.08);
+        const insetRight = 2;
+        rects.push({
+          x: Math.round(stageBox.left + insetLeft),
+          y: Math.round(stageBox.top + 2),
+          width: Math.max(48, Math.round(stageBox.width - insetLeft - insetRight)),
+          height: Math.max(48, Math.round(stageBox.height - 2)),
         });
       }
+    }
+    if (!edgePeekSide && !els.controlBar.classList.contains('pill-hidden')) {
+      const pillBox = els.quotaPill.getBoundingClientRect();
+      const r = toRoundedRect(pillBox, 3);
+      if (r) rects.push(r);
     }
     return rects;
   }
 
+  function collectDragAndControlRects() {
+    const dragRects = [];
+    const noDragRects = [];
+
+    const stageR = toRoundedRect(els.petStage.getBoundingClientRect(), 0);
+    if (stageR) dragRects.push(stageR);
+
+    if (!edgePeekSide && !els.controlBar.classList.contains('pill-hidden')) {
+      const pillR = toRoundedRect(els.quotaPill.getBoundingClientRect(), 2);
+      if (pillR) dragRects.push(pillR);
+    }
+
+    if (popoverOpen && !els.quotaPopover.classList.contains('hidden')) {
+      const headR = toRoundedRect(els.popoverHeader.getBoundingClientRect(), 0);
+      if (headR) dragRects.push(headR);
+      const popR = toRoundedRect(els.quotaPopover.getBoundingClientRect(), 0);
+      if (popR) dragRects.push(popR);
+    }
+
+    const controls = els.petStack.querySelectorAll('button:not(#quotaPill), input, select, textarea, a, label');
+    for (const ctrl of controls) {
+      if (ctrl.closest('.hidden')) continue;
+      if (edgePeekSide && ctrl.id === 'petTreatBtn') continue;
+      const box = ctrl.getBoundingClientRect();
+      const r = toRoundedRect(box, 2);
+      if (r) noDragRects.push(r);
+    }
+
+    return { dragRects, noDragRects };
+  }
+
   function measureAndReportLayout(force = false) {
     requestAnimationFrame(() => {
+      applyEdgeHorizontalClamping();
       const scale = Math.max(0.6, Math.min(1.6, Number(petSettings.scale) || 1.0));
       const baseCollapsed = Math.ceil(235 * Math.max(0.88, scale));
       const rect = els.petStack.getBoundingClientRect();
-      const rawHeight = Math.ceil(rect.height + 16);
+      const rawHeight = Math.ceil(rect.height + 12);
       const height = popoverOpen
         ? Math.min(620, Math.max(460, rawHeight))
         : Math.max(baseCollapsed, Math.min(360, rawHeight));
 
       const hitRects = collectInteractiveHitRects();
-      const rectsJson = JSON.stringify(hitRects);
+      const { dragRects, noDragRects } = collectDragAndControlRects();
+      const spriteBounds = computeUnshiftedSpriteBounds();
+      const rectsJson = JSON.stringify({ hitRects, dragRects, noDragRects, spriteBounds });
 
       if (force || lastReportedOpen !== popoverOpen || Math.abs(lastReportedHeight - height) > 3) {
         lastReportedOpen = popoverOpen;
@@ -506,6 +833,10 @@
           height,
           scale,
           hitRects,
+          dragRects,
+          noDragRects,
+          spriteBounds,
+          viewportWidth: window.innerWidth,
           viewportHeight: window.innerHeight,
         });
       } else if (rectsJson !== lastReportedRectsJson) {
@@ -513,6 +844,10 @@
         postBridge({
           action: 'updateHitRects',
           hitRects,
+          dragRects,
+          noDragRects,
+          spriteBounds,
+          viewportWidth: window.innerWidth,
           viewportHeight: window.innerHeight,
         });
       }
@@ -520,7 +855,11 @@
   }
 
   function setPopoverOpen(nextOpen) {
-    popoverOpen = Boolean(nextOpen);
+    const target = Boolean(nextOpen);
+    if (target && edgePeekSide) {
+      exitEdgePeek('popover');
+    }
+    popoverOpen = target;
     els.quotaPopover.classList.toggle('hidden', !popoverOpen);
     els.quotaPill.classList.toggle('open', popoverOpen);
     if (popoverOpen) {
@@ -529,6 +868,7 @@
     } else if (calibrateOpen) {
       setCalibrateOpen(false, false);
     }
+    noteUserInteraction();
     measureAndReportLayout(true);
   }
 
@@ -748,7 +1088,10 @@
       'pat',
       'dizzy',
     ]);
-    const nextMood = validMoods.has(pet.mood) ? pet.mood : 'idle';
+    let nextMood = validMoods.has(pet.mood) ? pet.mood : 'idle';
+    if (nextMood === 'rest' && petSettings.restReminderEnabled === false) {
+      nextMood = 'idle';
+    }
     const prevMood = liveMood;
     const prevBurst = livePetMeta.isToolBurst;
     liveMood = nextMood;
@@ -760,8 +1103,9 @@
     };
 
     applyEffectiveMood();
+    syncCuriousPeekState();
 
-    if (livePetMeta.isToolBurst && !prevBurst && !isDraggingNative) {
+    if (livePetMeta.isToolBurst && !prevBurst && !isDraggingNative && !edgePeekSide) {
       activeSkinCtrl?.burstParticles?.('stars', 4);
       activeSkinCtrl?.impulse?.({ s: 0.06, yv: -32 });
     }
@@ -776,13 +1120,27 @@
         lastBurnTipAt = now;
         const msg = pickPackPhrase('high_burn', HIGH_BURN_FALLBACK_PHRASES);
         if (msg) showSpeechBubble(msg, 3800);
+      } else if (nextMood === 'done') {
+        const basePhrase = pickPackPhrase('done') || '✦ 任务顺利完成啦！';
+        const rawCache = Number(state.summary?.cacheHitRate ?? state.cacheHitRate);
+        const tps = Number(pet.tokPerSec) || 0;
+        const statParts = [];
+        if (Number.isFinite(rawCache) && rawCache > 0) {
+          const pct = rawCache <= 1 ? rawCache * 100 : rawCache;
+          statParts.push(`缓存 ${pct.toFixed(0)}%`);
+        }
+        if (tps > 0) {
+          statParts.push(`${Math.round(tps)} tok/s`);
+        }
+        const doneMsg = statParts.length > 0 ? `${basePhrase}（${statParts.join(' · ')}）` : basePhrase;
+        showSpeechBubble(doneMsg, 3600);
+        if (!edgePeekSide) {
+          activeSkinCtrl?.impulse?.({ s: 0.1, yv: -145 });
+          activeSkinCtrl?.burstParticles?.('stars', 6);
+        }
       } else if (nextMood !== 'rest' && nextMood !== 'high_burn') {
         const phrase = pickPackPhrase(nextMood);
         if (phrase) showSpeechBubble(phrase, 2900);
-      }
-      if (nextMood === 'done') {
-        activeSkinCtrl?.impulse?.({ s: 0.1, yv: -145 });
-        activeSkinCtrl?.burstParticles?.('stars', 6);
       }
     }
     hasRenderedOnce = true;
@@ -1143,6 +1501,124 @@
     }
   }
 
+  function clearPeekHoverWakeTimer() {
+    if (peekHoverWakeTimer) {
+      clearTimeout(peekHoverWakeTimer);
+      peekHoverWakeTimer = null;
+    }
+  }
+
+  function resetIdlePeekTimer() {
+    if (browserIdlePeekTimer) {
+      clearTimeout(browserIdlePeekTimer);
+      browserIdlePeekTimer = null;
+    }
+    if (isNative) return;
+    if (petSettings.edgePeekEnabled === false || edgePeekSide || popoverOpen || isDraggingNative || window.__agyIsSuspended) {
+      return;
+    }
+    const sec = clamp(Number(petSettings.edgePeekIdleSec) || 35, 5, 600);
+    browserIdlePeekTimer = setTimeout(() => {
+      browserIdlePeekTimer = null;
+      if (petSettings.edgePeekEnabled !== false && !edgePeekSide && !popoverOpen && !isDraggingNative && !localPointerInside) {
+        enterEdgePeek('right');
+      }
+    }, sec * 1000);
+  }
+
+  function noteUserInteraction() {
+    resetIdlePeekTimer();
+    postBridge({ action: 'petActivity' });
+  }
+
+  function applyEdgePeekVisualState(side, phase = 'peeking') {
+    clearPeekHoverWakeTimer();
+    const validSide = (side === 'left' || side === 'right' || side === 'bottom') ? side : null;
+
+    if (validSide) {
+      const wasPopoverOpen = popoverOpen;
+      edgePeekSide = validSide;
+      peekEnteredAt = performance.now();
+      clearInteractionOverride();
+      hideSpeechBubble();
+      if (wasPopoverOpen) {
+        popoverOpen = false;
+        els.quotaPopover.classList.add('hidden');
+        els.quotaPill.classList.remove('open');
+        if (calibrateOpen) setCalibrateOpen(false, false);
+      }
+      document.body.classList.add('is-edge-peeking');
+      document.body.classList.toggle('is-browser-edge-peeking', !isNative);
+      document.body.dataset.peekSide = validSide;
+      els.petStage.classList.add('is-edge-peeking');
+      els.petStage.dataset.peekSide = validSide;
+
+      applyEffectiveMood();
+      activeSkinCtrl?.impulse?.({ s: -0.08, sv: -0.45 });
+      measureAndReportLayout(true);
+      return;
+    }
+
+    const prevSide = edgePeekSide;
+    edgePeekSide = null;
+    document.body.classList.remove('is-edge-peeking', 'is-browser-edge-peeking');
+    delete document.body.dataset.peekSide;
+    els.petStage.classList.remove('is-edge-peeking', 'is-fallback-peek', 'is-curious-peek');
+    delete els.petStage.dataset.peekSide;
+
+    if (phase === 'popout' && prevSide) {
+      activeSkinCtrl?.setFlip?.(false, false);
+      clearInteractionOverride();
+      interactionOverride = 'popout';
+      const popPose = hasPackPose(getActivePack(), 'wave') ? 'wave' : 'happy';
+      els.petStage.dataset.mood = popPose;
+      activeSkinCtrl?.setState?.(popPose);
+      activeSkinCtrl?.impulse?.({ s: 0.15, sv: 0.95, yv: -165 });
+      activeSkinCtrl?.burstParticles?.('stars', 4);
+
+      const wakeLine = pickPackPhrase('peek', PEEK_FALLBACK_PHRASES);
+      if (wakeLine) showSpeechBubble(wakeLine, 2600);
+
+      interactionTimer = setTimeout(() => {
+        if (interactionOverride === 'popout') {
+          clearInteractionOverride();
+          applyEffectiveMood();
+        }
+      }, 520);
+    } else {
+      activeSkinCtrl?.setFlip?.(false, false);
+      applyEffectiveMood();
+    }
+
+    resetIdlePeekTimer();
+    measureAndReportLayout(true);
+  }
+
+  function enterEdgePeek(side = 'right') {
+    const normSide = (side === 'left' || side === 'bottom' || side === 'right') ? side : 'right';
+    if (popoverOpen) {
+      popoverOpen = false;
+      els.quotaPopover.classList.add('hidden');
+      els.quotaPill.classList.remove('open');
+      if (calibrateOpen) setCalibrateOpen(false, false);
+    }
+    if (isNative) {
+      postBridge({ action: 'enterEdgePeek', side: normSide });
+    } else {
+      applyEdgePeekVisualState(normSide, 'peeking');
+    }
+  }
+
+  function exitEdgePeek(reason = 'wake') {
+    clearPeekHoverWakeTimer();
+    if (!edgePeekSide) return;
+    if (isNative) {
+      postBridge({ action: 'exitEdgePeek', reason });
+    } else {
+      applyEdgePeekVisualState(null, 'popout');
+    }
+  }
+
   function setupPointerDrag(targetEl, options = {}) {
     let startX = 0, startY = 0, lastX = 0, lastY = 0, lastTs = 0;
     let pointerId = null;
@@ -1162,6 +1638,8 @@
       if (pointerId !== e.pointerId) return;
       if (!dragging && Math.hypot(e.screenX - startX, e.screenY - startY) > 4) {
         dragging = true;
+        document.body.classList.add('is-window-dragging');
+        if (edgePeekSide) applyEdgePeekVisualState(null, 'drag');
         try { targetEl.setPointerCapture(pointerId); } catch {}
         if (!isNative && options.isPet) window.__agyNativeDrag('start');
       }
@@ -1186,10 +1664,11 @@
       const wasDragging = dragging;
       pointerId = null;
       dragging = false;
+      document.body.classList.remove('is-window-dragging');
       try { if (targetEl.hasPointerCapture(e.pointerId)) targetEl.releasePointerCapture(e.pointerId); } catch {}
       if (wasDragging) {
         suppressNextClick = true;
-        setTimeout(() => { suppressNextClick = false; }, 80);
+        setTimeout(() => { suppressNextClick = false; }, 180);
         if (isNative) postBridge({ action: 'dragEnd' });
         else if (options.isPet) window.__agyNativeDrag('end', 360);
       }
@@ -1206,6 +1685,10 @@
     const items = [
       { label: '打开 GemiPulse', fn: () => openModal({ subview: 'insights' }) },
       { label: '投喂香蕉星糖', fn: () => triggerFeedTreat() },
+      {
+        label: edgePeekSide ? '从屏幕边探出' : '躲进屏幕边探头',
+        fn: () => (edgePeekSide ? exitEdgePeek('menu') : enterEdgePeek('right')),
+      },
       { label: '星灵定制工坊', fn: () => openModal({ subview: 'studio' }) },
       { label: '切换：双子猫娘 · 胖次狐Q版', fn: () => applyPetSettings({ activePetId: 'gemini-neko-tan' }, false) },
       { label: '切换：星穹双子娘', fn: () => applyPetSettings({ activePetId: 'gemini-star' }, false) },
@@ -1220,7 +1703,7 @@
       menu.appendChild(btn);
     }
     menu.style.left = `${Math.min(window.innerWidth - 184, Math.max(6, x))}px`;
-    menu.style.top = `${Math.min(window.innerHeight - 210, Math.max(6, y))}px`;
+    menu.style.top = `${Math.min(window.innerHeight - 235, Math.max(6, y))}px`;
     document.body.appendChild(menu);
     browserMenuEl = menu;
   }
@@ -1234,23 +1717,51 @@
 
   // --- Native Hooks Exposed to Swift WKWebView ---
 
-  // Fix M3: Proportional landing squash-and-rebound spring + star dust WITHOUT calling triggerPoke!
+  let suppressClickTimer = null;
+  function armClickSuppression(durationMs = 200) {
+    suppressNextClick = true;
+    clearTimeout(suppressClickTimer);
+    suppressClickTimer = setTimeout(() => {
+      suppressNextClick = false;
+    }, durationMs);
+  }
+
+  window.addEventListener('click', (e) => {
+    if (suppressNextClick) {
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+    }
+  }, true);
+
+  // Fix M3 + Issue #2: Proportional landing squash-and-rebound spring while keeping #quotaPopover open on drag!
   window.__agyNativeDrag = (phase, impactSpeed = 0) => {
     if (phase === 'start') {
       isDraggingNative = true;
+      suppressNextClick = true;
+      clearTimeout(suppressClickTimer);
       clearTimeout(dblClickTimer);
       clearInteractionOverride();
+      if (edgePeekSide) {
+        applyEdgePeekVisualState(null, 'drag');
+      }
+      document.body.classList.add('is-window-dragging');
       els.petStage.classList.add('is-dragging');
       hideSpeechBubble();
       applyEffectiveMood();
       activeSkinCtrl?.impulse?.({ s: 0.08, yv: -35 });
     } else if (phase === 'end') {
       isDraggingNative = false;
+      armClickSuppression(220);
+      document.body.classList.remove('is-window-dragging');
       els.petStage.classList.remove('is-dragging');
       activeSkinCtrl?.setDragVelocity?.(0, 0);
+      noteUserInteraction();
+
+      if (edgePeekSide) return;
 
       const speed = Math.max(0, Number(impactSpeed) || 280);
-      const normImpact = clamp(speed / 1100, 0.28, 1.0);
+      const normImpact = popoverOpen ? 0.24 : clamp(speed / 1100, 0.28, 1.0);
 
       clearInteractionOverride();
       interactionOverride = 'landing';
@@ -1263,9 +1774,9 @@
         y: 2.2 * normImpact,
         yv: 42 * normImpact,
       });
-      activeSkinCtrl?.burstParticles?.('dust', Math.round(4 + normImpact * 5));
+      activeSkinCtrl?.burstParticles?.('dust', Math.round(3 + normImpact * 5));
 
-      if (speed > 720) {
+      if (!popoverOpen && speed > 720) {
         showSpeechBubble('咻——安全着陆！✦', 2200);
       }
 
@@ -1276,6 +1787,25 @@
         }
       }, 420);
     }
+  };
+
+  window.__agySyncEdgeLayout = (stageShiftX = 0, visLeft = 4, visRight = 0) => {
+    currentStageShiftX = Number.isFinite(Number(stageShiftX)) ? Number(stageShiftX) : 0;
+    currentVisLeft = Number.isFinite(Number(visLeft)) ? Number(visLeft) : 4;
+    currentVisRight = Number.isFinite(Number(visRight)) ? Number(visRight) : 0;
+    applyEdgeHorizontalClamping();
+  };
+
+  window.__agySetEdgePeekState = (sideOrNull, phase = 'peeking') => {
+    applyEdgePeekVisualState(sideOrNull, phase);
+  };
+
+  window.__agyEnterEdgePeek = (side = 'right') => {
+    enterEdgePeek(side);
+  };
+
+  window.__agyExitEdgePeek = () => {
+    exitEdgePeek('api');
   };
 
   window.__agyNativeDragMove = (vx, vy) => {
@@ -1342,7 +1872,6 @@
     setPopoverOpen(!popoverOpen);
   });
 
-  els.analyticsBtn.addEventListener('click', () => openModal({ subview: 'insights' }));
   els.openInsightsBtn.addEventListener('click', () => openModal({ subview: 'insights' }));
   els.openStudioBtn.addEventListener('click', () => openModal({ subview: 'studio' }));
 
@@ -1351,6 +1880,7 @@
     els.petTreatBtn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
+      noteUserInteraction();
       triggerFeedTreat();
     });
     els.petTreatBtn.addEventListener('dblclick', (e) => {
@@ -1361,7 +1891,29 @@
 
   els.calibrateToggleBtn.addEventListener('click', (e) => {
     e.stopPropagation();
+    noteUserInteraction();
     setCalibrateOpen(!calibrateOpen);
+  });
+
+  els.calibrateDrawer.addEventListener('paste', (e) => {
+    const pasted = e.clipboardData?.getData('text/plain') || '';
+    if (tryApplyViewUsagePaste(pasted)) {
+      e.preventDefault();
+      return;
+    }
+    const target = e.target;
+    if (target && (
+      target === els.calGem5hReset ||
+      target === els.calGem7dReset ||
+      target === els.calClaude5hReset ||
+      target === els.calClaude7dReset
+    )) {
+      if (/resets?\s+in/i.test(pasted)) {
+        e.preventDefault();
+        const defMs = (target === els.calGem7dReset || target === els.calClaude7dReset) ? 7 * 86400000 : 5 * 3600000;
+        target.value = formatCleanResetText(pasted, defMs);
+      }
+    }
   });
 
   if (els.calPlanTierSelect) {
@@ -1379,10 +1931,25 @@
     e.preventDefault();
     const now = Date.now();
     const planTier = els.calPlanTierSelect?.value === 'pro' ? 'pro' : 'ultra';
-    const gem5ResetText = els.calGem5hReset?.value?.trim() || '5h 0m';
-    const gem7ResetText = els.calGem7dReset?.value?.trim() || '7d 0h';
-    const claude5ResetText = els.calClaude5hReset?.value?.trim() || '5h 0m';
-    const claude7ResetText = els.calClaude7dReset?.value?.trim() || '7d 0h';
+    const gem5Raw = els.calGem5hReset?.value?.trim() || '5h 0m';
+    const gem7Raw = els.calGem7dReset?.value?.trim() || '7d 0h';
+    const claude5Raw = els.calClaude5hReset?.value?.trim() || '5h 0m';
+    const claude7Raw = els.calClaude7dReset?.value?.trim() || '7d 0h';
+
+    const gem5Ms = parseResetDurationMs(gem5Raw, 5 * 3600000);
+    const gem7Ms = parseResetDurationMs(gem7Raw, 7 * 86400000);
+    const claude5Ms = parseResetDurationMs(claude5Raw, 5 * 3600000);
+    const claude7Ms = parseResetDurationMs(claude7Raw, 7 * 86400000);
+
+    const gem5ResetText = formatCleanResetText(gem5Raw, 5 * 3600000);
+    const gem7ResetText = formatCleanResetText(gem7Raw, 7 * 86400000);
+    const claude5ResetText = formatCleanResetText(claude5Raw, 5 * 3600000);
+    const claude7ResetText = formatCleanResetText(claude7Raw, 7 * 86400000);
+
+    if (els.calGem5hReset) els.calGem5hReset.value = gem5ResetText;
+    if (els.calGem7dReset) els.calGem7dReset.value = gem7ResetText;
+    if (els.calClaude5hReset) els.calClaude5hReset.value = claude5ResetText;
+    if (els.calClaude7dReset) els.calClaude7dReset.value = claude7ResetText;
 
     submitCalibration({
       mode: 'calibrated',
@@ -1390,18 +1957,22 @@
       pools: {
         gemini: {
           fiveHourRemainingPct: clampPct(els.calGem5hPct?.value, 100),
-          fiveHourResetAt: new Date(now + parseResetDurationMs(gem5ResetText, 5 * 3600000)).toISOString(),
+          fiveHourResetAt: new Date(now + gem5Ms).toISOString(),
+          fiveHourResetInMinutes: Math.max(1, Math.round(gem5Ms / 60000)),
           fiveHourResetInText: gem5ResetText,
           weeklyRemainingPct: clampPct(els.calGem7dPct?.value, 100),
-          weeklyResetAt: new Date(now + parseResetDurationMs(gem7ResetText, 7 * 86400000)).toISOString(),
+          weeklyResetAt: new Date(now + gem7Ms).toISOString(),
+          weeklyResetInMinutes: Math.max(1, Math.round(gem7Ms / 60000)),
           weeklyResetInText: gem7ResetText,
         },
         claudeGpt: {
           fiveHourRemainingPct: clampPct(els.calClaude5hPct?.value, 100),
-          fiveHourResetAt: new Date(now + parseResetDurationMs(claude5ResetText, 5 * 3600000)).toISOString(),
+          fiveHourResetAt: new Date(now + claude5Ms).toISOString(),
+          fiveHourResetInMinutes: Math.max(1, Math.round(claude5Ms / 60000)),
           fiveHourResetInText: claude5ResetText,
           weeklyRemainingPct: clampPct(els.calClaude7dPct?.value, 100),
-          weeklyResetAt: new Date(now + parseResetDurationMs(claude7ResetText, 7 * 86400000)).toISOString(),
+          weeklyResetAt: new Date(now + claude7Ms).toISOString(),
+          weeklyResetInMinutes: Math.max(1, Math.round(claude7Ms / 60000)),
           weeklyResetInText: claude7ResetText,
         },
       },
@@ -1413,14 +1984,37 @@
     submitCalibration({ mode: 'usage', resetToDefault: true, planTier });
   });
 
-  // Cursor Gaze Lean & Head-Patting (`摸头杀`: >=3 horizontal reversals within 800ms over upper 50% of .pet-stage)
+  function schedulePeekHoverWakeIfArmed() {
+    if (!edgePeekSide || peekHoverWakeTimer) return;
+    if (performance.now() - peekEnteredAt < 850) return;
+    peekHoverWakeTimer = setTimeout(() => {
+      peekHoverWakeTimer = null;
+      if (edgePeekSide && localPointerInside && !isDraggingNative) {
+        exitEdgePeek('hover');
+      }
+    }, 200);
+  }
+
+  // Cursor Gaze Lean, Edge-Peek 200ms Hover Wake & Head-Patting (`摸头杀`)
   els.petStage.addEventListener('pointerenter', () => {
     localPointerInside = true;
+    if (edgePeekSide) {
+      schedulePeekHoverWakeIfArmed();
+    } else {
+      noteUserInteraction();
+    }
   });
 
   els.petStage.addEventListener('pointermove', (e) => {
     if (isDraggingNative || popoverOpen) return;
     localPointerInside = true;
+
+    if (edgePeekSide) {
+      schedulePeekHoverWakeIfArmed();
+      return;
+    }
+
+    noteUserInteraction();
 
     const rect = els.petStage.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
@@ -1461,15 +2055,24 @@
 
   els.petStage.addEventListener('pointerleave', () => {
     localPointerInside = false;
+    clearPeekHoverWakeTimer();
     lastPatX = null;
     lastPatDir = 0;
     activeSkinCtrl?.setGaze?.(0, 0, false);
+    resetIdlePeekTimer();
   });
 
-  // Click / Multi-Poke (>=5 clicks within 2.2s -> Dizzy!) / Double-Click Modal Disambiguation
+  // Click / Edge-Peek Pop-Out / Multi-Poke (>=5 clicks within 2.2s -> Dizzy!) / Double-Click Modal Disambiguation
   els.petStage.addEventListener('click', (e) => {
     if (suppressNextClick) return;
     if (e.target.closest('#petTreatBtn')) return;
+
+    if (edgePeekSide) {
+      exitEdgePeek('click');
+      return;
+    }
+
+    noteUserInteraction();
 
     // Cancel pending 2-click modal toggle if user continues rapid-poking (3rd+ click)
     if (e.detail >= 3) {
@@ -1499,6 +2102,10 @@
   els.petStage.addEventListener('dblclick', (e) => {
     if (e.target.closest('#petTreatBtn')) return;
     e.preventDefault();
+    if (edgePeekSide) {
+      exitEdgePeek('dblclick');
+      return;
+    }
     clearTimeout(dblClickTimer);
     dblClickTimer = setTimeout(() => {
       dblClickTimer = null;
@@ -1532,11 +2139,14 @@
   });
 
   window.addEventListener('resize', () => {
+    applyEdgeHorizontalClamping();
     measureAndReportLayout(false);
   });
 
-  setupPointerDrag(els.popoverHeader, { ignoreSelector: 'button' });
   if (!isNative) {
+    const noDragControls = 'button:not(#quotaPill), input, select, textarea, a, label';
+    setupPointerDrag(els.popoverHeader, { ignoreSelector: noDragControls });
+    setupPointerDrag(els.quotaPopover, { ignoreSelector: noDragControls });
     setupPointerDrag(els.petStage, { isPet: true, ignoreSelector: '#petTreatBtn' });
     setupPointerDrag(els.quotaPill);
   }
@@ -1551,5 +2161,6 @@
   fetchPetsAndSettings();
   fetchInitialState();
   connectEvents();
+  resetIdlePeekTimer();
   measureAndReportLayout(true);
 })();

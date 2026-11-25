@@ -44,6 +44,8 @@ import {
   computeQuotaPools,
   formatResetIn,
   loadQuotaConfig,
+  parseResetDurationInput,
+  rollForwardFiveHourWindow,
 } from "../core/quota.mjs";
 import { startServer } from "../core/server.mjs";
 import {
@@ -642,8 +644,8 @@ test("quota engine handles honest usage default, legacy budget upgrade, USD-weig
       nowMs: nowMs + 130 * 60_000,
     });
     const gReset = resetPools.find((p) => p.id === "gemini");
-    assert.equal(gReset.fiveHour.remainingPct, 95); // 100 - 5%
-    assert.equal(gReset.fiveHour.resetInText, "4h 50m");
+    assert.equal(gReset.fiveHour.remainingPct, 95); // 100 - 5% (first turn at +125m included in [125m, 425m])
+    assert.equal(gReset.fiveHour.resetInText, "4h 55m"); // 425m - 130m = 295m = 4h 55m
 
     // 5. Snapshot mode overrides when quota_snapshot.json is present & includes exact rolling cost/turns
     fs.writeFileSync(
@@ -2704,5 +2706,145 @@ test("v3.2: quota burn-rate forecast, all 8 rich pet moods, atomic pet settings,
     await server.close();
     fx.cleanup();
     clearTelemetryCache();
+  }
+});
+
+test("v3.2.1: first-turn-after-reset 5h rollover, parseResetDurationInput official strings, Carbon rate, and edgePeek/restReminder pet settings", () => {
+  const fx = createTempFixture();
+  try {
+    // 1. Verbatim Official View Usage & localized duration string parser
+    assert.equal(parseResetDurationInput("3h 6m"), (3 * 3600 + 6 * 60) * 1000);
+    assert.equal(parseResetDurationInput("5d 12h"), (5 * 86400 + 12 * 3600) * 1000);
+    assert.equal(parseResetDurationInput("2h45m"), (2 * 3600 + 45 * 60) * 1000);
+    assert.equal(parseResetDurationInput("45m"), 45 * 60 * 1000);
+    assert.equal(parseResetDurationInput("Resets in 5d 20h"), (5 * 86400 + 20 * 3600) * 1000);
+    assert.equal(parseResetDurationInput("5天12小时"), (5 * 86400 + 12 * 3600) * 1000);
+    assert.equal(parseResetDurationInput("3小时6分钟"), (3 * 3600 + 6 * 60) * 1000);
+    assert.equal(parseResetDurationInput("45分钟"), 45 * 60 * 1000);
+    assert.equal(parseResetDurationInput("2.5"), 2.5 * 3600 * 1000);
+    assert.equal(parseResetDurationInput(1.5), 1.5 * 3600 * 1000);
+    assert.equal(parseResetDurationInput("3:06"), (3 * 3600 + 6 * 60) * 1000);
+    assert.equal(parseResetDurationInput(""), null);
+    assert.equal(parseResetDurationInput("5months"), null);
+    assert.equal(parseResetDurationInput(0), null);
+
+    // 2. First-turn-after-reset 5h window rollover (16:47:16 reset -> 16:51:23 first turn -> 21:51:23 end -> 3h 6m at 18:45:00!)
+    const calAnchorMs = Date.parse("2026-11-25T08:21:00.000Z"); // 16:21:00+08:00
+    const expiredResetMs = Date.parse("2026-11-25T08:47:16.000Z"); // 16:47:16+08:00
+    calibrateQuota(
+      {
+        planTier: "ultra",
+        pools: {
+          gemini: {
+            fiveHourRemainingPct: 12,
+            fiveHourResetAt: new Date(expiredResetMs).toISOString(),
+            weeklyRemainingPct: 64,
+            weeklyResetInText: "5d 16h",
+          },
+        },
+      },
+      { configDir: fx.configDir, nowMs: calAnchorMs }
+    );
+
+    // Case A: At 16:50:00+08:00 (after 16:47:16 reset, BEFORE any post-reset turn): 100% remaining & waitingForFirstTurn = true
+    const preTurnNowMs = Date.parse("2026-11-25T08:50:00.000Z");
+    const preTurnPools = computeQuotaPools([], { configDir: fx.configDir, nowMs: preTurnNowMs });
+    const gPre = preTurnPools.find((p) => p.id === "gemini");
+    assert.equal(gPre.fiveHour.waitingForFirstTurn, true);
+    assert.equal(gPre.fiveHour.remainingPct, 100);
+    assert.equal(gPre.fiveHour.usedPct, 0);
+    assert.equal(gPre.fiveHour.resetInText, "5h 0m");
+    assert.equal(gPre.fiveHour.stale, false);
+
+    // Case B: First post-reset turn arrives at 16:51:23+08:00 ($20 on tFirst + $74 at 17:30 -> $94 / $200 = 47% used -> 53% left!)
+    const firstTurnMs = Date.parse("2026-11-25T08:51:23.000Z"); // 16:51:23+08:00
+    const checkAt1845Ms = Date.parse("2026-11-25T10:45:00.000Z"); // 18:45:00+08:00 -> 21:51:23 - 18:45:00 = 3h 6m 23s -> "3h 6m"
+    const postResetTurns = [
+      {
+        model: "gemini-4-neon-xhigh",
+        createdAtMs: Date.parse("2026-11-25T08:30:00.000Z"), // pre-reset turn (16:30+08) must NOT be deducted
+        costUsd: 50,
+        totalTokens: 1_000_000,
+      },
+      {
+        model: "gemini-4-carbon-high",
+        createdAtMs: firstTurnMs, // exact tFirst boundary turn MUST be deducted!
+        costUsd: 20,
+        totalTokens: 1_000_000,
+      },
+      {
+        model: "gemini-4-carbon-high",
+        createdAtMs: Date.parse("2026-11-25T09:30:00.000Z"),
+        costUsd: 74,
+        totalTokens: 2_000_000,
+      },
+    ];
+    const activePools = computeQuotaPools(postResetTurns, {
+      configDir: fx.configDir,
+      nowMs: checkAt1845Ms,
+    });
+    const gActive = activePools.find((p) => p.id === "gemini");
+    assert.equal(gActive.fiveHour.waitingForFirstTurn, false);
+    assert.equal(gActive.fiveHour.remainingPct, 53); // 100 - (94 / 200 * 100) = 53%
+    assert.equal(gActive.fiveHour.resetAt, new Date(firstTurnMs + 5 * 3600_000).toISOString());
+    assert.equal(gActive.fiveHour.resetInText, "3h 6m");
+
+    // Case C: Multi-cycle rollover across idle gaps: [16:51:23..21:51:23] expires, idle until 23:00:00, then new turn starts [23:00..04:00]
+    const cycle2FirstMs = Date.parse("2026-11-25T15:00:00.000Z"); // 23:00:00+08:00
+    const multiCycleTurns = [
+      ...postResetTurns,
+      {
+        model: "gemini-4-hydrogen",
+        createdAtMs: cycle2FirstMs,
+        costUsd: 30,
+        totalTokens: 500_000,
+      },
+    ];
+    const cycle2CheckMs = Date.parse("2026-11-25T16:00:00.000Z"); // 00:00:00+08:00 (1h into cycle 2 -> 4h 0m left, 15% used -> 85% left)
+    const gCycle2 = computeQuotaPools(multiCycleTurns, {
+      configDir: fx.configDir,
+      nowMs: cycle2CheckMs,
+    }).find((p) => p.id === "gemini");
+    assert.equal(gCycle2.fiveHour.waitingForFirstTurn, false);
+    assert.equal(gCycle2.fiveHour.remainingPct, 85);
+    assert.equal(gCycle2.fiveHour.resetInText, "4h 0m");
+
+    // After cycle 2 also expires (+6h later) with no newer turn -> back to waitingForFirstTurn: true, 100%
+    const afterCycle2Expired = rollForwardFiveHourWindow(
+      multiCycleTurns,
+      expiredResetMs,
+      cycle2FirstMs + 6 * 3600_000
+    );
+    assert.equal(afterCycle2Expired.waitingForFirstTurn, true);
+
+    // 3. Gemini 4 Carbon empirical pricing ($6.25 / $50.0 / $0.625)
+    const carbonCall = estimateCallCost({
+      model: "gemini-4-carbon-high",
+      inputTokens: 1_000_000,
+      outputTokens: 100_000,
+      cacheReadTokens: 4_000_000,
+    });
+    assert.equal(carbonCall.priced, true);
+    // 1 * 6.25 + 0.1 * 50.0 + 4 * 0.625 = 6.25 + 5.0 + 2.5 = $13.75
+    assert.ok(Math.abs(carbonCall.costUsd - 13.75) < 1e-9);
+
+    // 4. edgePeekEnabled, edgePeekIdleSec, and restReminderEnabled defaults & clamping in pet-store
+    assert.equal(DEFAULT_PET_SETTINGS.edgePeekEnabled, true);
+    assert.equal(DEFAULT_PET_SETTINGS.edgePeekIdleSec, 35);
+    assert.equal(DEFAULT_PET_SETTINGS.restReminderEnabled, true);
+
+    const savedPet = savePetSettings(
+      { edgePeekEnabled: false, edgePeekIdleSec: 9999, restReminderEnabled: false },
+      fx.configDir
+    );
+    assert.equal(savedPet.edgePeekEnabled, false);
+    assert.equal(savedPet.edgePeekIdleSec, 600);
+    assert.equal(savedPet.restReminderEnabled, false);
+
+    const clampedMinPet = savePetSettings({ edgePeekIdleSec: 1 }, fx.configDir);
+    assert.equal(clampedMinPet.edgePeekIdleSec, 5);
+    assert.equal(loadPetSettings(fx.configDir).edgePeekEnabled, false);
+  } finally {
+    fx.cleanup();
   }
 });

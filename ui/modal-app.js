@@ -29,7 +29,7 @@
     },
     pro: {
       gemini: { fiveHour: 40, weekly: 160 },
-      claudeGpt: { fiveHour: 20, weekly: 60 },
+      claudeGpt: { fiveHour: 12, weekly: 25 },
     },
   };
 
@@ -406,24 +406,65 @@
     return 'pct-ok';
   }
 
-  function parseResetDurationMs(text, defaultMs) {
-    const raw = String(text || '').trim().toLowerCase();
-    if (!raw) return defaultMs;
+  function parseResetDurationInput(val) {
+    if (typeof val === 'number') {
+      return Number.isFinite(val) && val > 0 ? Math.round(val * 3600000) : null;
+    }
+    if (typeof val !== 'string') return null;
+    const trimmed = val.trim();
+    if (!trimmed) return null;
+
+    if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+      const hours = Number(trimmed);
+      return Number.isFinite(hours) && hours > 0 ? Math.round(hours * 3600000) : null;
+    }
+
+    const colonMatch = trimmed.match(/^(\d+):(\d{1,2})$/);
+    if (colonMatch) {
+      const ms = Number(colonMatch[1]) * 3600000 + Number(colonMatch[2]) * 60000;
+      return ms > 0 ? Math.round(ms) : null;
+    }
+
     let totalMs = 0;
     let matched = false;
-
-    const d = raw.match(/(\d+(?:\.\d+)?)\s*(?:d|day|days|天)/);
-    if (d) { totalMs += Number(d[1]) * 86400000; matched = true; }
-    const h = raw.match(/(\d+(?:\.\d+)?)\s*(?:h|hr|hrs|hour|hours|小时|时)/);
-    if (h) { totalMs += Number(h[1]) * 3600000; matched = true; }
-    const m = raw.match(/(\d+(?:\.\d+)?)\s*(?:m|min|mins|minute|minutes|分钟|分)/);
-    if (m) { totalMs += Number(m[1]) * 60000; matched = true; }
-
-    if (!matched && /^\d+(?:\.\d+)?$/.test(raw)) {
-      totalMs = Number(raw) * 3600000;
+    const unitRe =
+      /(\d+(?:\.\d+)?)\s*(days|day|d|hours|hour|hrs|hr|h|minutes|minute|mins|min|m|seconds|second|secs|sec|s|天|日|小时|时|分钟|分|秒)(?![a-zA-Z])/gi;
+    let match;
+    while ((match = unitRe.exec(trimmed)) !== null) {
       matched = true;
+      const num = Number(match[1]);
+      const unit = match[2].toLowerCase();
+      if (unit === 'd' || unit === 'day' || unit === 'days' || unit === '天' || unit === '日') {
+        totalMs += num * 86400000;
+      } else if (
+        unit === 'h' ||
+        unit === 'hr' ||
+        unit === 'hrs' ||
+        unit === 'hour' ||
+        unit === 'hours' ||
+        unit === '小时' ||
+        unit === '时'
+      ) {
+        totalMs += num * 3600000;
+      } else if (
+        unit === 's' ||
+        unit === 'sec' ||
+        unit === 'secs' ||
+        unit === 'second' ||
+        unit === 'seconds' ||
+        unit === '秒'
+      ) {
+        totalMs += num * 1000;
+      } else {
+        totalMs += num * 60000;
+      }
     }
-    return matched && totalMs > 0 ? Math.round(totalMs) : defaultMs;
+    return matched && totalMs > 0 ? Math.round(totalMs) : null;
+  }
+
+  function parseResetDurationMs(text, defaultMs) {
+    const parsed = parseResetDurationInput(text);
+    return parsed !== null && parsed > 0 ? parsed : defaultMs;
   }
 
   function syncUrl() {
@@ -536,7 +577,7 @@
     }
     if (els.mCalTierHint) {
       els.mCalTierHint.textContent = tier === 'pro'
-        ? '套餐参考 (Pro)：Gemini $40/$160 · Claude/GPT $20/$60（默认保留两点 EMA 自动学习预算，无需手填 $）'
+        ? '套餐参考 (Pro)：Gemini $40/$160 · Claude/GPT $12/$25（默认保留两点 EMA 自动学习预算，无需手填 $）'
         : '套餐参考 (Ultra)：Gemini $200/$780 · Claude/GPT $52/$105（默认保留两点 EMA 自动学习预算，无需手填 $）';
     }
     const poolId = els.mCalPool?.value || 'gemini';

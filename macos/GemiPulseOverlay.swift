@@ -12,10 +12,13 @@ private enum LayoutConst {
     static let petBaseWidth: CGFloat = 340
     static let petCollapsedBaseHeight: CGFloat = 250
     static let petExpandedWidth: CGFloat = 360
+    static let petPopoverCardWidth: CGFloat = 328
     static let petDefaultPopoverHeight: CGFloat = 515
     static let petMinHeight: CGFloat = 220
-    static let petMargin: CGFloat = 24
-    static let edgeSnapThreshold: CGFloat = 18
+    static let petMargin: CGFloat = 16
+    static let edgeSnapThreshold: CGFloat = 14
+    static let bezelPeekDragThreshold: CGFloat = 18
+    static let bezelPeekCenterNearEdge: CGFloat = 26
     static let dragThreshold: CGFloat = 5
     static let throwSpeedThreshold: CGFloat = 240
     static let maxThrowSpeed: CGFloat = 2500
@@ -43,8 +46,10 @@ final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
 
 final class DraggablePetPanel: NSPanel {
     var isPopoverExpanded = false
+    var shouldStartNativeDragAtScreenPoint: ((NSPoint) -> Bool)?
     var onMouseDown: (() -> Void)?
     var onDragPhaseChanged: ((String) -> Void)?
+    var onDragMoved: (() -> Void)?
     var onDragVelocity: ((CGFloat, CGFloat) -> Void)?
     var onDragReleased: ((NSPoint, CGFloat, CGFloat) -> Void)?
     var clampAndSnapOrigin: ((NSPoint, NSSize, Bool) -> NSPoint)?
@@ -57,6 +62,11 @@ final class DraggablePetPanel: NSPanel {
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+
+    // Allow transparent padding of petPanel to overhang left/right/bottom screen borders!
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        return frameRect
+    }
 
     private func recordDragSample(_ pt: NSPoint, at now: TimeInterval) {
         dragSamples.append((pt: pt, time: now))
@@ -78,25 +88,20 @@ final class DraggablePetPanel: NSPanel {
     }
 
     override func sendEvent(_ event: NSEvent) {
-        if isPopoverExpanded {
-            if trackingMouseDown || isNativeDragging {
-                trackingMouseDown = false
-                dragSamples.removeAll()
-                if isNativeDragging {
-                    isNativeDragging = false
-                    onDragPhaseChanged?("end")
-                }
-            }
-            super.sendEvent(event)
-            return
-        }
-
         switch event.type {
         case .leftMouseDown:
             onMouseDown?()
+            let mouse = NSEvent.mouseLocation
+            let canDrag = shouldStartNativeDragAtScreenPoint?(mouse) ?? true
+            guard canDrag else {
+                trackingMouseDown = false
+                isNativeDragging = false
+                dragSamples.removeAll()
+                super.sendEvent(event)
+                return
+            }
             trackingMouseDown = true
             isNativeDragging = false
-            let mouse = NSEvent.mouseLocation
             let now = ProcessInfo.processInfo.systemUptime
             dragStartMouseScreen = mouse
             dragStartWindowOrigin = frame.origin
@@ -118,6 +123,9 @@ final class DraggablePetPanel: NSPanel {
             if !isNativeDragging && hypot(dx, dy) >= LayoutConst.dragThreshold {
                 isNativeDragging = true
                 onDragPhaseChanged?("start")
+                // Re-anchor after any peek-exit frame adjustment so cursor stays glued to pet
+                dragStartMouseScreen = currentMouse
+                dragStartWindowOrigin = frame.origin
             }
             if isNativeDragging {
                 if let prev = prevSample {
@@ -126,11 +134,14 @@ final class DraggablePetPanel: NSPanel {
                     let instVy = (currentMouse.y - prev.pt.y) / CGFloat(dt)
                     onDragVelocity?(instVx, instVy)
                 }
-                var nextOrigin = NSPoint(x: dragStartWindowOrigin.x + dx, y: dragStartWindowOrigin.y + dy)
+                let moveDx = currentMouse.x - dragStartMouseScreen.x
+                let moveDy = currentMouse.y - dragStartMouseScreen.y
+                var nextOrigin = NSPoint(x: dragStartWindowOrigin.x + moveDx, y: dragStartWindowOrigin.y + moveDy)
                 if let clamp = clampAndSnapOrigin {
                     nextOrigin = clamp(nextOrigin, frame.size, false)
                 }
                 setFrameOrigin(nextOrigin)
+                onDragMoved?()
                 return
             }
             super.sendEvent(event)
@@ -145,6 +156,20 @@ final class DraggablePetPanel: NSPanel {
                     recordDragSample(currentMouse, at: now)
                     let (vx, vy) = computeReleaseVelocity(at: now, current: currentMouse)
                     dragSamples.removeAll()
+                    // Deliver an off-element mouseUp so WebKit clears :active without firing click on #quotaPill / pet!
+                    if let cancelUp = NSEvent.mouseEvent(
+                        with: .leftMouseUp,
+                        location: NSPoint(x: -50, y: -50),
+                        modifierFlags: event.modifierFlags,
+                        timestamp: event.timestamp,
+                        windowNumber: windowNumber,
+                        context: nil,
+                        eventNumber: event.eventNumber,
+                        clickCount: 0,
+                        pressure: 0
+                    ) {
+                        super.sendEvent(cancelUp)
+                    }
                     onDragReleased?(frame.origin, vx, vy)
                     return
                 }
@@ -209,11 +234,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private var isPetPanelOccluded = false
     private var lastSuspendedSent: Bool?
 
-    // Click-through & Desktop Cursor Gaze state
+    // Click-through, Drag Hit-Testing, Sprite Geometry & Desktop Cursor Gaze state
     private var jsHitRects: [NSRect] = []
+    private var jsDragRects: [NSRect] = []
+    private var jsNoDragRects: [NSRect] = []
+    private var jsSpriteBounds: NSRect?
+    private var hasDedicatedPeekSprite = false
+    private var jsPeekRightBezelX: CGFloat?
+    private var jsPeekLeftBezelX: CGFloat?
+    private var jsPeekVisibleHeadWidth: CGFloat?
+    private var jsViewportWidth: CGFloat = 0
     private var jsViewportHeight: CGFloat = 0
+    private var petStageShiftX: CGFloat = 0
+    private var lastSyncedEdgeLayoutSig: String = ""
     private var lastCursorEvalTime: TimeInterval = 0
     private var cursorWasNearPet = false
+    private var cursorWasInsidePet = false
 
     // Pet Settings & Smooth Velocity-Coupled Roam state
     private var petScale: CGFloat = 1.0
@@ -235,6 +271,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private var roamLastTickTime: TimeInterval = 0
     private var roamCurrentSpeed: CGFloat = 0
     private var lastWalkNotifiedDir = 0
+
+    // Edge-Peek ("Hide in Border & Poke Little Head Out") state
+    private var edgePeekEnabled = true
+    private var edgePeekIdleSec: TimeInterval = 35.0
+    private var edgePeekSide: String?
+    private var isApproachingEdgePeek = false
+    private var isCuriousPeek = false
+    private var edgePeekIdleTimer: Timer?
+    private var edgePeekAnimTimer: Timer?
+    private var edgePeekApproachSpeed: CGFloat = 0
+    private var edgePeekLastTickTime: TimeInterval = 0
 
     // Throw & Edge-Perch Gravity Physics state
     private var throwTimer: Timer?
@@ -288,6 +335,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     func applicationWillTerminate(_ notification: Notification) {
         isTerminating = true
         stopRoamTimers()
+        stopEdgePeekTimers()
         stopThrowPhysics(notifyLanded: false)
         parentProcessSource?.cancel()
         parentProcessSource = nil
@@ -464,9 +512,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         let suspended = shouldSuspendPetActivity
         if suspended {
             pauseRoamForSuspension()
+            stopEdgePeekTimers()
             stopThrowPhysics(notifyLanded: false)
-        } else if roamEnabled && roamTimer == nil && roamResumeTimer == nil {
-            scheduleNextRoamLeg(afterDelay: 0.6)
+        } else {
+            if roamEnabled && edgePeekSide == nil && !isApproachingEdgePeek && roamTimer == nil && roamResumeTimer == nil {
+                scheduleNextRoamLeg(afterDelay: 0.6)
+            }
+            scheduleEdgePeekIdleTimer()
         }
 
         if isPetLoaded && lastSuspendedSent != suspended {
@@ -476,32 +528,73 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         }
     }
 
-    // MARK: - Transparent Window Click-Through & Desktop Cursor Gaze
+    // MARK: - Transparent Window Click-Through, Drag Zones & Desktop Cursor Gaze
+
+    private func convertWebRectsToScreen(_ webRects: [NSRect], in panelFrame: NSRect) -> [NSRect] {
+        let vh = jsViewportHeight > 0 ? jsViewportHeight : panelFrame.height
+        return webRects.map { r in
+            NSRect(
+                x: panelFrame.minX + r.origin.x,
+                y: panelFrame.minY + (vh - r.origin.y - r.size.height),
+                width: r.size.width,
+                height: r.size.height
+            )
+        }
+    }
+
+    /// Unshifted character silhouette rect in AppKit bottom-left panel coordinates.
+    private func unshiftedSpriteRectInPanel(forSize size: NSSize) -> NSRect {
+        if let sb = jsSpriteBounds, jsViewportWidth > 0, jsViewportHeight > 0 {
+            let dxCenter = (size.width - jsViewportWidth) / 2.0
+            let bottomY = max(0.0, jsViewportHeight - sb.origin.y - sb.size.height)
+            return NSRect(
+                x: sb.origin.x + dxCenter,
+                y: bottomY,
+                width: max(40.0, sb.size.width),
+                height: max(48.0, sb.size.height)
+            )
+        }
+        let s = max(0.65, min(1.6, petScale))
+        let w = 92.0 * s
+        let h = 132.0 * s
+        let footY = 10.0 * s
+        return NSRect(x: (size.width - w) / 2.0, y: footY, width: w, height: h)
+    }
+
+    private func currentSpriteScreenRect(forFrame pf: NSRect? = nil) -> NSRect {
+        let frame = pf ?? petPanel?.frame ?? .zero
+        let sp = unshiftedSpriteRectInPanel(forSize: frame.size)
+        return NSRect(
+            x: frame.minX + sp.origin.x + petStageShiftX,
+            y: frame.minY + sp.origin.y,
+            width: sp.size.width,
+            height: sp.size.height
+        )
+    }
+
+    private func canStartNativeDrag(atScreenPoint mouseLoc: NSPoint) -> Bool {
+        guard let panel = petPanel, panel.isVisible else { return false }
+        let pf = panel.frame
+        if !jsNoDragRects.isEmpty {
+            let excluded = convertWebRectsToScreen(jsNoDragRects, in: pf)
+            if excluded.contains(where: { $0.contains(mouseLoc) }) {
+                return false
+            }
+        }
+        if !jsDragRects.isEmpty {
+            let dragZones = convertWebRectsToScreen(jsDragRects, in: pf)
+            return dragZones.contains(where: { $0.insetBy(dx: -2, dy: -2).contains(mouseLoc) })
+        }
+        return interactiveScreenRects().contains(where: { $0.insetBy(dx: -2, dy: -2).contains(mouseLoc) })
+    }
 
     private func interactiveScreenRects() -> [NSRect] {
         guard let panel = petPanel else { return [] }
         let pf = panel.frame
         if !jsHitRects.isEmpty {
-            let vh = jsViewportHeight > 0 ? jsViewportHeight : pf.height
-            return jsHitRects.map { r in
-                NSRect(
-                    x: pf.minX + r.origin.x,
-                    y: pf.minY + (vh - r.origin.y - r.size.height),
-                    width: r.size.width,
-                    height: r.size.height
-                )
-            }
+            return convertWebRectsToScreen(jsHitRects, in: pf)
         }
-        let spriteW = min(pf.width, ceil(168.0 * max(0.65, petScale)))
-        let spriteH = min(pf.height, ceil(162.0 * max(0.65, petScale)))
-        return [
-            NSRect(
-                x: pf.midX - spriteW / 2.0,
-                y: pf.minY + 4.0,
-                width: spriteW,
-                height: spriteH
-            )
-        ]
+        return [currentSpriteScreenRect(forFrame: pf).insetBy(dx: -12, dy: -6)]
     }
 
     private func primaryStageScreenRect() -> NSRect {
@@ -509,7 +602,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         if let first = rects.first {
             return first
         }
-        return petPanel?.frame ?? .zero
+        return currentSpriteScreenRect()
     }
 
     private func updatePetPanelClickThrough(mouseLoc: NSPoint = NSEvent.mouseLocation) {
@@ -535,8 +628,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         let mouse = NSEvent.mouseLocation
         updatePetPanelClickThrough(mouseLoc: mouse)
 
-        guard isPetLoaded, !petPanel.isPopoverExpanded, !petPanel.isNativeDragging else { return }
         let stageRect = primaryStageScreenRect()
+        let isInsideStage = stageRect.insetBy(dx: -2, dy: -2).contains(mouse)
+        if isInsideStage != cursorWasInsidePet {
+            cursorWasInsidePet = isInsideStage
+            if isInsideStage && edgePeekSide == nil {
+                if isApproachingEdgePeek {
+                    cancelEdgePeekApproach()
+                }
+                scheduleEdgePeekIdleTimer()
+            } else if !isInsideStage && edgePeekSide == nil {
+                scheduleEdgePeekIdleTimer()
+            }
+        }
+
+        guard isPetLoaded, !petPanel.isPopoverExpanded, !petPanel.isNativeDragging, !isApproachingEdgePeek else { return }
         let stageCenter = NSPoint(x: stageRect.midX, y: stageRect.midY)
         let dist = hypot(mouse.x - stageCenter.x, mouse.y - stageCenter.y)
         let isNear = dist <= 260.0
@@ -627,6 +733,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private func buildSharedActionItems(into menu: NSMenu, includeConfigDir: Bool) {
         menu.addItem(makeMenuItem("打开 GemiPulse", action: #selector(handleOpenOverview)))
         menu.addItem(makeMenuItem("投喂香蕉星糖", action: #selector(handleFeedTreat)))
+        let peekItem = makeMenuItem("躲进屏幕边探头", action: #selector(triggerEdgePeekNow))
+        peekItem.state = (edgePeekSide != nil || isApproachingEdgePeek) ? .on : .off
+        menu.addItem(peekItem)
         menu.addItem(makeMenuItem("星灵定制工坊", action: #selector(handleOpenStudio)))
 
         let switchItem = NSMenuItem(title: "切换星灵", action: nil, keyEquivalent: "")
@@ -704,32 +813,68 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         petPanel.isMovable = false
         petPanel.acceptsMouseMovedEvents = true
 
+        petPanel.shouldStartNativeDragAtScreenPoint = { [weak self] mousePt in
+            self?.canStartNativeDrag(atScreenPoint: mousePt) ?? true
+        }
         petPanel.clampAndSnapOrigin = { [weak self] origin, size, snap in
             guard let self else { return origin }
-            let screen = self.preferredScreen(forPoint: NSPoint(x: origin.x + size.width / 2, y: origin.y + size.height / 2))
-            var rect = self.clampedFrame(NSRect(origin: origin, size: size), within: screen)
-            if snap, let vf = screen?.visibleFrame {
+            let centerPt = NSPoint(x: origin.x + size.width / 2.0 + self.petStageShiftX, y: origin.y + min(size.height / 2.0, 120.0))
+            let screen = self.preferredScreen(forPoint: centerPt)
+            let bezelPush: CGFloat = (!snap && !self.petPanel.isPopoverExpanded) ? 48.0 : 0.0
+            var rect = self.clampedFrame(NSRect(origin: origin, size: size), within: screen, allowBezelPush: bezelPush)
+            if snap, !self.petPanel.isPopoverExpanded, let vf = screen?.visibleFrame {
+                let sp = self.unshiftedSpriteRectInPanel(forSize: size)
+                let minX = vf.minX - sp.minX
+                let maxX = vf.maxX - sp.maxX
+                let minY = vf.minY - sp.minY
+                let maxY = vf.maxY - sp.maxY
                 let t = LayoutConst.edgeSnapThreshold
-                if abs(rect.minX - vf.minX) <= t { rect.origin.x = vf.minX }
-                else if abs(vf.maxX - rect.maxX) <= t { rect.origin.x = vf.maxX - rect.width }
-                if abs(rect.minY - vf.minY) <= t { rect.origin.y = vf.minY }
-                else if abs(vf.maxY - rect.maxY) <= t { rect.origin.y = vf.maxY - rect.height }
+                if abs(rect.origin.x - minX) <= t { rect.origin.x = minX }
+                else if abs(maxX - rect.origin.x) <= t { rect.origin.x = maxX }
+                if abs(rect.origin.y - minY) <= t { rect.origin.y = minY }
+                else if abs(maxY - rect.origin.y) <= t { rect.origin.y = maxY }
             }
             return rect.origin
         }
         petPanel.onMouseDown = { [weak self] in
-            self?.stopThrowPhysics(notifyLanded: false)
+            guard let self else { return }
+            self.stopThrowPhysics(notifyLanded: false)
+            if self.isApproachingEdgePeek {
+                self.cancelEdgePeekApproach()
+            }
+            self.scheduleEdgePeekIdleTimer()
         }
         petPanel.onDragPhaseChanged = { [weak self] phase in
             guard let self else { return }
+            if phase == "start" {
+                if self.edgePeekSide != nil {
+                    self.detachFromEdgePeekForDrag()
+                }
+                self.notifyStepStop()
+            }
             self.updatePetPanelClickThrough()
             guard self.isPetLoaded else { return }
             if phase == "start" {
-                self.notifyStepStop()
                 self.petWebView.evaluateJavaScript("window.__agyNativeDrag?.('start')", completionHandler: nil)
             } else if phase == "end" {
                 self.petWebView.evaluateJavaScript("window.__agyNativeDrag?.('end', 260)", completionHandler: nil)
             }
+        }
+        petPanel.onDragMoved = { [weak self] in
+            guard let self else { return }
+            if self.petPanel.isPopoverExpanded && abs(self.petStageShiftX) > 0.5 {
+                let screen = self.preferredScreen(forPoint: NSPoint(x: self.petPanel.frame.midX, y: self.petPanel.frame.minY + 90))
+                if let vf = screen?.visibleFrame {
+                    let popMargin = max(0.0, (self.petPanel.frame.width - LayoutConst.petPopoverCardWidth) / 2.0)
+                    let minPopX = vf.minX - popMargin
+                    let maxPopX = vf.maxX - self.petPanel.frame.width + popMargin
+                    if self.petPanel.frame.origin.x > minPopX + 8 && self.petPanel.frame.origin.x < maxPopX - 8 {
+                        self.petStageShiftX *= 0.85
+                        if abs(self.petStageShiftX) < 1.0 { self.petStageShiftX = 0 }
+                    }
+                }
+            }
+            self.syncWebViewEdgeLayout()
         }
         petPanel.onDragVelocity = { [weak self] vx, vy in
             guard let self, self.isPetLoaded else { return }
@@ -791,7 +936,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
     private func handlePetDragReleased(origin: NSPoint, vx: CGFloat, vy: CGFloat) {
         let releaseSpeed = hypot(vx, vy)
-        if releaseSpeed > LayoutConst.throwSpeedThreshold && !shouldSuspendPetActivity {
+        let candidateFrame = NSRect(origin: origin, size: petPanel.frame.size)
+        let spriteRect = currentSpriteScreenRect(forFrame: candidateFrame)
+        let screen = preferredScreen(forPoint: NSPoint(x: spriteRect.midX, y: spriteRect.midY))
+
+        // Issue #4B: Drag-into-bezel immediate snap (when popover is closed)
+        if !petPanel.isPopoverExpanded, let sf = screen?.frame, let vf = screen?.visibleFrame {
+            let pushLeft = sf.minX - spriteRect.minX
+            let pushRight = spriteRect.maxX - sf.maxX
+            let pushBottom = vf.minY - spriteRect.minY
+            let nearLeft = (spriteRect.midX - sf.minX) <= LayoutConst.bezelPeekCenterNearEdge && vx <= 60
+            let nearRight = (sf.maxX - spriteRect.midX) <= LayoutConst.bezelPeekCenterNearEdge && vx >= -60
+
+            if pushLeft >= LayoutConst.bezelPeekDragThreshold || nearLeft {
+                if isPetLoaded {
+                    petWebView.evaluateJavaScript("window.__agyNativeDrag?.('end', 220)", completionHandler: nil)
+                }
+                enterEdgePeekImmediatelyOrSlide(side: "left", on: screen)
+                return
+            }
+            if pushRight >= LayoutConst.bezelPeekDragThreshold || nearRight {
+                if isPetLoaded {
+                    petWebView.evaluateJavaScript("window.__agyNativeDrag?.('end', 220)", completionHandler: nil)
+                }
+                enterEdgePeekImmediatelyOrSlide(side: "right", on: screen)
+                return
+            }
+            if pushBottom >= LayoutConst.bezelPeekDragThreshold && vy <= 40 {
+                if isPetLoaded {
+                    petWebView.evaluateJavaScript("window.__agyNativeDrag?.('end', 220)", completionHandler: nil)
+                }
+                enterEdgePeekImmediatelyOrSlide(side: "bottom", on: screen)
+                return
+            }
+        }
+
+        if !petPanel.isPopoverExpanded && releaseSpeed > LayoutConst.throwSpeedThreshold && !shouldSuspendPetActivity {
             startThrowPhysics(vx: vx, vy: vy)
             return
         }
@@ -802,7 +982,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         }
         petPanel.setFrameOrigin(finalOrigin)
         savePetOrigin()
+        syncWebViewEdgeLayout()
         updatePetPanelClickThrough()
+        scheduleEdgePeekIdleTimer()
         if isPetLoaded {
             let impact = max(220, Int(releaseSpeed))
             petWebView.evaluateJavaScript("window.__agyNativeDrag?.('end', \(impact))", completionHandler: nil)
@@ -868,7 +1050,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         throwLastTickTime = now
 
         var frame = petPanel.frame
-        let screen = preferredScreen(forPoint: NSPoint(x: frame.midX, y: frame.midY))
+        let spriteInPanel = unshiftedSpriteRectInPanel(forSize: frame.size)
+        let screen = preferredScreen(forPoint: NSPoint(x: frame.midX, y: frame.minY + spriteInPanel.midY))
         guard let vf = screen?.visibleFrame else {
             stopThrowPhysics(notifyLanded: true, impactSpeed: peakThrowImpactSpeed)
             return
@@ -884,10 +1067,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         var nextX = frame.origin.x + throwVelocity.dx * dt
         var nextY = frame.origin.y + throwVelocity.dy * dt
 
-        let minX = vf.minX
-        let maxX = max(minX, vf.maxX - frame.width)
-        let floorY = vf.minY
-        let ceilY = max(floorY, vf.maxY - frame.height)
+        let minX = vf.minX - spriteInPanel.minX
+        let maxX = max(minX, vf.maxX - spriteInPanel.maxX)
+        let floorY = vf.minY - spriteInPanel.minY
+        let ceilY = max(floorY, vf.maxY - spriteInPanel.maxY)
 
         // Ceiling bounce
         if nextY >= ceilY {
@@ -902,23 +1085,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             let wallImpact = hypot(throwVelocity.dx, throwVelocity.dy)
             peakThrowImpactSpeed = max(peakThrowImpactSpeed, wallImpact)
 
-            // Perch cleanly onto screen side edge on moderate side toss above floor!
+            // Perch cleanly 0pt flush onto screen side edge on moderate side toss above floor!
             if nextY > floorY + 56 && abs(throwVelocity.dx) < 680 && abs(throwVelocity.dy) < 560 {
                 frame.origin = NSPoint(x: nextX, y: min(ceilY, max(floorY, nextY)))
                 petPanel.setFrameOrigin(frame.origin)
+                syncWebViewEdgeLayout()
                 if isPetLoaded {
                     let inwardDir = hitLeft ? 1 : -1
                     petWebView.evaluateJavaScript("window.__agyNativeStep?.(0, 0, \(inwardDir))", completionHandler: nil)
                     petWebView.evaluateJavaScript("window.__agyNativeStep?.(0, 0, 0)", completionHandler: nil)
                 }
                 stopThrowPhysics(notifyLanded: true, impactSpeed: wallImpact)
+                scheduleEdgePeekIdleTimer()
                 return
             }
 
             throwVelocity.dx = (hitLeft ? abs(throwVelocity.dx) : -abs(throwVelocity.dx)) * 0.52
         }
 
-        // Dock floor bounce & settle
+        // Dock floor bounce & settle (0pt flush at shoes!)
         if nextY <= floorY {
             nextY = floorY
             let floorImpact = abs(throwVelocity.dy)
@@ -936,7 +1121,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 if abs(throwVelocity.dx) < 20 {
                     frame.origin = NSPoint(x: nextX, y: floorY)
                     petPanel.setFrameOrigin(frame.origin)
+                    syncWebViewEdgeLayout()
                     stopThrowPhysics(notifyLanded: true, impactSpeed: peakThrowImpactSpeed)
+                    scheduleEdgePeekIdleTimer()
                     return
                 }
             }
@@ -944,39 +1131,70 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
         frame.origin = NSPoint(x: nextX, y: nextY)
         petPanel.setFrameOrigin(frame.origin)
+        syncWebViewEdgeLayout()
         if isPetLoaded {
             let script = String(format: "window.__agyNativeDragMove?.(%.1f, %.1f)", Double(throwVelocity.dx), Double(throwVelocity.dy))
             petWebView.evaluateJavaScript(script, completionHandler: nil)
         }
     }
 
-    // MARK: - Screen & Geometry Helpers
+    // MARK: - Screen & Geometry Helpers (True 0pt Visual Sprite Clamping)
 
     private func preferredScreen(forPoint point: NSPoint? = nil) -> NSScreen? {
         if let point {
             if let containing = NSScreen.screens.first(where: { $0.frame.contains(point) }) {
                 return containing
             }
+            // Nearest screen fallback when overhanging a border
+            let nearest = NSScreen.screens.min(by: { a, b in
+                let da = hypot(max(0, max(a.frame.minX - point.x, point.x - a.frame.maxX)),
+                               max(0, max(a.frame.minY - point.y, point.y - a.frame.maxY)))
+                let db = hypot(max(0, max(b.frame.minX - point.x, point.x - b.frame.maxX)),
+                               max(0, max(b.frame.minY - point.y, point.y - b.frame.maxY)))
+                return da < db
+            })
+            if let nearest { return nearest }
         }
         return NSScreen.main ?? NSScreen.screens.first
     }
 
     private func defaultPetOrigin(forSize size: NSSize, on screen: NSScreen?) -> NSPoint {
-        guard let visibleFrame = screen?.visibleFrame else {
+        guard let vf = screen?.visibleFrame else {
             return NSPoint(x: 900, y: LayoutConst.petMargin)
         }
-        let x = visibleFrame.maxX - size.width - LayoutConst.petMargin
-        let y = visibleFrame.minY + LayoutConst.petMargin
+        let sp = unshiftedSpriteRectInPanel(forSize: size)
+        let x = vf.maxX - sp.maxX - LayoutConst.petMargin
+        let y = vf.minY - sp.minY + 8.0
         return NSPoint(x: x, y: y)
     }
 
-    private func clampedFrame(_ frame: NSRect, within screen: NSScreen?) -> NSRect {
+    private func clampedFrame(_ frame: NSRect, within screen: NSScreen?, allowBezelPush: CGFloat = 0) -> NSRect {
         guard let vf = screen?.visibleFrame else { return frame }
         var result = frame
         result.size.width = min(result.size.width, vf.width)
         result.size.height = min(result.size.height, vf.height)
-        result.origin.x = min(max(result.origin.x, vf.minX), max(vf.minX, vf.maxX - result.size.width))
-        result.origin.y = min(max(result.origin.y, vf.minY), max(vf.minY, vf.maxY - result.size.height))
+
+        if petPanel != nil && petPanel.isPopoverExpanded {
+            let popMargin = max(0.0, (result.size.width - LayoutConst.petPopoverCardWidth) / 2.0)
+            let minX = vf.minX - popMargin
+            let maxX = max(minX, vf.maxX - result.size.width + popMargin)
+            let sp = unshiftedSpriteRectInPanel(forSize: result.size)
+            let minY = vf.minY - sp.minY
+            let maxY = max(minY, vf.maxY - result.size.height)
+            result.origin.x = min(max(result.origin.x, minX), maxX)
+            result.origin.y = min(max(result.origin.y, minY), maxY)
+            return result
+        }
+
+        let sp = unshiftedSpriteRectInPanel(forSize: result.size)
+        let sf = screen?.frame ?? vf
+        let leftBound = allowBezelPush > 0 ? (sf.minX - sp.minX - allowBezelPush) : (vf.minX - sp.minX)
+        let rightBound = allowBezelPush > 0 ? (sf.maxX - sp.maxX + allowBezelPush) : (vf.maxX - sp.maxX)
+        let bottomBound = vf.minY - sp.minY - allowBezelPush
+        let topBound = max(bottomBound, vf.maxY - sp.maxY)
+
+        result.origin.x = min(max(result.origin.x, leftBound), max(leftBound, rightBound))
+        result.origin.y = min(max(result.origin.y, bottomBound), topBound)
         return result
     }
 
@@ -996,7 +1214,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 x: defaults.double(forKey: DefaultsKey.petOriginX),
                 y: defaults.double(forKey: DefaultsKey.petOriginY)
             )
-            let screen = preferredScreen(forPoint: savedOrigin)
+            let probeCenter = NSPoint(x: savedOrigin.x + size.width / 2.0, y: savedOrigin.y + size.height / 2.0)
+            let screen = preferredScreen(forPoint: probeCenter)
             return clampedFrame(NSRect(origin: savedOrigin, size: size), within: screen)
         }
         let screen = preferredScreen()
@@ -1007,7 +1226,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     }
 
     private func centeredModalFrame() -> NSRect {
-        let screen = preferredScreen(forPoint: petPanel?.frame.origin)
+        let probePt = petPanel.map { NSPoint(x: $0.frame.midX + petStageShiftX, y: $0.frame.midY) }
+        let screen = preferredScreen(forPoint: probePt)
         guard let vf = screen?.visibleFrame else {
             return NSRect(x: 200, y: 200, width: LayoutConst.modalWidth, height: LayoutConst.modalHeight)
         }
@@ -1021,8 +1241,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     }
 
     private func savePetOrigin() {
+        guard edgePeekSide == nil else { return }
         let defaults = UserDefaults.standard
-        defaults.set(Double(petPanel.frame.origin.x), forKey: DefaultsKey.petOriginX)
+        let normalizedX = petPanel.frame.midX + petStageShiftX - collapsedPetSize().width / 2.0
+        defaults.set(Double(normalizedX), forKey: DefaultsKey.petOriginX)
         defaults.set(Double(petPanel.frame.origin.y), forKey: DefaultsKey.petOriginY)
     }
 
@@ -1264,8 +1486,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         if webView === petWebView {
             isPetLoaded = true
             lastSuspendedSent = nil
+            lastSyncedEdgeLayoutSig = ""
             syncActivitySuspensionState()
+            syncWebViewEdgeLayout(force: true)
             updatePetPanelClickThrough()
+            scheduleEdgePeekIdleTimer()
         } else if webView === modalWebView {
             isModalLoaded = true
             modalWindow.invalidateShadow()
@@ -1294,20 +1519,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         }
     }
 
+    private func decodeRectList(_ raw: Any?) -> [NSRect] {
+        guard let items = raw as? [[String: Any]] else { return [] }
+        return items.compactMap { item in
+            guard let x = (item["x"] as? NSNumber)?.doubleValue,
+                  let y = (item["y"] as? NSNumber)?.doubleValue,
+                  let w = (item["width"] as? NSNumber)?.doubleValue,
+                  let h = (item["height"] as? NSNumber)?.doubleValue,
+                  w > 0, h > 0 else {
+                return nil
+            }
+            return NSRect(x: x, y: y, width: w, height: h)
+        }
+    }
+
     private func parseHitRects(from payload: [String: Any]) {
+        if let vwNum = payload["viewportWidth"] as? NSNumber {
+            jsViewportWidth = max(0, CGFloat(vwNum.doubleValue))
+        }
         if let vhNum = payload["viewportHeight"] as? NSNumber {
             jsViewportHeight = max(0, CGFloat(vhNum.doubleValue))
         }
-        if let rawRects = payload["hitRects"] as? [[String: Any]] {
-            jsHitRects = rawRects.compactMap { item in
-                guard let x = (item["x"] as? NSNumber)?.doubleValue,
-                      let y = (item["y"] as? NSNumber)?.doubleValue,
-                      let w = (item["width"] as? NSNumber)?.doubleValue,
-                      let h = (item["height"] as? NSNumber)?.doubleValue,
-                      w > 0, h > 0 else {
-                    return nil
-                }
-                return NSRect(x: x, y: y, width: w, height: h)
+        if payload["hitRects"] != nil {
+            jsHitRects = decodeRectList(payload["hitRects"])
+        }
+        if payload["dragRects"] != nil {
+            jsDragRects = decodeRectList(payload["dragRects"])
+        }
+        if payload["noDragRects"] != nil {
+            jsNoDragRects = decodeRectList(payload["noDragRects"])
+        }
+        if let sb = payload["spriteBounds"] as? [String: Any],
+           let x = (sb["x"] as? NSNumber)?.doubleValue,
+           let y = (sb["y"] as? NSNumber)?.doubleValue,
+           let w = (sb["width"] as? NSNumber)?.doubleValue,
+           let h = (sb["height"] as? NSNumber)?.doubleValue,
+           w > 0, h > 0 {
+            jsSpriteBounds = NSRect(x: x, y: y, width: w, height: h)
+            hasDedicatedPeekSprite = (sb["hasDedicatedPeek"] as? Bool) ?? false
+            if let pb = sb["peekBounds"] as? [String: Any] {
+                jsPeekRightBezelX = (pb["rightEdgeBezelX"] as? NSNumber).map { CGFloat($0.doubleValue) }
+                jsPeekLeftBezelX = (pb["leftEdgeBezelX"] as? NSNumber).map { CGFloat($0.doubleValue) }
+                jsPeekVisibleHeadWidth = (pb["visibleHeadWidth"] as? NSNumber).map { CGFloat($0.doubleValue) }
+            } else {
+                jsPeekRightBezelX = nil
+                jsPeekLeftBezelX = nil
+                jsPeekVisibleHeadWidth = nil
             }
         }
     }
@@ -1316,10 +1573,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         switch action {
         case "setPopoverOpen":
             let isOpen = (payload["open"] as? Bool) ?? false
+            if isOpen && (edgePeekSide != nil || isApproachingEdgePeek) {
+                exitEdgePeek(animated: false)
+            }
             petPanel.isPopoverExpanded = isOpen
             parseHitRects(from: payload)
             if isOpen {
                 notifyStepStop()
+                edgePeekIdleTimer?.invalidate()
+                edgePeekIdleTimer = nil
             }
             if let scaleNum = payload["scale"] as? NSNumber {
                 petScale = max(0.6, min(1.6, CGFloat(scaleNum.doubleValue)))
@@ -1327,20 +1589,61 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             let defaultHeight = isOpen ? LayoutConst.petDefaultPopoverHeight : collapsedPetSize().height
             let requestedHeight = (payload["height"] as? NSNumber).map { CGFloat($0.doubleValue) } ?? defaultHeight
             let targetWidth = isOpen ? LayoutConst.petExpandedWidth : collapsedPetSize().width
-            resizePetPanelKeepingBottomOrigin(targetWidth: targetWidth, requestedHeight: requestedHeight)
+            if edgePeekSide == nil {
+                resizePetPanelKeepingBottomOrigin(targetWidth: targetWidth, requestedHeight: requestedHeight)
+            }
+            syncWebViewEdgeLayout(force: true)
             updatePetPanelClickThrough()
+            if !isOpen {
+                scheduleEdgePeekIdleTimer()
+            }
 
         case "updateHitRects":
             parseHitRects(from: payload)
+            if let side = edgePeekSide, edgePeekAnimTimer == nil,
+               let screen = preferredScreen(forPoint: NSPoint(x: petPanel.frame.midX, y: petPanel.frame.midY)) {
+                let updatedOrigin = peekTargetOrigin(for: side, size: petPanel.frame.size, on: screen)
+                petPanel.setFrameOrigin(updatedOrigin)
+            }
+            syncWebViewEdgeLayout()
             updatePetPanelClickThrough()
+
+        case "petActivity":
+            if edgePeekSide == nil {
+                scheduleEdgePeekIdleTimer()
+            }
+
+        case "setCuriousPeek":
+            let nextCurious = (payload["curious"] as? Bool) ?? false
+            if let dedicated = payload["hasDedicatedPeek"] as? Bool {
+                hasDedicatedPeekSprite = dedicated
+            }
+            if nextCurious != isCuriousPeek {
+                isCuriousPeek = nextCurious
+                if let side = edgePeekSide, edgePeekAnimTimer == nil,
+                   let screen = preferredScreen(forPoint: NSPoint(x: petPanel.frame.midX, y: petPanel.frame.midY)) {
+                    let nextOrigin = peekTargetOrigin(for: side, size: petPanel.frame.size, on: screen)
+                    animatePanelOrigin(to: nextOrigin, duration: 0.22, overshoot: 0.0, completion: nil)
+                }
+            }
+
+        case "enterEdgePeek":
+            let side = (payload["side"] as? String) ?? "right"
+            collapsePetPopoverAtomically()
+            let screen = preferredScreen(forPoint: NSPoint(x: petPanel.frame.midX + petStageShiftX, y: petPanel.frame.midY))
+            enterEdgePeekImmediatelyOrSlide(side: side, on: screen)
+
+        case "exitEdgePeek":
+            exitEdgePeek(animated: true)
 
         case "resizePet":
             if let scaleNum = payload["scale"] as? NSNumber {
                 petScale = max(0.6, min(1.6, CGFloat(scaleNum.doubleValue)))
             }
-            if !petPanel.isPopoverExpanded {
+            if !petPanel.isPopoverExpanded && edgePeekSide == nil {
                 let sz = collapsedPetSize()
                 resizePetPanelKeepingBottomOrigin(targetWidth: sz.width, requestedHeight: sz.height)
+                syncWebViewEdgeLayout(force: true)
                 updatePetPanelClickThrough()
             }
 
@@ -1363,13 +1666,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             var frame = petPanel.frame
             frame.origin.x += dx
             frame.origin.y -= dy
-            let screen = preferredScreen(forPoint: NSPoint(x: frame.midX, y: frame.midY))
+            let screen = preferredScreen(forPoint: NSPoint(x: frame.midX + petStageShiftX, y: frame.midY))
             frame = clampedFrame(frame, within: screen)
             petPanel.setFrameOrigin(frame.origin)
+            syncWebViewEdgeLayout()
 
         case "dragEnd":
             savePetOrigin()
+            syncWebViewEdgeLayout()
             updatePetPanelClickThrough()
+            scheduleEdgePeekIdleTimer()
 
         case "openModal":
             let view = (payload["view"] as? String) ?? "overview"
@@ -1422,28 +1728,66 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         }
     }
 
+    private func syncWebViewEdgeLayout(force: Bool = false) {
+        guard isPetLoaded, let panel = petPanel else { return }
+        let pf = panel.frame
+        let probePt = NSPoint(x: pf.midX + petStageShiftX, y: pf.minY + min(pf.height * 0.5, 110.0))
+        let screen = preferredScreen(forPoint: probePt)
+        let vf = screen?.visibleFrame ?? pf
+        let visLeft = max(4.0, (vf.minX + 6.0) - pf.minX)
+        let visRight = min(pf.width - 4.0, (vf.maxX - 6.0) - pf.minX)
+        let sig = String(format: "%.1f|%.1f|%.1f", Double(petStageShiftX), Double(visLeft), Double(visRight))
+        guard force || sig != lastSyncedEdgeLayoutSig else { return }
+        lastSyncedEdgeLayoutSig = sig
+        let script = String(
+            format: "window.__agySyncEdgeLayout?.(%.1f, %.1f, %.1f)",
+            Double(petStageShiftX),
+            Double(visLeft),
+            Double(visRight)
+        )
+        petWebView.evaluateJavaScript(script, completionHandler: nil)
+    }
+
     private func resizePetPanelKeepingBottomOrigin(targetWidth: CGFloat? = nil, requestedHeight: CGFloat) {
         var frame = petPanel.frame
-        let oldWidth = frame.size.width
-        let newWidth = targetWidth ?? oldWidth
-        let screen = preferredScreen(forPoint: NSPoint(x: frame.midX, y: frame.minY))
+        let anchorPetScreenX = frame.midX + petStageShiftX
+        let newWidth = ceil(targetWidth ?? frame.size.width)
+        let screen = preferredScreen(forPoint: NSPoint(x: anchorPetScreenX, y: frame.minY + 90.0))
+        let sp = unshiftedSpriteRectInPanel(forSize: NSSize(width: newWidth, height: requestedHeight))
+
         let maxScreenHeight: CGFloat
         if let vf = screen?.visibleFrame {
-            maxScreenHeight = max(LayoutConst.petCollapsedBaseHeight, min(vf.height, vf.maxY - frame.origin.y))
+            maxScreenHeight = max(LayoutConst.petCollapsedBaseHeight, min(vf.height, vf.maxY - max(vf.minY - sp.minY, frame.origin.y)))
         } else {
             maxScreenHeight = 640
         }
-        let targetHeight = min(max(requestedHeight, LayoutConst.petMinHeight), maxScreenHeight)
-        frame.origin.x -= (newWidth - oldWidth) / 2
-        frame.size.width = ceil(newWidth)
-        frame.size.height = ceil(targetHeight)
-        if let vf = screen?.visibleFrame {
-            frame.origin.x = min(max(frame.origin.x, vf.minX), max(vf.minX, vf.maxX - frame.size.width))
+        let targetHeight = ceil(min(max(requestedHeight, LayoutConst.petMinHeight), maxScreenHeight))
+        let idealOriginX = anchorPetScreenX - newWidth / 2.0
+
+        frame.size = NSSize(width: newWidth, height: targetHeight)
+        frame.origin.x = idealOriginX
+
+        if petPanel.isPopoverExpanded, let vf = screen?.visibleFrame {
+            // Keep #quotaPopover 100% inside visibleFrame while shifting .pet-stage so the pet stays anchored!
+            let popMargin = max(0.0, (newWidth - LayoutConst.petPopoverCardWidth) / 2.0)
+            let minX = vf.minX - popMargin
+            let maxX = max(minX, vf.maxX - newWidth + popMargin)
+            let clampedX = min(max(idealOriginX, minX), maxX)
+            let maxShift = max(0.0, (newWidth - sp.width) / 2.0 - 2.0)
+            petStageShiftX = min(max(anchorPetScreenX - (clampedX + newWidth / 2.0), -maxShift), maxShift)
+            frame.origin.x = clampedX
+            if frame.origin.y + targetHeight > vf.maxY {
+                frame.origin.y = max(vf.minY - sp.minY, vf.maxY - targetHeight)
+            }
+        } else {
+            petStageShiftX = 0
+            frame = clampedFrame(frame, within: screen)
         }
+
         petPanel.setFrame(frame, display: true, animate: false)
     }
 
-    // MARK: - Pet Settings & Smooth Velocity-Eased Roam Engine
+    // MARK: - Pet Settings, Edge-Peek & Smooth Velocity-Eased Roam Engine
 
     private func applyNativePetSettings(_ settings: [String: Any]) {
         if let id = settings["activePetId"] as? String, !id.isEmpty {
@@ -1457,12 +1801,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             let nextScale = max(0.6, min(1.6, CGFloat(scaleNum.doubleValue)))
             if abs(nextScale - petScale) > 0.01 {
                 petScale = nextScale
-                if !petPanel.isPopoverExpanded {
+                if !petPanel.isPopoverExpanded && edgePeekSide == nil {
                     let sz = collapsedPetSize()
                     resizePetPanelKeepingBottomOrigin(targetWidth: sz.width, requestedHeight: sz.height)
+                    syncWebViewEdgeLayout(force: true)
                     updatePetPanelClickThrough()
                 }
             }
+        }
+        if let ep = settings["edgePeekEnabled"] as? Bool {
+            edgePeekEnabled = ep
+            if !ep && (edgePeekSide != nil || isApproachingEdgePeek) {
+                exitEdgePeek(animated: true)
+            } else {
+                scheduleEdgePeekIdleTimer()
+            }
+        }
+        if let secNum = settings["edgePeekIdleSec"] as? NSNumber {
+            edgePeekIdleSec = max(5.0, min(600.0, secNum.doubleValue))
+            scheduleEdgePeekIdleTimer()
         }
         if let top = settings["alwaysOnTop"] as? Bool {
             setAlwaysOnTop(top)
@@ -1471,6 +1828,395 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             setRoamEnabled(roam)
         }
         refreshTrayMenu()
+    }
+
+    // MARK: - Edge-Peek ("Hide in Border & Poke Little Head Out") Engine
+
+    private func stopEdgePeekTimers() {
+        edgePeekIdleTimer?.invalidate()
+        edgePeekIdleTimer = nil
+        edgePeekAnimTimer?.invalidate()
+        edgePeekAnimTimer = nil
+        if isApproachingEdgePeek {
+            isApproachingEdgePeek = false
+            notifyStepStop()
+        }
+    }
+
+    private func cancelEdgePeekApproach() {
+        guard isApproachingEdgePeek else { return }
+        edgePeekAnimTimer?.invalidate()
+        edgePeekAnimTimer = nil
+        isApproachingEdgePeek = false
+        edgePeekApproachSpeed = 0
+        notifyStepStop()
+        refreshTrayMenu()
+        if roamEnabled && edgePeekSide == nil {
+            scheduleNextRoamLeg(afterDelay: 1.5)
+        }
+    }
+
+    private func scheduleEdgePeekIdleTimer() {
+        edgePeekIdleTimer?.invalidate()
+        edgePeekIdleTimer = nil
+        guard edgePeekEnabled,
+              edgePeekSide == nil,
+              !isApproachingEdgePeek,
+              !shouldSuspendPetActivity,
+              petPanel != nil,
+              !petPanel.isPopoverExpanded,
+              !petPanel.isNativeDragging,
+              !isThrowingPhysics else {
+            return
+        }
+        // One-shot timer: 0 CPU wakeups while waiting for idle timeout!
+        edgePeekIdleTimer = Timer.scheduledTimer(withTimeInterval: edgePeekIdleSec, repeats: false) { [weak self] _ in
+            Task { @MainActor in
+                self?.handleEdgePeekIdleTimeoutFired()
+            }
+        }
+    }
+
+    private func handleEdgePeekIdleTimeoutFired() {
+        edgePeekIdleTimer = nil
+        guard edgePeekEnabled,
+              edgePeekSide == nil,
+              !isApproachingEdgePeek,
+              !shouldSuspendPetActivity,
+              !petPanel.isPopoverExpanded,
+              !petPanel.isNativeDragging,
+              !isThrowingPhysics else {
+            return
+        }
+        if primaryStageScreenRect().insetBy(dx: -4, dy: -4).contains(NSEvent.mouseLocation) {
+            scheduleEdgePeekIdleTimer()
+            return
+        }
+        let spriteRect = currentSpriteScreenRect()
+        let screen = preferredScreen(forPoint: NSPoint(x: spriteRect.midX, y: spriteRect.midY))
+        let sf = screen?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let nearestSide = (spriteRect.midX - sf.minX <= sf.maxX - spriteRect.midX) ? "left" : "right"
+        startApproachAndEnterEdgePeek(side: nearestSide)
+    }
+
+    private func flushInsideScreenOrigin(for side: String, size: NSSize, on screen: NSScreen, inset: CGFloat = 0) -> NSPoint {
+        let sf = screen.frame
+        let vf = screen.visibleFrame
+        let sp = unshiftedSpriteRectInPanel(forSize: size)
+        var out = petPanel.frame.origin
+        let minY = vf.minY - sp.minY
+        let maxY = max(minY, vf.maxY - sp.maxY)
+        out.y = min(max(out.y, minY), maxY)
+        switch side {
+        case "left":
+            out.x = sf.minX - sp.minX + inset
+        case "right":
+            out.x = sf.maxX - sp.maxX - inset
+        case "bottom":
+            let minX = vf.minX - sp.minX + 8
+            let maxX = max(minX, vf.maxX - sp.maxX - 8)
+            out.x = min(max(out.x, minX), maxX)
+            out.y = vf.minY - sp.minY + inset
+        default:
+            break
+        }
+        return out
+    }
+
+    private func peekTargetOrigin(for side: String, size: NSSize, on screen: NSScreen) -> NSPoint {
+        let sf = screen.frame
+        let vf = screen.visibleFrame
+        let s = max(0.65, min(1.6, petScale))
+        let curiousNudge: CGFloat = isCuriousPeek ? 8.0 : 0.0
+        let sp = unshiftedSpriteRectInPanel(forSize: size)
+
+        var y = petPanel.frame.origin.y
+        let minSideY = vf.minY - sp.minY + 10.0
+        let maxSideY = max(minSideY, vf.maxY - sp.maxY - 12.0)
+        y = min(max(y, minSideY), maxSideY)
+
+        switch side {
+        case "right":
+            if hasDedicatedPeekSprite {
+                // peek.png is anchored flush at x=384 (bezelAnchorInPanel): paws grip 0pt flush on sf.maxX (~60.5pt visible),
+                // and curious +8pt lean is anchored at x=384 in CSS so gripping paws never detach from the bezel!
+                let bezelAnchorInPanel = jsPeekRightBezelX ?? ((size.width + 184.0 * s) / 2.0)
+                return NSPoint(x: round(sf.maxX - bezelAnchorInPanel), y: round(y))
+            } else {
+                let tiltedTipInPanel = size.width * 0.5 - 36.0 * s
+                let visiblePts = 56.0 * s + curiousNudge
+                return NSPoint(x: round(sf.maxX - tiltedTipInPanel - visiblePts), y: round(y))
+            }
+
+        case "left":
+            if hasDedicatedPeekSprite {
+                let bezelAnchorInPanel = jsPeekLeftBezelX ?? ((size.width - 184.0 * s) / 2.0)
+                return NSPoint(x: round(sf.minX - bezelAnchorInPanel), y: round(y))
+            } else {
+                let tiltedTipInPanel = size.width * 0.5 + 36.0 * s
+                let visiblePts = 56.0 * s + curiousNudge
+                return NSPoint(x: round(sf.minX - tiltedTipInPanel + visiblePts), y: round(y))
+            }
+
+        case "bottom":
+            let minX = vf.minX - sp.minX + 12.0
+            let maxX = max(minX, vf.maxX - sp.maxX - 12.0)
+            let clampedX = min(max(petPanel.frame.origin.x, minX), maxX)
+            return NSPoint(x: round(clampedX), y: round(vf.minY - 4.0 + curiousNudge))
+
+        default:
+            return petPanel.frame.origin
+        }
+    }
+
+    private func animatePanelOrigin(
+        to target: NSPoint,
+        duration: TimeInterval,
+        overshoot: CGFloat = 0.0,
+        completion: (@MainActor () -> Void)?
+    ) {
+        edgePeekAnimTimer?.invalidate()
+        edgePeekAnimTimer = nil
+        let start = petPanel.frame.origin
+        let dist = hypot(target.x - start.x, target.y - start.y)
+        if dist < 0.8 || duration <= 0.01 {
+            petPanel.setFrameOrigin(target)
+            syncWebViewEdgeLayout()
+            updatePetPanelClickThrough()
+            completion?()
+            return
+        }
+        let t0 = ProcessInfo.processInfo.systemUptime
+        edgePeekAnimTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] timer in
+            Task { @MainActor in
+                guard let self else {
+                    timer.invalidate()
+                    return
+                }
+                let p = min(1.0, max(0.0, (ProcessInfo.processInfo.systemUptime - t0) / duration))
+                let eased: CGFloat
+                if overshoot > 0.01 {
+                    let c1: Double = 1.70158 * Double(overshoot / 5.0)
+                    let c3 = c1 + 1.0
+                    let pm1 = p - 1.0
+                    eased = CGFloat(1.0 + c3 * pm1 * pm1 * pm1 + c1 * pm1 * pm1)
+                } else {
+                    let inv = 1.0 - p
+                    eased = CGFloat(1.0 - inv * inv * inv)
+                }
+                let nx = start.x + (target.x - start.x) * eased
+                let ny = start.y + (target.y - start.y) * eased
+                self.petPanel.setFrameOrigin(NSPoint(x: nx, y: ny))
+                if p >= 1.0 {
+                    timer.invalidate()
+                    self.edgePeekAnimTimer = nil
+                    self.petPanel.setFrameOrigin(target)
+                    self.syncWebViewEdgeLayout()
+                    self.updatePetPanelClickThrough()
+                    completion?()
+                }
+            }
+        }
+    }
+
+    private func enterEdgePeekImmediatelyOrSlide(side: String, on maybeScreen: NSScreen?) {
+        let normSide = ["left", "right", "bottom"].contains(side) ? side : "right"
+        stopRoamTimers()
+        stopThrowPhysics(notifyLanded: false)
+        edgePeekIdleTimer?.invalidate()
+        edgePeekIdleTimer = nil
+        edgePeekAnimTimer?.invalidate()
+        edgePeekAnimTimer = nil
+        isApproachingEdgePeek = false
+        petStageShiftX = 0
+        notifyStepStop()
+
+        guard let screen = maybeScreen ?? preferredScreen(forPoint: NSPoint(x: petPanel.frame.midX, y: petPanel.frame.midY)) else {
+            return
+        }
+
+        edgePeekSide = normSide
+        refreshTrayMenu()
+        if isPetLoaded {
+            petWebView.evaluateJavaScript("window.__agySetEdgePeekState?.('\(normSide)', 'peeking')", completionHandler: nil)
+        }
+        let target = peekTargetOrigin(for: normSide, size: petPanel.frame.size, on: screen)
+        animatePanelOrigin(to: target, duration: 0.26, overshoot: 0.0) { [weak self] in
+            self?.updatePetPanelClickThrough()
+        }
+    }
+
+    private func startApproachAndEnterEdgePeek(side: String) {
+        let normSide = ["left", "right", "bottom"].contains(side) ? side : "right"
+        guard !shouldSuspendPetActivity else { return }
+        collapsePetPopoverAtomically()
+        stopRoamTimers()
+        stopThrowPhysics(notifyLanded: false)
+        edgePeekIdleTimer?.invalidate()
+        edgePeekIdleTimer = nil
+        edgePeekAnimTimer?.invalidate()
+        edgePeekAnimTimer = nil
+        petStageShiftX = 0
+
+        let spriteRect = currentSpriteScreenRect()
+        guard let screen = preferredScreen(forPoint: NSPoint(x: spriteRect.midX, y: spriteRect.midY)) else { return }
+
+        if normSide == "bottom" {
+            enterEdgePeekImmediatelyOrSlide(side: "bottom", on: screen)
+            return
+        }
+
+        let borderOrigin = flushInsideScreenOrigin(for: normSide, size: petPanel.frame.size, on: screen, inset: 0)
+        let totalDist = abs(borderOrigin.x - petPanel.frame.origin.x)
+        if totalDist <= 10.0 {
+            enterEdgePeekImmediatelyOrSlide(side: normSide, on: screen)
+            return
+        }
+
+        isApproachingEdgePeek = true
+        edgePeekApproachSpeed = 0
+        edgePeekLastTickTime = ProcessInfo.processInfo.systemUptime
+        refreshTrayMenu()
+
+        let dir: CGFloat = borderOrigin.x >= petPanel.frame.origin.x ? 1.0 : -1.0
+        let dirInt = dir >= 0 ? 1 : -1
+        if isPetLoaded {
+            lastWalkNotifiedDir = dirInt
+            petWebView.evaluateJavaScript("window.__agyNativeWalk?.(\(dirInt))", completionHandler: nil)
+        }
+
+        // Trot smoothly to the nearest border using velocity-coupled walk* gait, then slide into bezel!
+        let cruiseSpeed = min(220.0, max(92.0, totalDist / 2.6))
+        edgePeekAnimTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.stepEdgePeekApproach(
+                    side: normSide,
+                    borderOrigin: borderOrigin,
+                    cruiseSpeed: cruiseSpeed,
+                    dir: dir,
+                    dirInt: dirInt
+                )
+            }
+        }
+    }
+
+    private func stepEdgePeekApproach(
+        side: String,
+        borderOrigin: NSPoint,
+        cruiseSpeed: CGFloat,
+        dir: CGFloat,
+        dirInt: Int
+    ) {
+        guard isApproachingEdgePeek, !shouldSuspendPetActivity, !petPanel.isPopoverExpanded else {
+            cancelEdgePeekApproach()
+            return
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        let dt = CGFloat(min(0.04, max(0.004, now - edgePeekLastTickTime)))
+        edgePeekLastTickTime = now
+
+        let curOrigin = petPanel.frame.origin
+        let rem = abs(borderOrigin.x - curOrigin.x)
+        let decel = min(1.0, max(0.32, rem / 36.0))
+        let desiredSpeed = cruiseSpeed * decel
+        let blend = CGFloat(1.0 - exp(-12.0 * Double(dt)))
+        edgePeekApproachSpeed += (desiredSpeed - edgePeekApproachSpeed) * blend
+
+        let stepMag = min(rem, edgePeekApproachSpeed * dt)
+        let dx = dir * stepMag
+        let nextX = curOrigin.x + dx
+        let nextY = curOrigin.y + (borderOrigin.y - curOrigin.y) * CGFloat(1.0 - exp(-6.0 * Double(dt)))
+        petPanel.setFrameOrigin(NSPoint(x: nextX, y: nextY))
+
+        if isPetLoaded {
+            let vx = dir * edgePeekApproachSpeed
+            let script = String(format: "window.__agyNativeStep?.(%.3f, %.2f, %d)", Double(dx), Double(vx), dirInt)
+            petWebView.evaluateJavaScript(script, completionHandler: nil)
+        }
+
+        if abs(borderOrigin.x - nextX) <= 2.0 {
+            edgePeekAnimTimer?.invalidate()
+            edgePeekAnimTimer = nil
+            isApproachingEdgePeek = false
+            notifyStepStop()
+            let screen = preferredScreen(forPoint: NSPoint(x: petPanel.frame.midX, y: petPanel.frame.midY))
+            enterEdgePeekImmediatelyOrSlide(side: side, on: screen)
+        }
+    }
+
+    private func detachFromEdgePeekForDrag() {
+        edgePeekAnimTimer?.invalidate()
+        edgePeekAnimTimer = nil
+        edgePeekIdleTimer?.invalidate()
+        edgePeekIdleTimer = nil
+        isApproachingEdgePeek = false
+        edgePeekSide = nil
+        refreshTrayMenu()
+        if isPetLoaded {
+            petWebView.evaluateJavaScript("window.__agySetEdgePeekState?.(null, 'drag')", completionHandler: nil)
+        }
+    }
+
+    private func exitEdgePeek(animated: Bool) {
+        let prevSide = edgePeekSide
+        edgePeekAnimTimer?.invalidate()
+        edgePeekAnimTimer = nil
+        isApproachingEdgePeek = false
+        edgePeekSide = nil
+        notifyStepStop()
+        refreshTrayMenu()
+
+        guard let side = prevSide else {
+            scheduleEdgePeekIdleTimer()
+            return
+        }
+
+        if isPetLoaded {
+            let phase = animated ? "popout" : "instant"
+            petWebView.evaluateJavaScript("window.__agySetEdgePeekState?.(null, '\(phase)')", completionHandler: nil)
+        }
+
+        guard let screen = preferredScreen(forPoint: NSPoint(x: petPanel.frame.midX, y: petPanel.frame.midY)) else {
+            scheduleEdgePeekIdleTimer()
+            return
+        }
+
+        let target = flushInsideScreenOrigin(for: side, size: petPanel.frame.size, on: screen, inset: 6.0)
+        if animated {
+            // 260ms bouncy pop-out spring hop back inside screen edge!
+            animatePanelOrigin(to: target, duration: 0.26, overshoot: 5.0) { [weak self] in
+                guard let self else { return }
+                self.savePetOrigin()
+                self.scheduleEdgePeekIdleTimer()
+                if self.roamEnabled {
+                    self.scheduleNextRoamLeg(afterDelay: 3.0)
+                }
+            }
+        } else {
+            petPanel.setFrameOrigin(target)
+            savePetOrigin()
+            syncWebViewEdgeLayout(force: true)
+            updatePetPanelClickThrough()
+            scheduleEdgePeekIdleTimer()
+        }
+    }
+
+    @objc private func triggerEdgePeekNow() {
+        collapsePetPopoverAtomically()
+        if !petPanel.isVisible {
+            petPanel.orderFrontRegardless()
+            isPetPanelOccluded = false
+            syncActivitySuspensionState()
+        }
+        if edgePeekSide != nil || isApproachingEdgePeek {
+            exitEdgePeek(animated: true)
+            return
+        }
+        let spriteRect = currentSpriteScreenRect()
+        let screen = preferredScreen(forPoint: NSPoint(x: spriteRect.midX, y: spriteRect.midY))
+        let sf = screen?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let side = (spriteRect.midX - sf.minX <= sf.maxX - spriteRect.midX) ? "left" : "right"
+        startApproachAndEnterEdgePeek(side: side)
     }
 
     private func setAlwaysOnTop(_ enabled: Bool) {
@@ -1556,6 +2302,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
     private func stepRoam() {
         guard roamEnabled,
+              edgePeekSide == nil,
+              !isApproachingEdgePeek,
               !shouldSuspendPetActivity,
               !petPanel.isPopoverExpanded,
               !petPanel.isNativeDragging,
@@ -1602,14 +2350,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         }
 
         var frame = petPanel.frame
-        let screen = preferredScreen(forPoint: NSPoint(x: frame.midX, y: frame.minY))
+        let sp = unshiftedSpriteRectInPanel(forSize: frame.size)
+        let screen = preferredScreen(forPoint: NSPoint(x: frame.midX, y: frame.minY + sp.midY))
         guard let vf = screen?.visibleFrame else { return }
 
         var vx = roamDirection * roamCurrentSpeed
         var dx = vx * CGFloat(dt)
         var nextX = frame.origin.x + dx
-        let minX = vf.minX + 8
-        let maxX = max(minX, vf.maxX - frame.width - 8)
+        let minX = vf.minX - sp.minX + 4
+        let maxX = max(minX, vf.maxX - sp.maxX - 4)
 
         if nextX <= minX {
             dx = minX - frame.origin.x
@@ -1623,13 +2372,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             vx = roamDirection * roamCurrentSpeed
         }
 
-        let targetY = vf.minY + 4
+        let targetY = vf.minY - sp.minY
         let nextY = abs(frame.origin.y - targetY) > 1.5
             ? frame.origin.y + (targetY - frame.origin.y) * CGFloat(1.0 - exp(-8.0 * dt))
             : targetY
 
         frame.origin = NSPoint(x: nextX, y: nextY)
         petPanel.setFrameOrigin(frame.origin)
+        syncWebViewEdgeLayout()
 
         let dirInt = roamDirection >= 0 ? 1 : -1
         if isPetLoaded {
@@ -1807,6 +2557,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
     @objc private func handleFeedTreat() {
         collapsePetPopoverAtomically()
+        if edgePeekSide != nil || isApproachingEdgePeek {
+            exitEdgePeek(animated: true)
+        }
         if !petPanel.isVisible {
             petPanel.orderFrontRegardless()
             syncActivitySuspensionState()
@@ -1911,6 +2664,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
     @objc private func handleResetPetPosition() {
         stopThrowPhysics(notifyLanded: false)
+        stopEdgePeekTimers()
+        if edgePeekSide != nil {
+            edgePeekSide = nil
+            if isPetLoaded {
+                petWebView.evaluateJavaScript("window.__agySetEdgePeekState?.(null, 'instant')", completionHandler: nil)
+            }
+        }
+        petStageShiftX = 0
         let defaults = UserDefaults.standard
         defaults.removeObject(forKey: DefaultsKey.petOriginX)
         defaults.removeObject(forKey: DefaultsKey.petOriginY)
@@ -1923,7 +2684,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         petPanel.orderFrontRegardless()
         isPetPanelOccluded = false
         syncActivitySuspensionState()
+        syncWebViewEdgeLayout(force: true)
         updatePetPanelClickThrough()
+        refreshTrayMenu()
     }
 
     @objc private func handleQuitApp() {

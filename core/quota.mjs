@@ -115,21 +115,70 @@ export function formatResetIn(diffMs) {
   return `${mins}m`;
 }
 
-function parseDurationTextMs(text) {
-  if (typeof text !== "string" || !text.trim()) return null;
+/**
+ * Parse official View Usage duration strings ("3h 6m", "5d 12h", "2h45m", "45m",
+ * "Resets in 5d 20h", "5天12小时", "3:06") or plain decimal hours into milliseconds.
+ */
+export function parseResetDurationInput(val) {
+  if (typeof val === "number") {
+    return Number.isFinite(val) && val > 0 ? Math.round(val * 3600_000) : null;
+  }
+  if (typeof val !== "string") return null;
+  const trimmed = val.trim();
+  if (!trimmed) return null;
+
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    const hours = Number(trimmed);
+    return Number.isFinite(hours) && hours > 0 ? Math.round(hours * 3600_000) : null;
+  }
+
+  const colonMatch = trimmed.match(/^(\d+):(\d{1,2})$/);
+  if (colonMatch) {
+    const h = Number(colonMatch[1]);
+    const m = Number(colonMatch[2]);
+    const ms = h * 3600_000 + m * 60_000;
+    return ms > 0 ? Math.round(ms) : null;
+  }
+
   let totalMs = 0;
   let matched = false;
-  const regex = /(\d+(?:\.\d+)?)\s*(d|天|h|小时|hr|hrs|m|分|分钟|min|mins)\b/gi;
+  const unitRe =
+    /(\d+(?:\.\d+)?)\s*(days|day|d|hours|hour|hrs|hr|h|minutes|minute|mins|min|m|seconds|second|secs|sec|s|天|日|小时|时|分钟|分|秒)(?![a-zA-Z])/gi;
   let match;
-  while ((match = regex.exec(text)) !== null) {
+  while ((match = unitRe.exec(trimmed)) !== null) {
     matched = true;
-    const val = Number(match[1]);
+    const num = Number(match[1]);
     const unit = match[2].toLowerCase();
-    if (unit === "d" || unit === "天") totalMs += val * 86400_000;
-    else if (unit === "h" || unit === "小时" || unit === "hr" || unit === "hrs") totalMs += val * 3600_000;
-    else totalMs += val * 60_000;
+    if (unit === "d" || unit === "day" || unit === "days" || unit === "天" || unit === "日") {
+      totalMs += num * 86400_000;
+    } else if (
+      unit === "h" ||
+      unit === "hr" ||
+      unit === "hrs" ||
+      unit === "hour" ||
+      unit === "hours" ||
+      unit === "小时" ||
+      unit === "时"
+    ) {
+      totalMs += num * 3600_000;
+    } else if (
+      unit === "s" ||
+      unit === "sec" ||
+      unit === "secs" ||
+      unit === "second" ||
+      unit === "seconds" ||
+      unit === "秒"
+    ) {
+      totalMs += num * 1000;
+    } else {
+      totalMs += num * 60_000;
+    }
   }
-  return matched ? Math.round(totalMs) : null;
+  return matched && totalMs > 0 ? Math.round(totalMs) : null;
+}
+
+function parseDurationTextMs(text) {
+  return parseResetDurationInput(text);
 }
 
 function resolveResetAtIso(input, nowMs, defaultWindowMs) {
@@ -139,20 +188,34 @@ function resolveResetAtIso(input, nowMs, defaultWindowMs) {
       return new Date(ms).toISOString();
     }
   }
-  if (Number.isFinite(Number(input?.resetInMinutes)) && input.resetInMinutes !== "" && input.resetInMinutes !== null) {
-    return new Date(nowMs + Math.max(1, Number(input.resetInMinutes)) * 60_000).toISOString();
-  }
-  if (Number.isFinite(Number(input?.resetInHours)) && input.resetInHours !== "" && input.resetInHours !== null) {
-    return new Date(nowMs + Math.max(0.02, Number(input.resetInHours)) * 3600_000).toISOString();
-  }
-  if (Number.isFinite(Number(input?.resetInDays)) && input.resetInDays !== "" && input.resetInDays !== null) {
-    return new Date(nowMs + Math.max(0.01, Number(input.resetInDays)) * 86400_000).toISOString();
-  }
-  if (typeof input?.resetInText === "string") {
-    const parsedMs = parseDurationTextMs(input.resetInText);
+  if (typeof input?.resetInText === "string" && input.resetInText.trim()) {
+    const parsedMs = parseResetDurationInput(input.resetInText);
     if (parsedMs !== null && parsedMs > 0) {
       return new Date(nowMs + parsedMs).toISOString();
     }
+  }
+  if (input?.resetIn !== undefined && input?.resetIn !== null && input?.resetIn !== "") {
+    const parsedMs = parseResetDurationInput(input.resetIn);
+    if (parsedMs !== null && parsedMs > 0) {
+      return new Date(nowMs + parsedMs).toISOString();
+    }
+  }
+  if (Number.isFinite(Number(input?.resetInMinutes)) && input.resetInMinutes !== "" && input.resetInMinutes !== null) {
+    return new Date(nowMs + Math.max(1, Number(input.resetInMinutes)) * 60_000).toISOString();
+  }
+  if (input?.resetInHours !== undefined && input?.resetInHours !== null && input?.resetInHours !== "") {
+    if (typeof input.resetInHours === "string" && !/^\d+(?:\.\d+)?$/.test(input.resetInHours.trim())) {
+      const parsedMs = parseResetDurationInput(input.resetInHours);
+      if (parsedMs !== null && parsedMs > 0) {
+        return new Date(nowMs + parsedMs).toISOString();
+      }
+    }
+    if (Number.isFinite(Number(input.resetInHours))) {
+      return new Date(nowMs + Math.max(0.02, Number(input.resetInHours)) * 3600_000).toISOString();
+    }
+  }
+  if (Number.isFinite(Number(input?.resetInDays)) && input.resetInDays !== "" && input.resetInDays !== null) {
+    return new Date(nowMs + Math.max(0.01, Number(input?.resetInDays)) * 86400_000).toISOString();
   }
   return new Date(nowMs + defaultWindowMs).toISOString();
 }
@@ -309,9 +372,16 @@ function normalizeSnapshotWindow(winRaw, defaultBudget, defaultBudgetUsd, nowMs,
 
   const resetMs = winRaw.resetAt ? Date.parse(winRaw.resetAt) : NaN;
   const hasValidResetAt = Number.isFinite(resetMs) && resetMs > 0;
-  const resetAt = hasValidResetAt
-    ? new Date(resetMs).toISOString()
-    : new Date(nowMs + defaultWindowMs).toISOString();
+  const parsedTextMs =
+    !hasValidResetAt && typeof winRaw.resetInText === "string"
+      ? parseResetDurationInput(winRaw.resetInText)
+      : null;
+  const effectiveResetMs = hasValidResetAt
+    ? resetMs
+    : parsedTextMs !== null && parsedTextMs > 0
+      ? nowMs + parsedTextMs
+      : nowMs + defaultWindowMs;
+  const resetAt = new Date(effectiveResetMs).toISOString();
   const resetInText = hasValidResetAt
     ? formatResetIn(resetMs - nowMs)
     : typeof winRaw.resetInText === "string" && winRaw.resetInText.trim()
@@ -450,6 +520,50 @@ function evaluateRollingBudgetWindow(poolTurns, winConfig, windowMs, windowLabel
   };
 }
 
+/**
+ * Advance an expired 5h quota window by anchoring each new 5h cycle to the
+ * earliest pool turn timestamp >= the previous cycle's expiration.
+ * If no turn has occurred since expiration, the pool stays at 100% waiting for the first turn.
+ */
+export function rollForwardFiveHourWindow(
+  poolTurns,
+  expiredResetMs,
+  nowMs,
+  windowMs = FIVE_HOUR_MS
+) {
+  const postResetTimes = [];
+  if (Array.isArray(poolTurns)) {
+    for (const t of poolTurns) {
+      const ts = Number(t?.createdAtMs);
+      if (Number.isFinite(ts) && ts >= expiredResetMs && ts <= nowMs) {
+        postResetTimes.push(ts);
+      }
+    }
+  }
+  postResetTimes.sort((a, b) => a - b);
+
+  let cursorMs = expiredResetMs;
+  for (let i = 0; i < postResetTimes.length; i++) {
+    const tFirst = postResetTimes[i];
+    if (tFirst < cursorMs) continue;
+    const candidateEndMs = tFirst + windowMs;
+    if (candidateEndMs > nowMs) {
+      return {
+        waitingForFirstTurn: false,
+        windowStartMs: tFirst,
+        resetMs: candidateEndMs,
+      };
+    }
+    cursorMs = candidateEndMs;
+  }
+
+  return {
+    waitingForFirstTurn: true,
+    windowStartMs: cursorMs,
+    resetMs: nowMs + windowMs,
+  };
+}
+
 function evaluateCalibratedWindow(
   poolTurns,
   winConfig,
@@ -499,26 +613,42 @@ function evaluateCalibratedWindow(
   let effectiveAnchorMs = rawAnchorMs;
   let effectiveBaseRemaining = clamp(winConfig.remainingPct, 0, 100);
   let effectiveResetMs = rawResetMs;
+  let rolledOverFiveHour = false;
+  let waitingForFirstTurn = false;
 
   // Auto-reset whenever the calibrated resetAt boundary has passed.
   if (nowMs >= effectiveResetMs) {
-    let cycleStartMs = effectiveResetMs;
-    let nextResetMs = effectiveResetMs + windowMs;
-    while (nextResetMs <= nowMs) {
-      cycleStartMs = nextResetMs;
-      nextResetMs += windowMs;
+    if (windowMs === FIVE_HOUR_MS) {
+      const rolled = rollForwardFiveHourWindow(poolTurns, effectiveResetMs, nowMs, windowMs);
+      rolledOverFiveHour = true;
+      waitingForFirstTurn = rolled.waitingForFirstTurn;
+      effectiveAnchorMs = rolled.windowStartMs;
+      effectiveBaseRemaining = 100;
+      effectiveResetMs = rolled.resetMs;
+    } else {
+      let cycleStartMs = effectiveResetMs;
+      let nextResetMs = effectiveResetMs + windowMs;
+      while (nextResetMs <= nowMs) {
+        cycleStartMs = nextResetMs;
+        nextResetMs += windowMs;
+      }
+      effectiveAnchorMs = cycleStartMs;
+      effectiveBaseRemaining = 100;
+      effectiveResetMs = nextResetMs;
     }
-    effectiveAnchorMs = cycleStartMs;
-    effectiveBaseRemaining = 100;
-    effectiveResetMs = nextResetMs;
   }
 
   let incrementalTokens = 0;
   let incrementalCostUsd = 0;
-  for (const t of poolTurns) {
-    if (t.createdAtMs > effectiveAnchorMs && t.createdAtMs <= nowMs) {
-      incrementalTokens += Math.max(0, Number(t.totalTokens) || 0);
-      incrementalCostUsd += getTurnCostUsd(t, pricingTable);
+  if (!waitingForFirstTurn) {
+    for (const t of poolTurns) {
+      const inSpan = rolledOverFiveHour
+        ? t.createdAtMs >= effectiveAnchorMs && t.createdAtMs <= nowMs
+        : t.createdAtMs > effectiveAnchorMs && t.createdAtMs <= nowMs;
+      if (inSpan) {
+        incrementalTokens += Math.max(0, Number(t.totalTokens) || 0);
+        incrementalCostUsd += getTurnCostUsd(t, pricingTable);
+      }
     }
   }
 
@@ -526,7 +656,9 @@ function evaluateCalibratedWindow(
   const incrementalPct = useTokens
     ? (budgetTokens > 0 ? (incrementalTokens / budgetTokens) * 100 : 0)
     : (effectiveBudgetUsd > 0 ? (incrementalCostUsd / effectiveBudgetUsd) * 100 : 0);
-  const remainingPct = round1(clamp(effectiveBaseRemaining - incrementalPct, 0, 100));
+  const remainingPct = waitingForFirstTurn
+    ? 100
+    : round1(clamp(effectiveBaseRemaining - incrementalPct, 0, 100));
   const usedPct = round1(100 - remainingPct);
   const rolling = measureRollingWindow(poolTurns, windowMs, nowMs, pricingTable);
 
@@ -539,7 +671,8 @@ function evaluateCalibratedWindow(
     budgetTokens,
     budgetUsd: effectiveBudgetUsd,
     calibratedAt: new Date(effectiveAnchorMs).toISOString(),
-    stale: (nowMs - effectiveAnchorMs) > STALE_CALIBRATION_MS,
+    stale: waitingForFirstTurn ? false : (nowMs - effectiveAnchorMs) > STALE_CALIBRATION_MS,
+    waitingForFirstTurn,
     windowLabel,
     resetAt: new Date(effectiveResetMs).toISOString(),
     resetInText: formatResetIn(effectiveResetMs - nowMs),

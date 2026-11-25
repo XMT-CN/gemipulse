@@ -43,6 +43,9 @@ export const DEFAULT_PET_SETTINGS = Object.freeze({
   showPill: false,
   compactPill: false,
   roamEnabled: false,
+  edgePeekEnabled: true,
+  edgePeekIdleSec: 35,
+  restReminderEnabled: true,
   alwaysOnTop: true,
   clickBehavior: "cycle-bubble",
   themeMode: "system",
@@ -259,6 +262,11 @@ function normalizeSettings(raw, configDir = DEFAULT_CONFIG_DIR) {
   }
   const rawTheme = typeof s.themeMode === "string" ? s.themeMode.trim().toLowerCase() : "";
   const themeMode = THEME_MODES.includes(rawTheme) ? rawTheme : DEFAULT_PET_SETTINGS.themeMode;
+  const idleSecNum = Number(s.edgePeekIdleSec);
+  const edgePeekIdleSec =
+    Number.isFinite(idleSecNum) && idleSecNum > 0
+      ? Math.min(600, Math.max(5, Math.round(idleSecNum)))
+      : DEFAULT_PET_SETTINGS.edgePeekIdleSec;
   return {
     activePetId,
     scale:
@@ -278,6 +286,15 @@ function normalizeSettings(raw, configDir = DEFAULT_CONFIG_DIR) {
       typeof s.compactPill === "boolean" ? s.compactPill : DEFAULT_PET_SETTINGS.compactPill,
     roamEnabled:
       typeof s.roamEnabled === "boolean" ? s.roamEnabled : DEFAULT_PET_SETTINGS.roamEnabled,
+    edgePeekEnabled:
+      typeof s.edgePeekEnabled === "boolean"
+        ? s.edgePeekEnabled
+        : DEFAULT_PET_SETTINGS.edgePeekEnabled,
+    edgePeekIdleSec,
+    restReminderEnabled:
+      typeof s.restReminderEnabled === "boolean"
+        ? s.restReminderEnabled
+        : DEFAULT_PET_SETTINGS.restReminderEnabled,
     alwaysOnTop:
       typeof s.alwaysOnTop === "boolean" ? s.alwaysOnTop : DEFAULT_PET_SETTINGS.alwaysOnTop,
     clickBehavior:

@@ -99,11 +99,63 @@
         return ['drag', 'wave', 'cheer', 'happy', 'idle'];
       case 'walk':
         return ['walk1', 'walk', 'walk2', 'idle'];
+      case 'peek':
+        return ['peek', 'idle'];
+      case 'peek_blink':
+        return ['peek_blink', 'peek', 'idle2', 'idle'];
       case 'sleep':
         return ['sleep', 'sit', 'idle'];
       default:
         return [state || 'idle', 'idle'];
     }
+  }
+
+  const alphaBoundsCache = new Map();
+
+  function computeImageAlphaBounds(url) {
+    if (!url) return Promise.resolve(null);
+    if (alphaBoundsCache.has(url)) return Promise.resolve(alphaBoundsCache.get(url));
+    return new Promise((resolve) => {
+      const probe = new Image();
+      probe.crossOrigin = 'anonymous';
+      probe.onload = () => {
+        try {
+          const w = Math.min(128, Math.max(16, probe.naturalWidth || 96));
+          const h = Math.min(128, Math.max(16, probe.naturalHeight || 96));
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d', { willReadFrequently: true });
+          ctx.drawImage(probe, 0, 0, w, h);
+          const data = ctx.getImageData(0, 0, w, h).data;
+          let minX = w, maxX = -1, minY = h, maxY = -1;
+          for (let py = 0; py < h; py++) {
+            for (let px = 0; px < w; px++) {
+              if (data[(py * w + px) * 4 + 3] > 24) {
+                if (px < minX) minX = px;
+                if (px > maxX) maxX = px;
+                if (py < minY) minY = py;
+                if (py > maxY) maxY = py;
+              }
+            }
+          }
+          if (maxX >= minX && maxY >= minY) {
+            const ratios = {
+              left: minX / w,
+              right: (maxX + 1) / w,
+              top: minY / h,
+              bottom: (maxY + 1) / h,
+            };
+            alphaBoundsCache.set(url, ratios);
+            resolve(ratios);
+            return;
+          }
+        } catch {}
+        resolve(null);
+      };
+      probe.onerror = () => resolve(null);
+      probe.src = url;
+    });
   }
 
   function hasPose(pack, poseKey) {
@@ -253,6 +305,7 @@
     let lastNativeStepMs = 0;
     let isDizzy = false;
     let isToolBurst = false;
+    let tokPerSec = 0;
 
     // 3D Orbiting swarm stars
     let targetSwarmCount = 0;
@@ -311,8 +364,9 @@
         if (Math.abs(walkVx) < 0.4) walkVx = 0;
       }
 
-      // Organic breathing & mood cadence
+      // Organic breathing & mood cadence (thinking breath scales smoothly with tokPerSec!)
       const isDragging = currentMood === 'drag';
+      const isPeeking = currentMood === 'peek';
       const isWalking = currentMood === 'walk' && Math.abs(walkVx) > 1.5;
       const isBouncyJoy =
         currentMood === 'happy' ||
@@ -323,6 +377,8 @@
       const breathFreq =
         currentMood === 'sleep' ? 1.15 :
         currentMood === 'rest' ? 1.35 :
+        isPeeking ? 1.65 :
+        currentMood === 'thinking' ? (1.95 + clamp(tokPerSec / 90, 0, 1.35)) :
         currentMood === 'high_burn' ? 3.2 :
         isBouncyJoy ? 4.4 : 1.95;
 
@@ -337,6 +393,9 @@
         } else if (currentMood === 'rest') {
           sBreath = 0.03 + Math.sin(breathPhase) * 0.028;
           yBreath = -2.2 - Math.sin(breathPhase) * 1.8;
+        } else if (isPeeking) {
+          sBreath = Math.sin(breathPhase) * 0.015;
+          yBreath = -Math.sin(breathPhase) * 1.5;
         } else if (isBouncyJoy) {
           const hopWave = Math.abs(Math.sin(breathPhase));
           sBreath = (hopWave - 0.35) * 0.045;
@@ -362,12 +421,13 @@
       gazeX += (gazeTargetX - gazeX) * gazeAlpha;
       gazeY += (gazeTargetY - gazeY) * gazeAlpha;
 
-      // Target body lean: cursor gaze (±3.5°) + walk velocity forward lean + idle curious tilt + dizzy wobble
-      const gazeLean = (!isDragging && currentMood !== 'sleep' && !isDizzy) ? gazeX * 3.5 : 0;
+      // Target body lean: cursor gaze (±3.5°) + walk velocity forward lean + idle/peek bob + dizzy wobble
+      const gazeLean = (!isDragging && currentMood !== 'sleep' && !isDizzy) ? gazeX * (isPeeking ? 2.2 : 3.5) : 0;
       const velTilt = isWalking ? clamp(walkVx / 85, -1, 1) * 3.2 : 0;
       const dizzyWobble = isDizzy ? Math.sin(nowMs * 0.0095) * 6.2 : 0;
       const toolBobTilt = (currentMood === 'tool' || isToolBurst) ? Math.sin(nowMs * 0.007) * 2.2 : 0;
-      const rotTarget = gazeLean + velTilt + idleTiltDeg + dizzyWobble + toolBobTilt;
+      const peekMicroBob = isPeeking ? Math.sin(breathPhase * 0.72) * 1.6 : 0;
+      const rotTarget = gazeLean + velTilt + idleTiltDeg + dizzyWobble + toolBobTilt + peekMicroBob;
 
       // Hooke spring-damper integration: Squash & Stretch (k=265, c=18.5)
       const accS = -265 * s - 18.5 * sv;
@@ -619,7 +679,10 @@
       },
       setTelemetryFx(meta = {}) {
         isToolBurst = Boolean(meta.isToolBurst);
+        tokPerSec = Math.max(0, Number(meta.tokPerSec) || 0);
         rigEl.classList.toggle('is-tool-burst', isToolBurst);
+        const haloSpinDur = 6.2 / (1 + clamp(tokPerSec / 75, 0, 1.6));
+        rigEl.style.setProperty('--halo-spin-dur', `${haloSpinDur.toFixed(2)}s`);
         const subCount = Number(meta.activeSubagents) || 0;
         const wantSwarm = subCount > 0 || meta.mood === 'swarm';
         const nextCount = wantSwarm ? Math.min(6, Math.max(1, subCount || 3)) : 0;
@@ -927,6 +990,42 @@
       }, delay);
     }
 
+    function schedulePeekBlink() {
+      if (destroyed || engine.isPaused() || currentState !== 'peek') return;
+      const hasPeekPose = hasPose(pack, 'peek');
+      const openPose = hasPeekPose ? 'peek' : 'idle';
+      const blinkPose = hasPeekPose
+        ? (hasPose(pack, 'peek_blink') ? 'peek_blink' : null)
+        : (hasPose(pack, 'idle2') ? 'idle2' : null);
+      if (!blinkPose) return;
+      const delay = 2800 + Math.floor(Math.random() * 2400);
+      blinkTimer = setTimeout(() => {
+        if (destroyed || engine.isPaused() || currentState !== 'peek') return;
+        swapSrc(pickImageSrc(pack, blinkPose));
+        blinkRevertTimer = setTimeout(() => {
+          if (destroyed || engine.isPaused() || currentState !== 'peek') return;
+          swapSrc(pickImageSrc(pack, openPose));
+          schedulePeekBlink();
+        }, 170);
+      }, delay);
+    }
+
+    function schedulePeekMicroBob() {
+      if (destroyed || engine.isPaused() || currentState !== 'peek') return;
+      const delay = 4400 + Math.floor(Math.random() * 3200);
+      microTimer = setTimeout(() => {
+        if (destroyed || engine.isPaused() || currentState !== 'peek') return;
+        const tilt = (Math.random() < 0.5 ? -2.2 : 2.2);
+        engine.setIdleGlanceTilt(tilt);
+        engine.impulse({ s: 0.032, yv: -18 });
+        microRevertTimer = setTimeout(() => {
+          if (destroyed || currentState !== 'peek') return;
+          engine.setIdleGlanceTilt(0);
+          if (!engine.isPaused()) schedulePeekMicroBob();
+        }, 1250);
+      }, delay);
+    }
+
     function startStateLoop() {
       clearTimers();
       if (destroyed) return;
@@ -936,6 +1035,13 @@
         if (!engine.isPaused()) {
           scheduleIdleBlink();
           scheduleIdleMicroAction();
+        }
+      } else if (currentState === 'peek') {
+        const basePose = hasPose(pack, 'peek') ? 'peek' : 'idle';
+        swapSrc(pickImageSrc(pack, basePose));
+        if (!engine.isPaused()) {
+          schedulePeekBlink();
+          schedulePeekMicroBob();
         }
       } else if (currentState === 'walk') {
         const seq = getWalkSequence();
@@ -953,6 +1059,11 @@
         swapSrc(pickImageSrc(pack, 'idle'));
         scheduleIdleBlink();
         scheduleIdleMicroAction();
+      } else if (currentState === 'peek') {
+        clearTimers();
+        swapSrc(pickImageSrc(pack, hasPose(pack, 'peek') ? 'peek' : 'idle'));
+        schedulePeekBlink();
+        schedulePeekMicroBob();
       }
     };
 
@@ -1005,6 +1116,9 @@
       setDizzy: engine.setDizzy,
       setTelemetryFx: engine.setTelemetryFx,
       burstParticles: engine.burstParticles,
+      hasPose: (poseKey) => hasPose(pack, poseKey),
+      getVisualElement: () => img,
+      measureAlphaBounds: (poseKey = 'idle') => computeImageAlphaBounds(pickImageSrc(pack, poseKey)),
       setSuspended(flag) {
         engine.setSuspended(flag);
         onVisibilityOrSuspend();
@@ -1030,6 +1144,8 @@
 
   window.AgyPetSkins = {
     render,
+    hasPose,
+    computeImageAlphaBounds,
     getBuiltinSvg: getGeminiStarFallbackSvg,
     getFallbackSvg: getGeminiStarFallbackSvg,
     destroy,

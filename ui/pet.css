@@ -6,20 +6,27 @@ body.pet-body {
   background-color: transparent !important;
 }
 
+body.pet-body {
+  padding: 6px 0 0;
+}
+
 .pet-stack {
   gap: 0;
   align-items: center;
 }
 
 .control-bar {
+  gap: 0;
   margin-bottom: 4px;
+  transform: translate3d(var(--pill-shift-x, 0px), 0, 0);
+  transition: opacity 200ms ease, transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
-/* --- Speech Bubble (Hidden from layout flow until visible) --- */
+/* --- Speech Bubble (Hidden from layout flow until visible, Edge-Clamp Aware) --- */
 .pet-speech-bubble {
   display: none;
   position: relative;
-  max-width: 252px;
+  max-width: 244px;
   min-height: 24px;
   margin-bottom: 4px;
   padding: 6px 11px;
@@ -35,7 +42,7 @@ body.pet-body {
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
   opacity: 0;
-  transform: translateY(6px) scale(0.94);
+  transform: translate3d(var(--bubble-shift-x, 0px), 6px, 0) scale(0.94);
   pointer-events: none;
   transition: opacity 180ms cubic-bezier(0.2, 0.8, 0.2, 1), transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
   z-index: 12;
@@ -44,19 +51,19 @@ body.pet-body {
 .pet-speech-bubble.visible {
   display: block;
   opacity: 1;
-  transform: translateY(0) scale(1);
+  transform: translate3d(var(--bubble-shift-x, 0px), 0, 0) scale(1);
   animation: gpBubbleIn 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
 @keyframes gpBubbleIn {
-  from { opacity: 0; transform: translateY(6px) scale(0.94); }
-  to { opacity: 1; transform: translateY(0) scale(1); }
+  from { opacity: 0; transform: translate3d(var(--bubble-shift-x, 0px), 6px, 0) scale(0.94); }
+  to { opacity: 1; transform: translate3d(var(--bubble-shift-x, 0px), 0, 0) scale(1); }
 }
 
 .pet-speech-bubble::after {
   content: "";
   position: absolute;
-  left: 50%;
+  left: calc(50% + var(--bubble-tail-x, 0px));
   bottom: -5px;
   width: 9px;
   height: 9px;
@@ -69,6 +76,28 @@ body.pet-body {
 /* --- Upgraded Popover Quota & Batch Calibration --- */
 .quota-popover {
   width: 316px;
+  transform: translate3d(var(--popover-shift-x, 0px), 0, 0);
+}
+
+.popover-header,
+.popover-head,
+.quota-pill {
+  cursor: grab;
+}
+
+.popover-header:active,
+.popover-head:active,
+.quota-pill:active,
+body.is-window-dragging .popover-header,
+body.is-window-dragging .popover-head,
+body.is-window-dragging .quota-pill,
+body.is-window-dragging .pet-stage {
+  cursor: grabbing !important;
+}
+
+.popover-header button,
+.popover-head button {
+  cursor: pointer !important;
 }
 
 .pool-header-row {
@@ -183,11 +212,6 @@ body.pet-body {
   font-size: 11px;
 }
 
-.control-bar.compact .analytics-btn {
-  width: 26px;
-  height: 24px;
-}
-
 .pill-quota-parts {
   display: inline-flex;
   align-items: center;
@@ -206,14 +230,105 @@ body.pet-body {
   font-variant-numeric: tabular-nums;
 }
 
-/* --- Pet Stage Scaling, Instant Flip & Spring Rig --- */
+/* --- Pet Stage Scaling, Edge-Shift Anchor, Instant Flip & Spring Rig --- */
 .pet-stage {
   position: relative;
   --pet-scale: 1;
   width: calc(184px * var(--pet-scale));
   height: calc(158px * var(--pet-scale));
+  transform: translate3d(var(--pet-stage-shift-x, 0px), 0, 0);
   transition: width 160ms ease, height 160ms ease;
   cursor: pointer;
+}
+
+/* --- Edge-Peek (Hide in Screen Border & Poke Little Head Out) --- */
+body.is-edge-peeking #quotaPill,
+.is-edge-peeking #quotaPill,
+body.is-edge-peeking .control-bar {
+  opacity: 0 !important;
+  pointer-events: none !important;
+  transform: translate3d(var(--pill-shift-x, 0px), 4px, 0) scale(0.92);
+}
+
+body.is-edge-peeking .pet-treat-btn,
+.is-edge-peeking .pet-treat-btn {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+/* Dedicated peek.png: anchored at canvas right edge x=384 (flipped scaleX(-1) on left edge -> x=0) */
+body.is-edge-peeking .pet-stage:not(.is-fallback-peek) .pet-custom-img {
+  max-width: calc(132px * var(--pet-scale));
+  max-height: calc(132px * var(--pet-scale));
+}
+
+body.is-edge-peeking[data-peek-side="right"] .pet-stage:not(.is-fallback-peek) .pet-skin-host {
+  justify-content: flex-end;
+  align-items: center;
+}
+
+body.is-edge-peeking[data-peek-side="right"] .pet-stage:not(.is-fallback-peek) .pet-hd-rig {
+  transform-origin: 100% 55%;
+}
+
+body.is-edge-peeking[data-peek-side="left"] .pet-stage:not(.is-fallback-peek) .pet-skin-host {
+  justify-content: flex-start;
+  align-items: center;
+}
+
+body.is-edge-peeking[data-peek-side="left"] .pet-stage:not(.is-fallback-peek) .pet-hd-rig {
+  transform-origin: 0% 55%;
+}
+
+body.is-edge-peeking .pet-stage.is-curious-peek:not(.is-fallback-peek) .pet-skin-host {
+  transition: transform 220ms cubic-bezier(0.2, 0.85, 0.25, 1);
+}
+
+body.is-edge-peeking[data-peek-side="right"] .pet-stage.is-curious-peek:not(.is-fallback-peek) .pet-skin-host {
+  transform-origin: 100% 55%;
+  transform: scale(1.13) rotate(-3deg);
+}
+
+body.is-edge-peeking[data-peek-side="left"] .pet-stage.is-curious-peek:not(.is-fallback-peek) .pet-skin-host {
+  transform-origin: 0% 55%;
+  transform: scale(1.13) rotate(3deg);
+}
+
+/* Cute tilted-head fallback for packs without peek.png & bottom-edge peek */
+body.is-edge-peeking[data-peek-side="right"] .pet-stage.is-fallback-peek .pet-skin-host {
+  transform-origin: 78% 68%;
+  transform: translateX(30%) rotate(-38deg);
+}
+
+body.is-edge-peeking[data-peek-side="left"] .pet-stage.is-fallback-peek .pet-skin-host {
+  transform-origin: 22% 68%;
+  transform: translateX(-30%) rotate(38deg);
+}
+
+body.is-edge-peeking[data-peek-side="bottom"] .pet-stage .pet-skin-host {
+  transform-origin: 50% 85%;
+  transform: translateY(52%);
+}
+
+/* Standalone Browser Preview Edge Docking (when not inside macOS NSPanel) */
+body.is-browser-edge-peeking[data-peek-side="right"] .pet-stack {
+  align-items: flex-end;
+}
+
+body.is-browser-edge-peeking[data-peek-side="right"] .pet-stage {
+  transform: translate3d(var(--browser-peek-nudge-x, 8px), 0, 0);
+}
+
+body.is-browser-edge-peeking[data-peek-side="left"] .pet-stack {
+  align-items: flex-start;
+}
+
+body.is-browser-edge-peeking[data-peek-side="left"] .pet-stage {
+  transform: translate3d(var(--browser-peek-nudge-x, -8px), 0, 0);
+}
+
+body.is-browser-edge-peeking[data-peek-side="bottom"] .pet-stage {
+  transform: translate3d(0, var(--browser-peek-nudge-y, 0px), 0);
 }
 
 .pet-stage.is-dragging {
@@ -639,7 +754,7 @@ body.pet-body {
 .pet-stage[data-mood="working"] .pet-hd-halo,
 .pet-stage[data-mood="tool"] .pet-hd-halo {
   opacity: 0.9;
-  animation: gpHaloSpin 6.2s linear infinite;
+  animation: gpHaloSpin var(--halo-spin-dur, 6.2s) linear infinite;
 }
 
 .pet-hd-rig.is-tool-burst .pet-hd-halo {
