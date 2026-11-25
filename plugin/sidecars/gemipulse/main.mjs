@@ -547,6 +547,43 @@ app.api('/api/refresh', () => {
   return { ok: true };
 }, 'POST');
 
+const WATCHED_CODE_FILES = [
+  (() => {
+    const installedMain = path.join(
+      os.homedir(),
+      '.gemini',
+      'config',
+      'plugins',
+      'gemipulse',
+      'sidecars',
+      'gemipulse',
+      'main.mjs',
+    );
+    return fs.existsSync(installedMain) ? installedMain : fileURLToPath(import.meta.url);
+  })(),
+  path.join(CORE_DIR, 'quota.mjs'),
+  path.join(CORE_DIR, 'pricing.mjs'),
+  path.join(CORE_DIR, 'pet-store.mjs'),
+  path.join(CORE_DIR, 'telemetry.mjs'),
+];
+
+function getMaxCodeMtimeMs() {
+  let maxMtime = 0;
+  for (const filePath of WATCHED_CODE_FILES) {
+    try {
+      if (fs.existsSync(filePath)) {
+        const m = fs.statSync(filePath).mtimeMs;
+        if (m > maxMtime) maxMtime = m;
+      }
+    } catch {
+      // Ignore transient ENOENT during atomic swap
+    }
+  }
+  return maxMtime;
+}
+
+const startupCodeMtimeMs = getMaxCodeMtimeMs();
+
 function getPetSettingsMtimeMs() {
   try {
     const filePath = path.join(configDir, 'pet_settings.json');
@@ -573,7 +610,7 @@ function closeAllSseClients() {
   stopSharedSseTimersIfIdle();
 }
 
-function handleShutdown() {
+function handleShutdown(exitCode = 0) {
   if (shuttingDown) return;
   shuttingDown = true;
   clearOverlayRespawnTimer();
@@ -583,13 +620,17 @@ function handleShutdown() {
   }
   closeAllSseClients();
   stopOverlayProcess();
+  const forceExitTimer = setTimeout(() => {
+    process.exit(exitCode);
+  }, 800);
+  forceExitTimer.unref?.();
   Promise.resolve(app.close?.()).finally(() => {
-    process.exit(0);
+    process.exit(exitCode);
   });
 }
 
-process.on('SIGINT', handleShutdown);
-process.on('SIGTERM', handleShutdown);
+process.on('SIGINT', () => handleShutdown(0));
+process.on('SIGTERM', () => handleShutdown(0));
 process.on('exit', () => {
   shuttingDown = true;
   clearOverlayRespawnTimer();
@@ -618,6 +659,13 @@ lastPetSettingsMtimeMs = getPetSettingsMtimeMs();
 syncOverlayProcess(loadPetSettings(configDir).desktopPetEnabled);
 settingsWatchTimer = setInterval(() => {
   if (shuttingDown) return;
+  if (startupCodeMtimeMs > 0 && getMaxCodeMtimeMs() > startupCodeMtimeMs + 50) {
+    console.error(
+      '[gemipulse-sidecar] detected updated sidecar/core ESM files on disk; exiting (code 1) for restart_policy respawn',
+    );
+    handleShutdown(1);
+    return;
+  }
   const mtime = getPetSettingsMtimeMs();
   if (mtime !== lastPetSettingsMtimeMs) {
     lastPetSettingsMtimeMs = mtime;
