@@ -67,7 +67,7 @@
       <!-- Inline Calibration Drawer inside Modal -->
       <form id="modalCalDrawer" class="calibrate-drawer hidden">
         <div class="cal-helper-row">
-          <span id="mCalTierHint" class="cal-helper-text">套餐参考 (Ultra)：Gemini $200/$780 · Claude/GPT $52/$105（默认保留两点 EMA 自动学习预算，无需手填 $）</span>
+          <span id="mCalTierHint" class="cal-helper-text">套餐参考 (Ultra)：Gemini $196/$800 · Claude/GPT $52/$105（默认保留两点 EMA 自动学习预算，无需手填 $）</span>
           <span id="mCalStaleBadge" class="stale-badge hidden">校准已超 12h</span>
         </div>
 
@@ -75,7 +75,7 @@
           <div class="cal-field">
             <span>套餐档位</span>
             <div id="mCalPlanTierSeg" class="cal-tier-seg" role="group" aria-label="套餐档位">
-              <button class="cal-tier-btn active" type="button" data-tier="ultra" title="Ultra 参考预算: Gemini 5h $200 / 周 $780 · Claude/GPT 5h $52 / 周 $105">Ultra</button>
+              <button class="cal-tier-btn active" type="button" data-tier="ultra" title="Ultra 参考预算: Gemini 5h $196 / 周 $800 · Claude/GPT 5h $52 / 周 $105">Ultra</button>
               <button class="cal-tier-btn" type="button" data-tier="pro" title="Pro 参考预算: Gemini 5h $40 / 周 $160 · Claude/GPT 5h $12 / 周 $25">Pro</button>
             </div>
           </div>
@@ -123,11 +123,11 @@
             <div id="mCalCustomBudgetFields" class="cal-grid hidden">
               <label class="cal-field">
                 <span>5h 自定义预算 ($)</span>
-                <input id="mCal5hBudgetUsd" class="cal-input tabular" type="number" min="1" step="1" value="200" placeholder="200" />
+                <input id="mCal5hBudgetUsd" class="cal-input tabular" type="number" min="1" step="1" value="196" placeholder="196" />
               </label>
               <label class="cal-field">
                 <span>周 自定义预算 ($)</span>
-                <input id="mCal7dBudgetUsd" class="cal-input tabular" type="number" min="5" step="5" value="780" placeholder="780" />
+                <input id="mCal7dBudgetUsd" class="cal-input tabular" type="number" min="5" step="5" value="800" placeholder="800" />
               </label>
             </div>
           </div>

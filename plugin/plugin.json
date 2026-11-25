@@ -1,7 +1,7 @@
 {
   "name": "gemipulse",
   "displayName": "GemiPulse",
-  "version": "3.2.0",
+  "version": "3.2.3",
   "description": "GemiPulse — Antigravity built-in Gemini-chan companion & SQLite-first local usage telemetry: real-time Token & USD reference cost tracking, cache savings, 5h/weekly pool burn-rate forecasts, and Pet Studio.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [

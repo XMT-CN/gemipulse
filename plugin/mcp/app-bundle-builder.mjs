@@ -361,7 +361,7 @@ function createMcpBridgeShim(embeddedPetsData) {
   };
 
   (async () => {
-    const info = { name: 'gemipulse', version: '3.0.0' };
+    const info = { name: 'gemipulse', version: '3.2.3' };
     try {
       let res;
       try {

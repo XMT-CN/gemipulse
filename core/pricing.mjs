@@ -8,6 +8,8 @@ export const PRICING_DISCLAIMER =
   "本地用量 × 公开 API 参考价 · 并非 Antigravity 官方账单或额度";
 
 export const DEFAULT_PRICING_TABLE = Object.freeze({
+  "gemini-4-hydrogen-tiered-high": Object.freeze({ input: 4.0, output: 24.0, cacheRead: 0.4 }),
+  "gemini-4-hydrogen-tiered-medium": Object.freeze({ input: 3.0, output: 18.0, cacheRead: 0.3 }),
   "gemini-4-hydrogen": Object.freeze({ input: 2.0, output: 12.0, cacheRead: 0.2 }),
   "gemini-4-neon": Object.freeze({ input: 2.5, output: 15.0, cacheRead: 0.25 }),
   "gemini-4-carbon": Object.freeze({ input: 6.25, output: 50.0, cacheRead: 0.625 }),

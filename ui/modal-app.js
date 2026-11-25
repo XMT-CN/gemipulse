@@ -24,7 +24,7 @@
 
   const PLAN_TIER_USD_HINTS = {
     ultra: {
-      gemini: { fiveHour: 200, weekly: 780 },
+      gemini: { fiveHour: 196, weekly: 800 },
       claudeGpt: { fiveHour: 52, weekly: 105 },
     },
     pro: {
@@ -578,7 +578,7 @@
     if (els.mCalTierHint) {
       els.mCalTierHint.textContent = tier === 'pro'
         ? '套餐参考 (Pro)：Gemini $40/$160 · Claude/GPT $12/$25（默认保留两点 EMA 自动学习预算，无需手填 $）'
-        : '套餐参考 (Ultra)：Gemini $200/$780 · Claude/GPT $52/$105（默认保留两点 EMA 自动学习预算，无需手填 $）';
+        : '套餐参考 (Ultra)：Gemini $196/$800 · Claude/GPT $52/$105（默认保留两点 EMA 自动学习预算，无需手填 $）';
     }
     const poolId = els.mCalPool?.value || 'gemini';
     const defaults = getTierPoolDefaults(tier, poolId);

@@ -1,11 +1,11 @@
 ---
 name: gemipulse
-description: GemiPulse v3.2.0 — Antigravity 官方内置侧边栏 Gemini 酱伴侣、Sidecar 托管无 App 桌面悬浮星灵与 SQLite-first 本地用量遥测插件。当用户想打开 GemiPulse 侧边栏面板、开关或定制桌面悬浮星灵、查看分时/多日动态用量趋势与参考费用($)、缓存节省费用/主从分布/高频工具调用、切换皮肤或主题、或校准 5h/周剩余额度与燃尽预测时使用。Keywords - GemiPulse, Gemini 酱, 桌面悬浮星灵, 桌宠, 用量监控, Token 统计, 参考费用, 缓存节省, 额度校准, Pet Studio, sidecar, open_usage_dashboard, get_usage_analytics.
+description: GemiPulse v3.2.3 — Antigravity 官方内置侧边栏 Gemini 酱伴侣、Sidecar 托管无 App 桌面悬浮星灵与 SQLite-first 本地用量遥测插件。当用户想打开 GemiPulse 侧边栏面板、开关或定制桌面悬浮星灵、查看分时/多日动态用量趋势与参考费用($)、缓存节省费用/主从分布/高频工具调用、切换皮肤或主题、或校准 5h/周剩余额度与燃尽预测时使用。Keywords - GemiPulse, Gemini 酱, 桌面悬浮星灵, 桌宠, 用量监控, Token 统计, 参考费用, 缓存节省, 额度校准, Pet Studio, sidecar, open_usage_dashboard, get_usage_analytics.
 ---
 
 # GemiPulse
 
-**GemiPulse (v3.2.0)** 是面向 Antigravity 的内置侧边栏（Aux Pane）伴侣、**Sidecar 托管式 macOS 悬浮星灵**与 **SQLite-first** 本地只读用量遥测插件，通过官方 `sidecar_sdk` 与 **MCP Apps** 协议运行，仅读取官方本地 SQLite（`~/.gemini/antigravity/conversation_summaries.db`、`~/.gemini/antigravity/conversations/*.db`）与转录文件（`~/.gemini/antigravity/brain/<uuid>/.system_generated/logs/transcript.jsonl`）。
+**GemiPulse (v3.2.3)** 是面向 Antigravity 的内置侧边栏（Aux Pane）伴侣、**Sidecar 托管式 macOS 悬浮星灵**与 **SQLite-first** 本地只读用量遥测插件，通过官方 `sidecar_sdk` 与 **MCP Apps** 协议运行，仅读取官方本地 SQLite（`~/.gemini/antigravity/conversation_summaries.db`、`~/.gemini/antigravity/conversations/*.db`）与转录文件（`~/.gemini/antigravity/brain/<uuid>/.system_generated/logs/transcript.jsonl`）。
 
 ## 快速打开侧边栏面板
 
