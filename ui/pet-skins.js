@@ -350,8 +350,9 @@
       const dt = lastFrameMs > 0 ? Math.min(0.034, Math.max(0.001, (nowMs - lastFrameMs) / 1000)) : (1 / 60);
       lastFrameMs = nowMs;
 
-      // Fallback displacement walk in standalone preview (when not driven by native __agyNativeStep)
-      if (currentMood === 'walk' && nowMs - lastNativeStepMs > 220) {
+      // Fallback displacement walk in standalone preview ONLY (never inside macOS native app!)
+      const isNativeHost = Boolean(window.webkit?.messageHandlers?.petBridge);
+      if (!isNativeHost && currentMood === 'walk' && nowMs - lastNativeStepMs > 220) {
         const fallbackSpeed = 58;
         const dx = fallbackSpeed * dt;
         walkDistPx += dx;
@@ -359,6 +360,9 @@
         if (onWalkStepIndex) {
           onWalkStepIndex(Math.floor(walkDistPx / 14) % 4);
         }
+      } else if (isNativeHost && currentMood === 'walk' && nowMs - lastNativeStepMs > 120) {
+        walkVx *= Math.pow(0.05, dt * 12);
+        if (Math.abs(walkVx) < 0.4) walkVx = 0;
       } else if (currentMood !== 'walk') {
         walkVx *= Math.pow(0.08, dt * 10);
         if (Math.abs(walkVx) < 0.4) walkVx = 0;

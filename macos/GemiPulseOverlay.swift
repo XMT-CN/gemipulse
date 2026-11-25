@@ -270,6 +270,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private var roamLegElapsed: TimeInterval = 0
     private var roamLastTickTime: TimeInterval = 0
     private var roamCurrentSpeed: CGFloat = 0
+    private var roamStallTicks: Int = 0
     private var lastWalkNotifiedDir = 0
 
     // Edge-Peek ("Hide in Border & Poke Little Head Out") state
@@ -282,6 +283,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private var edgePeekAnimTimer: Timer?
     private var edgePeekApproachSpeed: CGFloat = 0
     private var edgePeekLastTickTime: TimeInterval = 0
+    private var edgePeekApproachStartTime: TimeInterval = 0
+    private var edgePeekStallTicks: Int = 0
 
     // Throw & Edge-Perch Gravity Physics state
     private var throwTimer: Timer?
@@ -1005,9 +1008,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         throwStartTime = now
         throwLastTickTime = now
 
-        if isPetLoaded && abs(cvx) > 30 {
-            let dir = cvx >= 0 ? 1 : -1
-            petWebView.evaluateJavaScript("window.__agyNativeWalk?.(\(dir))", completionHandler: nil)
+        if isPetLoaded {
+            if abs(cvx) > 30 {
+                petWebView.evaluateJavaScript("window.__agyNativeFlip?.(\(cvx < 0 ? "true" : "false"))", completionHandler: nil)
+            }
             petWebView.evaluateJavaScript("window.__agyNativeDrag?.('start')", completionHandler: nil)
         }
 
@@ -1024,6 +1028,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         throwTimer = nil
         isThrowingPhysics = false
         throwVelocity = .zero
+        notifyStepStop()
         if wasThrowing {
             savePetOrigin()
             updatePetPanelClickThrough()
@@ -1576,6 +1581,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             if isOpen && (edgePeekSide != nil || isApproachingEdgePeek) {
                 exitEdgePeek(animated: false)
             }
+            if isOpen {
+                edgePeekAnimTimer?.invalidate()
+                edgePeekAnimTimer = nil
+            }
             petPanel.isPopoverExpanded = isOpen
             parseHitRects(from: payload)
             if isOpen {
@@ -1603,7 +1612,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             if let side = edgePeekSide, edgePeekAnimTimer == nil,
                let screen = preferredScreen(forPoint: NSPoint(x: petPanel.frame.midX, y: petPanel.frame.midY)) {
                 let updatedOrigin = peekTargetOrigin(for: side, size: petPanel.frame.size, on: screen)
-                petPanel.setFrameOrigin(updatedOrigin)
+                if hypot(updatedOrigin.x - petPanel.frame.origin.x, updatedOrigin.y - petPanel.frame.origin.y) >= 1.0 {
+                    petPanel.setFrameOrigin(updatedOrigin)
+                }
             }
             syncWebViewEdgeLayout()
             updatePetPanelClickThrough()
@@ -1634,7 +1645,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             enterEdgePeekImmediatelyOrSlide(side: side, on: screen)
 
         case "exitEdgePeek":
-            exitEdgePeek(animated: true)
+            let reason = (payload["reason"] as? String) ?? ""
+            exitEdgePeek(animated: reason != "popover")
 
         case "resizePet":
             if let scaleNum = payload["scale"] as? NSNumber {
@@ -1932,7 +1944,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
         var y = petPanel.frame.origin.y
         let minSideY = vf.minY - sp.minY + 10.0
-        let maxSideY = max(minSideY, vf.maxY - sp.maxY - 12.0)
+        let maxSideY = max(minSideY, vf.maxY - sp.maxY - 38.0)
         y = min(max(y, minSideY), maxSideY)
 
         switch side {
@@ -2007,6 +2019,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 let nx = start.x + (target.x - start.x) * eased
                 let ny = start.y + (target.y - start.y) * eased
                 self.petPanel.setFrameOrigin(NSPoint(x: nx, y: ny))
+                self.syncWebViewEdgeLayout()
                 if p >= 1.0 {
                     timer.invalidate()
                     self.edgePeekAnimTimer = nil
@@ -2075,7 +2088,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
         isApproachingEdgePeek = true
         edgePeekApproachSpeed = 0
-        edgePeekLastTickTime = ProcessInfo.processInfo.systemUptime
+        let startUptime = ProcessInfo.processInfo.systemUptime
+        edgePeekLastTickTime = startUptime
+        edgePeekApproachStartTime = startUptime
+        edgePeekStallTicks = 0
         refreshTrayMenu()
 
         let dir: CGFloat = borderOrigin.x >= petPanel.frame.origin.x ? 1.0 : -1.0
@@ -2128,16 +2144,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         let nextY = curOrigin.y + (borderOrigin.y - curOrigin.y) * CGFloat(1.0 - exp(-6.0 * Double(dt)))
         petPanel.setFrameOrigin(NSPoint(x: nextX, y: nextY))
 
+        let actualOriginX = petPanel.frame.origin.x
+        let actualDx = actualOriginX - curOrigin.x
+        let actualMoved = min(abs(nextX - curOrigin.x), abs(actualDx))
+        if actualMoved < 0.08 {
+            edgePeekStallTicks += 1
+        } else {
+            edgePeekStallTicks = 0
+        }
+
         if isPetLoaded {
             let vx = dir * edgePeekApproachSpeed
-            let script = String(format: "window.__agyNativeStep?.(%.3f, %.2f, %d)", Double(dx), Double(vx), dirInt)
+            let script = String(format: "window.__agyNativeStep?.(%.3f, %.2f, %d)", Double(actualDx), Double(vx), dirInt)
             petWebView.evaluateJavaScript(script, completionHandler: nil)
         }
 
-        if abs(borderOrigin.x - nextX) <= 2.0 {
+        if abs(borderOrigin.x - actualOriginX) <= 2.5
+            || (now - edgePeekApproachStartTime) > 3.2
+            || edgePeekStallTicks >= 4 {
             edgePeekAnimTimer?.invalidate()
             edgePeekAnimTimer = nil
             isApproachingEdgePeek = false
+            edgePeekStallTicks = 0
             notifyStepStop()
             let screen = preferredScreen(forPoint: NSPoint(x: petPanel.frame.midX, y: petPanel.frame.midY))
             enterEdgePeekImmediatelyOrSlide(side: side, on: screen)
@@ -2249,10 +2277,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         roamResumeTimer = nil
         guard roamTimer == nil else { return }
 
-        roamDirection = Bool.random() ? 1.0 : -1.0
+        let frame = petPanel.frame
+        let sp = unshiftedSpriteRectInPanel(forSize: frame.size)
+        let screen = preferredScreen(forPoint: NSPoint(x: frame.midX, y: frame.minY + sp.midY))
+        if let vf = screen?.visibleFrame {
+            let minX = vf.minX - sp.minX
+            let maxX = max(minX, vf.maxX - sp.maxX)
+            if frame.origin.x <= minX + 18.0 {
+                roamDirection = 1.0
+            } else if frame.origin.x >= maxX - 18.0 {
+                roamDirection = -1.0
+            } else {
+                roamDirection = Bool.random() ? 1.0 : -1.0
+            }
+        } else {
+            roamDirection = Bool.random() ? 1.0 : -1.0
+        }
         roamLegDuration = Double.random(in: 3.1...6.4)
         roamLegElapsed = 0
         roamCurrentSpeed = 0
+        roamStallTicks = 0
         roamLastTickTime = ProcessInfo.processInfo.systemUptime
 
         roamTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
@@ -2293,7 +2337,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     }
 
     private func notifyStepStop() {
-        guard lastWalkNotifiedDir != 0 else { return }
         lastWalkNotifiedDir = 0
         if isPetLoaded {
             petWebView.evaluateJavaScript("window.__agyNativeStep?.(0, 0, 0); window.__agyNativeWalk?.(0);", completionHandler: nil)
@@ -2350,36 +2393,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         }
 
         var frame = petPanel.frame
+        let prevOriginX = frame.origin.x
         let sp = unshiftedSpriteRectInPanel(forSize: frame.size)
         let screen = preferredScreen(forPoint: NSPoint(x: frame.midX, y: frame.minY + sp.midY))
         guard let vf = screen?.visibleFrame else { return }
 
-        var vx = roamDirection * roamCurrentSpeed
-        var dx = vx * CGFloat(dt)
-        var nextX = frame.origin.x + dx
-        let minX = vf.minX - sp.minX + 4
-        let maxX = max(minX, vf.maxX - sp.maxX - 4)
-
-        if nextX <= minX {
-            dx = minX - frame.origin.x
-            nextX = minX
-            roamDirection = 1.0
-            vx = roamDirection * roamCurrentSpeed
-        } else if nextX >= maxX {
-            dx = maxX - frame.origin.x
-            nextX = maxX
-            roamDirection = -1.0
-            vx = roamDirection * roamCurrentSpeed
-        }
+        let vx = roamDirection * roamCurrentSpeed
+        let dx = vx * CGFloat(dt)
+        let nextX = frame.origin.x + dx
+        let minX = vf.minX - sp.minX
+        let maxX = max(minX, vf.maxX - sp.maxX)
 
         let targetY = vf.minY - sp.minY
         let nextY = abs(frame.origin.y - targetY) > 1.5
             ? frame.origin.y + (targetY - frame.origin.y) * CGFloat(1.0 - exp(-8.0 * dt))
             : targetY
 
+        if nextX <= minX || nextX >= maxX {
+            let clampedX = nextX <= minX ? minX : maxX
+            frame.origin = NSPoint(x: clampedX, y: nextY)
+            petPanel.setFrameOrigin(frame.origin)
+            savePetOrigin()
+            syncWebViewEdgeLayout()
+            scheduleNextRoamLeg()
+            return
+        }
+
         frame.origin = NSPoint(x: nextX, y: nextY)
         petPanel.setFrameOrigin(frame.origin)
         syncWebViewEdgeLayout()
+
+        let actualDx = petPanel.frame.origin.x - prevOriginX
+        if abs(actualDx) < 0.08 {
+            roamStallTicks += 1
+            if roamStallTicks >= 4 {
+                savePetOrigin()
+                scheduleNextRoamLeg()
+                return
+            }
+        } else {
+            roamStallTicks = 0
+        }
 
         let dirInt = roamDirection >= 0 ? 1 : -1
         if isPetLoaded {
@@ -2389,7 +2443,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             }
             let stepScript = String(
                 format: "window.__agyNativeStep?.(%.3f, %.2f, %d)",
-                Double(dx),
+                Double(actualDx),
                 Double(vx),
                 dirInt
             )

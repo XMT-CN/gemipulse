@@ -141,6 +141,28 @@
   let livePetMeta = { mood: 'idle', activeSubagents: 0, tokPerSec: 0, isToolBurst: false };
   let isDraggingNative = false;
   let walkDir = 0;
+  let nativeWalkWatchdogTimer = null;
+  let peekLayoutFollowupTimer = null;
+
+  function clearNativeWalkWatchdog() {
+    if (nativeWalkWatchdogTimer) {
+      clearTimeout(nativeWalkWatchdogTimer);
+      nativeWalkWatchdogTimer = null;
+    }
+  }
+
+  function armNativeWalkWatchdog() {
+    clearNativeWalkWatchdog();
+    if (!isNative) return;
+    nativeWalkWatchdogTimer = setTimeout(() => {
+      nativeWalkWatchdogTimer = null;
+      if (walkDir !== 0) {
+        walkDir = 0;
+        els.petStage.classList.remove('is-walking');
+        applyEffectiveMood();
+      }
+    }, 280);
+  }
 
   // Edge-Peek & Edge-Aware Clamping state
   let edgePeekSide = null; // 'left' | 'right' | 'bottom' | null
@@ -496,10 +518,15 @@
 
     els.petStage.style.setProperty('--pet-stage-shift-x', `${currentStageShiftX.toFixed(1)}px`);
 
-    if (!els.controlBar.classList.contains('pill-hidden') && !edgePeekSide) {
+    if (!els.controlBar.classList.contains('pill-hidden')) {
       const pillW = Math.max(80, els.quotaPill.offsetWidth || 168);
       const naturalLeft = vw * 0.5 - pillW * 0.5;
-      const desiredLeft = petCenterInView - pillW * 0.5;
+      let desiredLeft = petCenterInView - pillW * 0.5;
+      if (edgePeekSide === 'right') {
+        desiredLeft = visRight - pillW;
+      } else if (edgePeekSide === 'left') {
+        desiredLeft = visLeft;
+      }
       const clampedLeft = clamp(desiredLeft, visLeft, Math.max(visLeft, visRight - pillW));
       const pillShift = clampedLeft - naturalLeft;
       els.controlBar.style.setProperty('--pill-shift-x', `${pillShift.toFixed(1)}px`);
@@ -768,7 +795,7 @@
         });
       }
     }
-    if (!edgePeekSide && !els.controlBar.classList.contains('pill-hidden')) {
+    if (!els.controlBar.classList.contains('pill-hidden')) {
       const pillBox = els.quotaPill.getBoundingClientRect();
       const r = toRoundedRect(pillBox, 3);
       if (r) rects.push(r);
@@ -783,7 +810,7 @@
     const stageR = toRoundedRect(els.petStage.getBoundingClientRect(), 0);
     if (stageR) dragRects.push(stageR);
 
-    if (!edgePeekSide && !els.controlBar.classList.contains('pill-hidden')) {
+    if (!els.controlBar.classList.contains('pill-hidden')) {
       const pillR = toRoundedRect(els.quotaPill.getBoundingClientRect(), 2);
       if (pillR) dragRects.push(pillR);
     }
@@ -1556,6 +1583,11 @@
       applyEffectiveMood();
       activeSkinCtrl?.impulse?.({ s: -0.08, sv: -0.45 });
       measureAndReportLayout(true);
+      clearTimeout(peekLayoutFollowupTimer);
+      peekLayoutFollowupTimer = setTimeout(() => {
+        peekLayoutFollowupTimer = null;
+        measureAndReportLayout(false);
+      }, 60);
       return;
     }
 
@@ -1592,6 +1624,11 @@
 
     resetIdlePeekTimer();
     measureAndReportLayout(true);
+    clearTimeout(peekLayoutFollowupTimer);
+    peekLayoutFollowupTimer = setTimeout(() => {
+      peekLayoutFollowupTimer = null;
+      measureAndReportLayout(false);
+    }, 60);
   }
 
   function enterEdgePeek(side = 'right') {
@@ -1738,6 +1775,9 @@
   window.__agyNativeDrag = (phase, impactSpeed = 0) => {
     if (phase === 'start') {
       isDraggingNative = true;
+      clearNativeWalkWatchdog();
+      walkDir = 0;
+      els.petStage.classList.remove('is-walking');
       suppressNextClick = true;
       clearTimeout(suppressClickTimer);
       clearTimeout(dblClickTimer);
@@ -1752,6 +1792,9 @@
       activeSkinCtrl?.impulse?.({ s: 0.08, yv: -35 });
     } else if (phase === 'end') {
       isDraggingNative = false;
+      clearNativeWalkWatchdog();
+      walkDir = 0;
+      els.petStage.classList.remove('is-walking');
       armClickSuppression(220);
       document.body.classList.remove('is-window-dragging');
       els.petStage.classList.remove('is-dragging');
@@ -1790,10 +1833,20 @@
   };
 
   window.__agySyncEdgeLayout = (stageShiftX = 0, visLeft = 4, visRight = 0) => {
-    currentStageShiftX = Number.isFinite(Number(stageShiftX)) ? Number(stageShiftX) : 0;
-    currentVisLeft = Number.isFinite(Number(visLeft)) ? Number(visLeft) : 4;
-    currentVisRight = Number.isFinite(Number(visRight)) ? Number(visRight) : 0;
+    const nextStageShiftX = Number.isFinite(Number(stageShiftX)) ? Number(stageShiftX) : 0;
+    const nextVisLeft = Number.isFinite(Number(visLeft)) ? Number(visLeft) : 4;
+    const nextVisRight = Number.isFinite(Number(visRight)) ? Number(visRight) : 0;
+    const changed =
+      Math.abs(nextStageShiftX - currentStageShiftX) > 0.2 ||
+      Math.abs(nextVisLeft - currentVisLeft) > 0.2 ||
+      Math.abs(nextVisRight - currentVisRight) > 0.2;
+    currentStageShiftX = nextStageShiftX;
+    currentVisLeft = nextVisLeft;
+    currentVisRight = nextVisRight;
     applyEdgeHorizontalClamping();
+    if (changed || edgePeekSide) {
+      measureAndReportLayout(false);
+    }
   };
 
   window.__agySetEdgePeekState = (sideOrNull, phase = 'peeking') => {
@@ -1806,6 +1859,10 @@
 
   window.__agyExitEdgePeek = () => {
     exitEdgePeek('api');
+  };
+
+  window.__agyNativeFlip = (flipped) => {
+    activeSkinCtrl?.setFlip?.(Boolean(flipped), false);
   };
 
   window.__agyNativeDragMove = (vx, vy) => {
@@ -1824,6 +1881,11 @@
     const prevDir = walkDir;
     walkDir = d;
     els.petStage.classList.toggle('is-walking', d !== 0);
+    if (d === 0) {
+      clearNativeWalkWatchdog();
+    } else if (isNative && Math.abs(Number(dx) || 0) > 0.02) {
+      armNativeWalkWatchdog();
+    }
     if ((prevDir === 0) !== (d === 0)) {
       applyEffectiveMood();
     }
@@ -1834,7 +1896,10 @@
     const d = Number(dir) || 0;
     walkDir = d;
     els.petStage.classList.toggle('is-walking', d !== 0);
-    if (d !== 0) {
+    if (d === 0) {
+      clearNativeWalkWatchdog();
+    } else {
+      if (isNative) armNativeWalkWatchdog();
       activeSkinCtrl?.setFlip?.(d < 0, true);
     }
     applyEffectiveMood();

@@ -242,12 +242,19 @@ body.is-window-dragging .pet-stage {
 }
 
 /* --- Edge-Peek (Hide in Screen Border & Poke Little Head Out) --- */
-body.is-edge-peeking #quotaPill,
-.is-edge-peeking #quotaPill,
-body.is-edge-peeking .control-bar {
-  opacity: 0 !important;
-  pointer-events: none !important;
-  transform: translate3d(var(--pill-shift-x, 0px), 4px, 0) scale(0.92);
+body.is-edge-peeking .control-bar:not(.pill-hidden) {
+  opacity: 1;
+  pointer-events: auto;
+  z-index: 12;
+}
+
+body.is-edge-peeking[data-peek-side="right"] .control-bar:not(.pill-hidden),
+body.is-edge-peeking[data-peek-side="left"] .control-bar:not(.pill-hidden) {
+  transform: translate3d(var(--pill-shift-x, 0px), 12px, 0);
+}
+
+body.is-edge-peeking[data-peek-side="bottom"] .control-bar:not(.pill-hidden) {
+  transform: translate3d(var(--pill-shift-x, 0px), 48px, 0);
 }
 
 body.is-edge-peeking .pet-treat-btn,
@@ -307,10 +314,14 @@ body.is-edge-peeking[data-peek-side="left"] .pet-stage.is-fallback-peek .pet-ski
 
 body.is-edge-peeking[data-peek-side="bottom"] .pet-stage .pet-skin-host {
   transform-origin: 50% 85%;
-  transform: translateY(52%);
+  transform: translateY(36%);
 }
 
 /* Standalone Browser Preview Edge Docking (when not inside macOS NSPanel) */
+body.is-browser-edge-peeking .control-bar:not(.pill-hidden) {
+  align-self: center;
+}
+
 body.is-browser-edge-peeking[data-peek-side="right"] .pet-stack {
   align-items: flex-end;
 }
