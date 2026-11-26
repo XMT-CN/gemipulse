@@ -83,6 +83,7 @@ const TOOLS = [
       type: "object",
       properties: {
         rawText: { type: "string", description: "直接粘贴 View Usage 原始多行文本进行一次性解析与全池校准" },
+        switchAccount: { type: "boolean", description: "设为 true 切换账号并将所有额度池锚点重置为 100%" },
         planTier: { type: "string", enum: ["ultra", "pro"], description: "套餐档位：ultra 或 pro" },
         poolId: { type: "string", enum: ["gemini", "claudeGpt"] },
         mode: { type: "string", enum: ["usage", "calibrated", "budget"] },
@@ -338,7 +339,7 @@ function handleRequest(req) {
     return {
       protocolVersion: typeof params.protocolVersion === "string" ? params.protocolVersion : "2025-03-26",
       capabilities: { tools: {}, resources: {} },
-      serverInfo: { name: "gemipulse", version: "3.3.0" },
+      serverInfo: { name: "gemipulse", version: "3.3.1" },
     };
   }
   if (method === "ping") return {};

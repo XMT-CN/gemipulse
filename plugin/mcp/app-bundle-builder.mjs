@@ -9,7 +9,7 @@ export const PETS_DIR = path.resolve(__dirname, "../../pets");
 export const PREBUILT_HTML_PATH = path.resolve(__dirname, "dashboard.html");
 
 const HOST_ADAPT_CSS = `
-:root {
+:root[data-theme-mode="system"] {
   --modal-bg: var(--color-background-primary, rgba(13, 17, 26, 0.94));
   --card-bg: var(--color-background-secondary, rgba(255, 255, 255, 0.036));
   --card-bg-hover: var(--color-background-tertiary, rgba(255, 255, 255, 0.068));
@@ -20,15 +20,21 @@ const HOST_ADAPT_CSS = `
   --text-muted: var(--color-text-tertiary, #94a3b8);
   --text-dim: var(--color-text-disabled, #64748b);
 }
-[data-theme="light"] thead th { background: var(--color-background-secondary, #f1f5f9) !important; }
-[data-theme="light"] .table-card,
-[data-theme="light"] .kpi-card,
-[data-theme="light"] .dsh-card,
-[data-theme="light"] .kpi6-tile,
-[data-theme="light"] .session-card { background: var(--card-bg); }
+:root[data-theme-mode="system"][data-theme="light"] {
+  --modal-bg: var(--color-background-primary, rgba(246, 248, 252, 0.96));
+  --card-bg: var(--color-background-secondary, rgba(255, 255, 255, 0.88));
+  --card-bg-hover: var(--color-background-tertiary, rgba(255, 255, 255, 0.98));
+  --border-subtle: var(--color-border-primary, rgba(15, 23, 42, 0.12));
+  --border-soft: var(--color-border-secondary, rgba(15, 23, 42, 0.075));
+  --text-primary: var(--color-text-primary, #0f172a);
+  --text-secondary: var(--color-text-secondary, #334155);
+  --text-muted: var(--color-text-tertiary, #475569);
+  --text-dim: var(--color-text-disabled, #64748b);
+}
+:root[data-theme-mode="system"][data-theme="light"] thead th { background: var(--color-background-secondary, #f1f5f9); }
 html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; overflow-y: visible; }
 .modal-shell { min-height: 540px; height: auto; flex: 1; border-radius: 10px; border-color: var(--border-subtle); }
-.modal-header { cursor: default; }
+.top-deck { cursor: default; }
 #closeBtn { display: none !important; }
 `;
 
@@ -130,13 +136,25 @@ function createMcpBridgeShim(embeddedPetsData) {
     }
   }
 
+  function syncThemeModeAttr() {
+    const mode = window.GemiPulseTheme?.getMode?.() || window.__gemipulseThemeMode || getStoredThemeMode();
+    document.documentElement.setAttribute('data-theme-mode', mode);
+    return mode;
+  }
+  syncThemeModeAttr();
+  if (typeof MutationObserver === 'function') {
+    new MutationObserver(() => {
+      syncThemeModeAttr();
+    }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+  }
+
   function applyHostContext(ctx) {
     if (!ctx || typeof ctx !== 'object') return;
     if (ctx.theme === 'light' || ctx.theme === 'dark') {
       if (window.GemiPulseTheme && typeof window.GemiPulseTheme.setHostTheme === 'function') {
         window.GemiPulseTheme.setHostTheme(ctx.theme);
       }
-      const mode = window.GemiPulseTheme?.getMode?.() || window.__gemipulseThemeMode || getStoredThemeMode();
+      const mode = syncThemeModeAttr();
       if (mode === 'system') {
         document.documentElement.setAttribute('data-theme', ctx.theme);
         document.documentElement.style.colorScheme = ctx.theme;
@@ -155,7 +173,19 @@ function createMcpBridgeShim(embeddedPetsData) {
     const hadWaiter = resultWaiters.length > 0;
     while (resultWaiters.length) resultWaiters.shift()(sc);
     const activeRange = document.querySelector('.range-pill.active')?.dataset?.range || 'today';
-    const needsSwitch = (sc.view === 'model' && sc.model) || (sc.view === 'session' && sc.session?.conversationId) || (sc.range && sc.range !== activeRange) || !hadWaiter;
+    const isSpecificTarget =
+      (sc.view === 'model' && sc.model) ||
+      (sc.view === 'session' && sc.session?.conversationId);
+    const activeTabBtn = document.querySelector('.tab-btn.active')?.dataset?.tab || 'live';
+    const isSessionView = Boolean(
+      document.getElementById('sessionView') &&
+      !document.getElementById('sessionView').classList.contains('hidden')
+    );
+    const userInOtherTab = isSessionView || (activeTabBtn && activeTabBtn !== 'live');
+    const needsSwitch =
+      isSpecificTarget ||
+      (sc.range && sc.range !== activeRange) ||
+      (!hadWaiter && !userInOtherTab);
     if (!needsSwitch || typeof window.__agyModalSetView !== 'function') return;
     if (sc.range === 'custom' && sc.dateRange) {
       const f = document.getElementById('customFromInput'), t = document.getElementById('customToInput');
@@ -166,7 +196,7 @@ function createMcpBridgeShim(embeddedPetsData) {
     if (pill && !pill.classList.contains('active')) pill.click();
     if (sc.view === 'model' && sc.model) window.__agyModalSetView('model', sc.model);
     else if (sc.view === 'session' && sc.session?.conversationId) window.__agyModalSetView('session', sc.session.conversationId);
-    else window.__agyModalSetView('overview', '');
+    else if (!userInOtherTab) window.__agyModalSetView('overview', '');
   }
 
   window.addEventListener('message', (ev) => {
@@ -253,7 +283,7 @@ function createMcpBridgeShim(embeddedPetsData) {
         return jsonRes({ ok: false, error: err?.message || 'Quota parse failed' }, 400);
       }
     }
-    if (url.pathname === '/api/quota/calibrate') {
+    if (url.pathname === '/api/quota/calibrate' && init?.method?.toUpperCase() === 'POST') {
       try {
         const body = init?.body ? JSON.parse(String(init.body)) : {};
         cachedResult = null;
@@ -332,10 +362,34 @@ function createMcpBridgeShim(embeddedPetsData) {
           resultWaiters.push(() => { clearTimeout(timer); r(); });
         });
       }
-      if (cachedResult && Date.now() - cachedResult.ts < 3000) {
+      if (!refreshNext && cachedResult && Date.now() - cachedResult.ts < 3000) {
         const d = cachedResult.data;
-        const match = d.view === reqView && (!d.range || d.range === reqRange) && (reqView !== 'model' || d.model === reqModel) && (reqView !== 'session' || d.session?.conversationId === (p.get('session') || ''));
-        if (match && !p.get('tool') && !p.get('day') && !p.get('workspace') && !p.get('skill') && !p.get('command') && !p.get('pool') && !p.get('clientSource') && !p.get('q') && (Number(p.get('page') || 1) === 1)) {
+        const reqFrom = p.get('from') || '';
+        const reqTo = p.get('to') || '';
+        const reqSort = p.get('sort') || '';
+        const reqTab = p.get('tab') || '';
+        const reqPool = p.get('pool') || '';
+        const reqClientSource = p.get('clientSource') || '';
+        const reqDay = p.get('day') || '';
+        const reqPageSize = Number(p.get('pageSize') || 10);
+        const cachedSort = d.insights?.activeFilters?.sort || '';
+        const cachedPool = d.insights?.activeFilters?.pool || 'all';
+        const cachedClientSource = d.insights?.activeFilters?.clientSource || 'all';
+        const cachedDay = d.insights?.activeFilters?.day || '';
+        const match =
+          d.view === reqView &&
+          (!d.range || d.range === reqRange) &&
+          (!reqFrom || d.dateRange?.start === reqFrom) &&
+          (!reqTo || d.dateRange?.end === reqTo) &&
+          (!reqSort || reqSort === cachedSort) &&
+          (!reqTab || reqTab === 'models') &&
+          (!reqPool || reqPool === cachedPool) &&
+          (!reqClientSource || reqClientSource === cachedClientSource) &&
+          (!reqDay || reqDay === cachedDay) &&
+          reqPageSize === 10 &&
+          (reqView !== 'model' || d.model === reqModel) &&
+          (reqView !== 'session' || d.session?.conversationId === (p.get('session') || ''));
+        if (match && !p.get('tool') && !p.get('workspace') && !p.get('skill') && !p.get('command') && !p.get('q') && (Number(p.get('page') || 1) === 1)) {
           cachedResult = null;
           return jsonRes(d);
         }
@@ -434,7 +488,7 @@ function createMcpBridgeShim(embeddedPetsData) {
   };
 
   (async () => {
-    const info = { name: 'gemipulse', version: '3.3.0' };
+    const info = { name: 'gemipulse', version: '3.3.1' };
     try {
       let res;
       try {
@@ -447,6 +501,15 @@ function createMcpBridgeShim(embeddedPetsData) {
     } catch {} finally {
       if (!ready) { ready = true; resolveReady(); }
     }
+    setInterval(() => {
+      if (!ready || document.hidden || activeTools > 0) return;
+      const el = document.activeElement;
+      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable)) return;
+      const activeTab = document.querySelector('.tab-btn.active')?.dataset?.tab || 'live';
+      if (activeTab === 'settings') return;
+      const refreshBtn = document.getElementById('refreshBtn');
+      if (refreshBtn && !refreshBtn.disabled) refreshBtn.click();
+    }, 30000);
     let lastW = 0, lastH = 0;
     const target = document.querySelector('.modal-shell') || document.documentElement;
     if (typeof ResizeObserver === 'function' && target) {

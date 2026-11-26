@@ -656,6 +656,7 @@ export function createAppServer(options = {}) {
         const resolvedBrainDir = brainDir || path.join(antigravityDir, "brain");
         const stats = scanBrainStorage({
           brainDir: resolvedBrainDir,
+          antigravityDir,
           force: url.searchParams.get("refresh") === "1",
           nowMs: getNowMs(),
         });
@@ -740,7 +741,7 @@ export function createAppServer(options = {}) {
           invalidateMemo();
           const nextState = buildState(true);
           broadcastState(nextState);
-          sendJson(req, res, 200, nextState);
+          sendJson(req, res, 200, { ok: true, ...nextState });
         } catch (err) {
           sendJson(req, res, err?.statusCode || 400, { ok: false, error: err?.message || "Calibration failed" });
         }
@@ -800,7 +801,7 @@ export function createAppServer(options = {}) {
       if (method === "GET" && pathname === "/api/settings/backup") {
         sendJson(req, res, 200, {
           ok: true,
-          version: "3.3.0",
+          version: "3.3.1",
           exportedAt: new Date(getNowMs()).toISOString(),
           quotaConfig: loadQuotaConfig(configDir),
           petSettings: loadPetSettings(configDir),

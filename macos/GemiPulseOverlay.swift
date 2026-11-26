@@ -97,6 +97,9 @@ final class DraggablePetPanel: NSPanel {
                 trackingMouseDown = false
                 isNativeDragging = false
                 dragSamples.removeAll()
+                if isPopoverExpanded && !isKeyWindow {
+                    makeKey()
+                }
                 super.sendEvent(event)
                 return
             }
@@ -322,6 +325,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         }
 
         acquireInstanceLockfile()
+        setupMainMenu()
         setupSignalHandlers()
         setupStatusBarItem()
         setupPetPanel()
@@ -456,17 +460,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private func setupInputAndPowerObservers() {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self else { return event }
-            if event.keyCode == 53, self.modalWindow.isVisible, self.modalWindow.isKeyWindow {
-                self.hideModal()
-                return nil
+            if event.keyCode == 53 {
+                if self.modalWindow.isVisible, self.modalWindow.isKeyWindow {
+                    self.hideModal()
+                    return nil
+                }
+                if self.petPanel?.isPopoverExpanded == true {
+                    self.collapsePetPopoverAtomically()
+                    return nil
+                }
             }
             return event
         }
 
-        // Event-driven desktop pointer hit-testing & nearby cursor gaze (0 idle CPU wakeups when mouse is still!)
-        globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] _ in
+        // Event-driven desktop pointer hit-testing, outside-click popover dismissal & nearby cursor gaze
+        globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged, .leftMouseDown, .rightMouseDown]) { [weak self] event in
+            let eventType = event.type
             Task { @MainActor in
-                self?.handleDesktopPointerMoved()
+                guard let self else { return }
+                if eventType == .leftMouseDown || eventType == .rightMouseDown {
+                    if self.petPanel?.isPopoverExpanded == true {
+                        let mouse = NSEvent.mouseLocation
+                        if !self.petPanel.frame.contains(mouse) {
+                            self.collapsePetPopoverAtomically()
+                        }
+                    }
+                    return
+                }
+                self.handleDesktopPointerMoved()
             }
         }
         localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] event in
@@ -670,6 +691,87 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             lastCursorEvalTime = now
             petWebView.evaluateJavaScript("window.__agyNativeCursor?.(0, 0, false)", completionHandler: nil)
         }
+    }
+
+    private func setupMainMenu() {
+        let mainMenu = NSMenu()
+
+        let appMenuItem = NSMenuItem()
+        mainMenu.addItem(appMenuItem)
+        let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "Quit GemiPulse", action: #selector(handleQuitApp), keyEquivalent: "q").target = self
+        appMenuItem.submenu = appMenu
+
+        let editMenuItem = NSMenuItem()
+        mainMenu.addItem(editMenuItem)
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        let redoItem = NSMenuItem(title: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+        redoItem.keyEquivalentModifierMask = [.command, .shift]
+        editMenu.addItem(redoItem)
+        editMenu.addItem(.separator())
+        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenuItem.submenu = editMenu
+
+        NSApp.mainMenu = mainMenu
+    }
+
+    private func makeClipboardUserScript(bridgeName: String) -> WKUserScript {
+        let source = """
+        (function() {
+          if (typeof window.__agyReadClipboard === 'function') return;
+          const pending = new Map();
+          let seq = 0;
+          window.__agyResolveClipboard = function(reqId, text) {
+            const entry = pending.get(reqId);
+            if (!entry) return;
+            pending.delete(reqId);
+            clearTimeout(entry.timer);
+            entry.resolve(typeof text === 'string' ? text : '');
+          };
+          window.__agyReadClipboard = function() {
+            return new Promise((resolve) => {
+              const bridge = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.\(bridgeName);
+              if (!bridge || typeof bridge.postMessage !== 'function') {
+                resolve('');
+                return;
+              }
+              const reqId = 'cb_' + (++seq);
+              const timer = setTimeout(() => {
+                if (pending.has(reqId)) {
+                  pending.delete(reqId);
+                  resolve('');
+                }
+              }, 1500);
+              pending.set(reqId, { resolve, timer });
+              try {
+                bridge.postMessage({ action: 'readClipboard', requestId: reqId });
+              } catch (e) {
+                pending.delete(reqId);
+                clearTimeout(timer);
+                resolve('');
+              }
+            });
+          };
+        })();
+        """
+        return WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: false)
+    }
+
+    private func handleReadClipboard(in webView: WKWebView?, payload: [String: Any]) {
+        guard let reqId = payload["requestId"] as? String, !reqId.isEmpty, let webView else {
+            return
+        }
+        let text = NSPasteboard.general.string(forType: .string) ?? ""
+        guard let argsData = try? JSONSerialization.data(withJSONObject: [reqId, text]),
+              let argsJSON = String(data: argsData, encoding: .utf8) else {
+            return
+        }
+        let script = "(function(){ const a = \(argsJSON); window.__agyResolveClipboard?.(a[0], a[1]); })()"
+        webView.evaluateJavaScript(script, completionHandler: nil)
     }
 
     // MARK: - Status Bar Tray & Context Menus
@@ -922,6 +1024,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         }
 
         let config = WKWebViewConfiguration()
+        config.userContentController.addUserScript(makeClipboardUserScript(bridgeName: "petBridge"))
         config.userContentController.add(WeakScriptMessageHandler(target: self), name: "petBridge")
 
         petWebView = WKWebView(frame: NSRect(origin: .zero, size: initialFrame.size), configuration: config)
@@ -956,6 +1059,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         }
 
         let config = WKWebViewConfiguration()
+        config.userContentController.addUserScript(makeClipboardUserScript(bridgeName: "modalBridge"))
         config.userContentController.add(WeakScriptMessageHandler(target: self), name: "modalBridge")
 
         modalWebView = WKWebView(frame: NSRect(origin: .zero, size: initialFrame.size), configuration: config)
@@ -1744,6 +1848,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             let menu = buildPetContextMenu()
             menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
 
+        case "readClipboard":
+            handleReadClipboard(in: petWebView, payload: payload)
+
         default:
             break
         }
@@ -1753,6 +1860,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         switch action {
         case "closeModal":
             hideModal()
+
+        case "readClipboard":
+            handleReadClipboard(in: modalWebView, payload: payload)
 
         case "dragMove":
             let dx = CGFloat((payload["deltaX"] as? NSNumber)?.doubleValue ?? 0)

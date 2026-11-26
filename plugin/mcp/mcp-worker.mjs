@@ -12,6 +12,7 @@ const [
     buildExportReportPayload,
     clearTelemetryCache,
     computeAnalytics,
+    computePetState,
     DEFAULT_ANTIGRAVITY_DIR,
     importSettingsBackup,
     loadTelemetrySnapshot,
@@ -59,15 +60,35 @@ function formatPoolSummary(p) {
 function trimPayloadIfNeeded(data) {
   if (Buffer.byteLength(JSON.stringify(data), "utf8") <= MAX_BYTES) return data;
   const clone = structuredClone(data);
-  if (Array.isArray(clone.stepDetails)) clone.stepDetails = clone.stepDetails.slice(0, 100);
+  if (Array.isArray(clone.insights?.sessionCards)) {
+    clone.insights.sessionCards = clone.insights.sessionCards.slice(0, 60).map((c) => {
+      if (!c || typeof c !== "object") return c;
+      const copy = { ...c };
+      if (typeof copy.lastMessage === "string" && copy.lastMessage.length > 80) {
+        copy.lastMessage = copy.lastMessage.slice(0, 80);
+      }
+      return copy;
+    });
+  }
+  if (Array.isArray(clone.stepDetails)) clone.stepDetails = clone.stepDetails.slice(0, 250);
   if (Array.isArray(clone.calls?.items)) clone.calls.items = clone.calls.items.slice(0, 10);
   if (Array.isArray(clone.sessions?.items)) clone.sessions.items = clone.sessions.items.slice(0, 10);
-  if (Array.isArray(clone.insights?.sessionCards)) clone.insights.sessionCards = clone.insights.sessionCards.slice(0, 30);
   if (Buffer.byteLength(JSON.stringify(clone), "utf8") > MAX_BYTES) {
-    if (Array.isArray(clone.stepDetails)) clone.stepDetails = clone.stepDetails.slice(0, 30);
+    if (Array.isArray(clone.insights?.sessionCards)) {
+      clone.insights.sessionCards = clone.insights.sessionCards.slice(0, 40).map((c) => {
+        if (!c || typeof c !== "object") return c;
+        const { composition: _comp, lastMessage: _msg, ...rest } = c;
+        return rest;
+      });
+    }
+    if (Array.isArray(clone.stepDetails)) clone.stepDetails = clone.stepDetails.slice(0, 120);
+    if (Array.isArray(clone.timeline) && clone.timeline.length > 120) clone.timeline = clone.timeline.slice(-120);
+  }
+  if (Buffer.byteLength(JSON.stringify(clone), "utf8") > MAX_BYTES) {
+    if (Array.isArray(clone.stepDetails)) clone.stepDetails = clone.stepDetails.slice(0, 60);
     if (clone.calls) clone.calls.items = [];
     if (clone.sessions) clone.sessions.items = [];
-    if (clone.insights?.sessionCards) clone.insights.sessionCards = clone.insights.sessionCards.slice(0, 12);
+    if (clone.insights?.sessionCards) clone.insights.sessionCards = clone.insights.sessionCards.slice(0, 20);
     if (Array.isArray(clone.timeline) && clone.timeline.length > 80) clone.timeline = clone.timeline.slice(-80);
   }
   return clone;
@@ -183,12 +204,17 @@ async function handleToolCall(name, args = {}) {
     const snapshot = loadTelemetrySnapshot({ antigravityDir, configDir, nowMs });
     calibrateQuota(args, { configDir, nowMs, allTurns: snapshot.allTurns });
     const pools = computeQuotaPools(snapshot.allTurns, { configDir, nowMs });
+    const state = computePetState(snapshot, pools, { configDir, nowMs });
     const summary = pools.map(formatPoolSummary).join(" | ");
-    return { content: [{ type: "text", text: `已更新本地额度配置: ${summary}` }], structuredContent: { ok: true, pools } };
+    return {
+      content: [{ type: "text", text: `已更新本地额度配置: ${summary}` }],
+      structuredContent: { ok: true, ...state, pools },
+    };
   }
   if (name === "get_brain_stats") {
     const stats = scanBrainStorage({
       brainDir: resolvedBrainDir,
+      antigravityDir: resolvedAntigravityDir,
       force: args?.refresh === true,
       nowMs: Date.now(),
     });
@@ -254,7 +280,7 @@ async function handleToolCall(name, args = {}) {
   if (name === "backup_settings") {
     const backup = {
       ok: true,
-      version: "3.3.0",
+      version: "3.3.1",
       exportedAt: new Date().toISOString(),
       quotaConfig: loadQuotaConfig(configDir),
       petSettings: loadPetSettings(configDir),

@@ -34,6 +34,16 @@
     while (el.firstChild) el.removeChild(el.firstChild);
   }
 
+  // Compute CSS-pixel-aligned SVG width so text stays ~10-11px at both 320px and 980px!
+  function resolveChartWidth(el, fallbackW = 460) {
+    let cw = 0;
+    try {
+      cw = Math.round(el?.getBoundingClientRect?.().width || el?.clientWidth || el?.parentElement?.clientWidth || 0);
+    } catch {}
+    if (!Number.isFinite(cw) || cw < 180) return fallbackW;
+    return Math.min(960, cw);
+  }
+
   function formatTokensCompact(val) {
     const num = Number(val || 0);
     if (!Number.isFinite(num) || num <= 0) return '0';
@@ -257,8 +267,8 @@
       })
     );
 
-    // Subtle ping halo + solid dot on latest point
-    if (opts.ping !== false) {
+    // Subtle ping halo (ONLY when explicitly active!) + solid dot on latest point
+    if (opts.ping === true) {
       svg.appendChild(
         svgEl('circle', {
           cx: last[0].toFixed(1),
@@ -292,6 +302,7 @@
 
     let track = el.querySelector('.ctx-fixed-track');
     let legend = el.querySelector('.ctx-legend-grid');
+    let fallbackNote = el.querySelector('.ctx-fallback-note');
 
     if (!track) {
       clearEl(el);
@@ -305,6 +316,17 @@
         seg.style.setProperty('--seg-color', slot.color);
         track.appendChild(seg);
       }
+      const totalSeg = document.createElement('div');
+      totalSeg.className = 'ctx-fixed-seg ctx-slot-total';
+      totalSeg.dataset.slot = 'total';
+      totalSeg.style.setProperty('--seg-w', '0%');
+      totalSeg.style.setProperty('--seg-color', '#6366f1');
+      track.appendChild(totalSeg);
+
+      fallbackNote = document.createElement('div');
+      fallbackNote.className = 'ctx-fallback-note hidden';
+      fallbackNote.textContent = '总占用 (无细分明细)';
+
       legend = document.createElement('div');
       legend.className = 'ctx-legend-grid';
       for (const slot of CONTEXT_SLOTS) {
@@ -322,7 +344,7 @@
         item.append(dot, name, val);
         legend.appendChild(item);
       }
-      el.append(track, legend);
+      el.append(track, fallbackNote, legend);
     }
 
     const vals = CONTEXT_SLOTS.map((slot, idx) => ({
@@ -332,27 +354,38 @@
     }));
     const sum = vals.reduce((acc, s) => acc + s.val, 0);
     const hasBreakdown = sum > 0;
+    const totalOnlyMode = !hasBreakdown && used > 0;
 
-    // Update fixed 5 DOM nodes in-place (preserving CSS transitions!)
+    // Update fixed 5 category slots + neutral total fallback slot in-place
     for (const s of vals) {
       const seg = track.querySelector(`.ctx-fixed-seg[data-slot="${s.key}"]`);
       if (!seg) continue;
-      let widthPct = 0;
-      if (hasBreakdown) {
-        widthPct = Math.min(100, (s.val / limit) * 100);
-      } else if (used > 0 && s.key === 'model') {
-        widthPct = Math.min(100, (used / limit) * 100);
-      }
+      const widthPct = hasBreakdown ? Math.min(100, (s.val / limit) * 100) : 0;
       seg.style.setProperty('--seg-w', `${widthPct.toFixed(2)}%`);
-      seg.title = `${s.label}: ${formatTokensCompact(hasBreakdown ? s.val : (s.key === 'model' ? used : 0))}`;
+      seg.title = `${s.label}: ${formatTokensCompact(hasBreakdown ? s.val : 0)}`;
+    }
+    const totalSeg = track.querySelector('.ctx-fixed-seg[data-slot="total"]');
+    if (totalSeg) {
+      const totalW = totalOnlyMode ? Math.min(100, (used / limit) * 100) : 0;
+      totalSeg.style.setProperty('--seg-w', `${totalW.toFixed(2)}%`);
+      totalSeg.title = totalOnlyMode ? `总占用: ${formatTokensCompact(used)} (无细分明细)` : '';
     }
 
-    // Update 2-column legend sorted descending via CSS order (never recreating nodes!)
-    const sorted = [...vals].sort((a, b) => b.val - a.val || a.defaultOrder - b.defaultOrder);
-    sorted.forEach((s, rankIdx) => {
+    if (fallbackNote) {
+      fallbackNote.classList.toggle('hidden', !totalOnlyMode);
+      if (totalOnlyMode) {
+        fallbackNote.textContent = `总占用 ${formatTokensCompact(used)} (无细分明细)`;
+      }
+    }
+    if (legend) {
+      legend.classList.toggle('hidden', totalOnlyMode);
+    }
+
+    // Keep legend in exact bar order (system -> injected -> tools -> model -> user)
+    vals.forEach((s) => {
       const item = legend.querySelector(`.ctx-legend-item[data-slot="${s.key}"]`);
       if (!item) return;
-      item.style.order = String(rankIdx);
+      item.style.order = String(s.defaultOrder);
       item.classList.toggle('is-zero', hasBreakdown ? s.val <= 0 : true);
       const valEl = item.querySelector('.ctx-legend-val');
       if (valEl) {
@@ -408,9 +441,9 @@
     const wrap = document.createElement('div');
     wrap.className = 'adaptive-chart-wrap';
 
-    const W = 420;
-    const H = 136;
-    const padL = isCost ? 40 : 38;
+    const W = resolveChartWidth(el, 460);
+    const H = 152;
+    const padL = isCost ? 46 : 44;
     const padR = 10;
     const padT = 24;
     const padB = 22;
@@ -421,6 +454,7 @@
       viewBox: `0 0 ${W} ${H}`,
       class: 'adaptive-svg',
     });
+    svg.style.height = `${H}px`;
 
     // Horizontal grid lines
     for (const frac of [0, 0.5, 1]) {
@@ -436,11 +470,11 @@
         })
       );
       const yLbl = svgEl('text', {
-        x: padL - 5,
-        y: (y + 3).toFixed(1),
+        x: padL - 6,
+        y: (y + 3.5).toFixed(1),
         'text-anchor': 'end',
-        fill: 'var(--text-dim)',
-        'font-size': '8.5',
+        fill: 'var(--text-muted)',
+        'font-size': '10.5',
       });
       yLbl.textContent = frac === 0
         ? (isCost ? '$0' : '0')
@@ -459,8 +493,9 @@
     });
 
     const colW = plotW / buckets.length;
-    const dense = buckets.length > 14;
-    const labelStep = dense ? Math.max(1, Math.ceil(buckets.length / 6)) : 1;
+    const maxLabels = Math.max(4, Math.floor(plotW / 44));
+    const dense = buckets.length > maxLabels;
+    const labelStep = dense ? Math.max(1, Math.ceil(buckets.length / maxLabels)) : 1;
 
     buckets.forEach((b, idx) => {
       const cx = padL + colW * idx + colW / 2;
@@ -526,10 +561,10 @@
       if (showX) {
         const xl = svgEl('text', {
           x: cx.toFixed(1),
-          y: H - 6,
+          y: H - 5,
           'text-anchor': 'middle',
-          fill: isSelected ? 'var(--text-primary)' : 'var(--text-dim)',
-          'font-size': dense ? '8' : '8.5',
+          fill: isSelected ? 'var(--text-primary)' : 'var(--text-muted)',
+          'font-size': '10',
           'font-weight': isSelected ? '600' : '400',
         });
         xl.textContent = isHourly
@@ -601,10 +636,10 @@
       );
       const pt = svgEl('text', {
         x: (pillX + pillW / 2).toFixed(1),
-        y: '13.2',
+        y: '13.8',
         'text-anchor': 'middle',
         fill: 'var(--chart-val-peak)',
-        'font-size': '8',
+        'font-size': '9.5',
         'font-weight': '600',
       });
       pt.textContent = peakLabel;
@@ -667,8 +702,13 @@
     const weeks = [];
     let curWeek = new Array(7).fill(null);
     for (const b of buckets) {
-      const d = b.date ? new Date(`${b.date}T00:00:00`) : null;
-      const dow = d && !Number.isNaN(d.getTime()) ? (d.getDay() + 6) % 7 : 0;
+      let dow = 0;
+      if (Number.isInteger(b.weekday) && b.weekday >= 0 && b.weekday <= 6) {
+        dow = b.weekday;
+      } else {
+        const d = b.date ? new Date(`${b.date}T00:00:00`) : null;
+        dow = d && !Number.isNaN(d.getTime()) ? (d.getDay() + 6) % 7 : 0;
+      }
       if (dow === 0 && curWeek.some(Boolean)) {
         weeks.push(curWeek);
         curWeek = new Array(7).fill(null);
@@ -782,7 +822,9 @@
     const metric = opts.metric === 'cost' ? 'cost' : 'tokens';
     const isCost = metric === 'cost';
     const activeMonth = opts.activeMonth || '';
+    const activeModel = opts.activeModel || '';
     const onSelectMonth = typeof opts.onSelectMonth === 'function' ? opts.onSelectMonth : null;
+    const onSelectModel = typeof opts.onSelectModel === 'function' ? opts.onSelectModel : null;
 
     if (!list.length) {
       const empty = document.createElement('div');
@@ -833,9 +875,9 @@
     const wrap = document.createElement('div');
     wrap.className = 'monthly-stacked-wrap';
 
-    const W = 420;
-    const H = 136;
-    const padL = isCost ? 40 : 38;
+    const W = resolveChartWidth(el, 460);
+    const H = 150;
+    const padL = isCost ? 46 : 44;
     const padR = 10;
     const padT = 14;
     const padB = 22;
@@ -843,6 +885,7 @@
     const plotH = H - padT - padB;
 
     const svg = svgEl('svg', { viewBox: `0 0 ${W} ${H}`, class: 'monthly-svg' });
+    svg.style.height = `${H}px`;
 
     for (const frac of [0, 0.5, 1]) {
       const y = padT + plotH * (1 - frac);
@@ -857,11 +900,11 @@
         })
       );
       const yLbl = svgEl('text', {
-        x: padL - 5,
-        y: (y + 3).toFixed(1),
+        x: padL - 6,
+        y: (y + 3.5).toFixed(1),
         'text-anchor': 'end',
-        fill: 'var(--text-dim)',
-        'font-size': '8.5',
+        fill: 'var(--text-muted)',
+        'font-size': '10.5',
       });
       yLbl.textContent = frac === 0
         ? (isCost ? '$0' : '0')
@@ -870,7 +913,9 @@
     }
 
     const colW = plotW / list.length;
-    const barW = Math.max(8, Math.min(22, colW * 0.62));
+    const barW = Math.max(8, Math.min(24, colW * 0.62));
+    const maxMonthLabels = Math.max(4, Math.floor(plotW / 34));
+    const monthLabelStep = list.length > maxMonthLabels ? Math.ceil(list.length / maxMonthLabels) : 1;
 
     list.forEach((m, idx) => {
       const cx = padL + colW * idx + colW / 2;
@@ -903,34 +948,40 @@
         if (!seg) continue;
         const v = isCost ? Number(seg.costUsd || 0) : Number(seg.tokens || 0);
         if (v <= 0) continue;
-        const segH = Math.max(1.5, (v / maxMonth) * plotH);
-        yCursor -= segH;
-        g.appendChild(
-          svgEl('rect', {
-            x: (cx - barW / 2).toFixed(1),
-            y: Math.max(padT, yCursor).toFixed(1),
-            width: barW.toFixed(1),
-            height: segH.toFixed(1),
-            rx: '1.5',
-            fill: colorMap.get(key),
-            'data-model-key': key,
-            class: 'month-seg-rect',
-          })
-        );
+        const rawH = Math.max(1.5, (v / maxMonth) * plotH);
+        const topY = Math.max(padT, yCursor - rawH);
+        const segH = Math.max(0, yCursor - topY);
+        yCursor = topY;
+        if (segH <= 0.1) continue;
+        const rect = svgEl('rect', {
+          x: (cx - barW / 2).toFixed(1),
+          y: topY.toFixed(1),
+          width: barW.toFixed(1),
+          height: segH.toFixed(1),
+          rx: '1.5',
+          fill: colorMap.get(key),
+          'data-model-key': key,
+          class: 'month-seg-rect',
+        });
+        if (activeModel && activeModel !== key) rect.style.opacity = '0.18';
+        g.appendChild(rect);
       }
 
-      // Month label (MM月 or YY-MM on Jan)
-      const mm = String(m.month || '').slice(5, 7);
-      const xl = svgEl('text', {
-        x: cx.toFixed(1),
-        y: H - 6,
-        'text-anchor': 'middle',
-        fill: isSelected ? 'var(--text-primary)' : 'var(--text-dim)',
-        'font-size': '8.2',
-        'font-weight': isSelected ? '600' : '400',
-      });
-      xl.textContent = mm === '01' ? String(m.month || '').slice(2) : `${Number(mm)}月`;
-      g.appendChild(xl);
+      // Month label (thinned at narrow 320px so labels never collide!)
+      const showMonthLbl = monthLabelStep === 1 || idx === 0 || idx === list.length - 1 || (idx % monthLabelStep === 0 && (list.length - 1 - idx) >= monthLabelStep);
+      if (showMonthLbl) {
+        const mm = String(m.month || '').slice(5, 7);
+        const xl = svgEl('text', {
+          x: cx.toFixed(1),
+          y: H - 5,
+          'text-anchor': 'middle',
+          fill: isSelected ? 'var(--text-primary)' : 'var(--text-muted)',
+          'font-size': '10',
+          'font-weight': isSelected ? '600' : '400',
+        });
+        xl.textContent = mm === '01' ? String(m.month || '').slice(2) : `${Number(mm)}月`;
+        g.appendChild(xl);
+      }
 
       // Hit target
       g.appendChild(
@@ -983,12 +1034,13 @@
 
     wrap.appendChild(svg);
 
-    // Interactive legend (hover highlights model across all 12 months)
+    // Interactive legend (click highlights/filters model across all 12 months; hover previews)
     const legend = document.createElement('div');
     legend.className = 'monthly-legend';
     for (const key of orderedKeys) {
-      const item = document.createElement('span');
-      item.className = 'monthly-legend-item';
+      const item = document.createElement('button');
+      item.type = 'button';
+      item.className = `monthly-legend-item${activeModel === key ? ' is-selected' : (activeModel ? ' is-dimmed' : '')}`;
       const dot = document.createElement('i');
       dot.style.background = colorMap.get(key);
       const txt = document.createElement('span');
@@ -997,13 +1049,18 @@
 
       item.addEventListener('mouseenter', () => {
         svg.querySelectorAll('.month-seg-rect').forEach((r) => {
-          r.style.opacity = r.getAttribute('data-model-key') === key ? '1' : '0.22';
+          r.style.opacity = r.getAttribute('data-model-key') === key ? '1' : '0.18';
         });
       });
       item.addEventListener('mouseleave', () => {
         svg.querySelectorAll('.month-seg-rect').forEach((r) => {
-          r.style.opacity = '';
+          r.style.opacity = activeModel ? (r.getAttribute('data-model-key') === activeModel ? '1' : '0.18') : '';
         });
+      });
+      item.addEventListener('click', () => {
+        if (onSelectModel) {
+          onSelectModel(activeModel === key ? '' : key, modelLabels.get(key) || key);
+        }
       });
       legend.appendChild(item);
     }
@@ -1078,39 +1135,60 @@
 
     let minX = Infinity;
     let maxX = -Infinity;
-    let maxY = 0;
+    let rawMaxY = 0;
+    let maxCurveY = 0;
+    const allPointYs = [];
     for (const m of visibleModels) {
       for (const p of m.points) {
         const px = Number(p.x ?? 0);
         const py = Number(p.y ?? 0);
         if (Number.isFinite(px)) { minX = Math.min(minX, px); maxX = Math.max(maxX, px); }
-        if (Number.isFinite(py)) maxY = Math.max(maxY, py);
+        if (Number.isFinite(py) && py >= 0) {
+          rawMaxY = Math.max(rawMaxY, py);
+          allPointYs.push(py);
+        }
       }
       for (const c of m.curve) {
         const cx = Number(c.x ?? 0);
         const hi = Number(c.ciHigh ?? c.y ?? 0);
+        const cy = Number(c.y ?? 0);
         if (Number.isFinite(cx)) { minX = Math.min(minX, cx); maxX = Math.max(maxX, cx); }
-        if (Number.isFinite(hi)) maxY = Math.max(maxY, hi);
+        if (Number.isFinite(hi)) rawMaxY = Math.max(rawMaxY, hi);
+        if (Number.isFinite(cy)) maxCurveY = Math.max(maxCurveY, cy);
       }
     }
 
     if (!Number.isFinite(minX) || !Number.isFinite(maxX)) { minX = 0; maxX = 100000; }
     if (maxX <= minX) maxX = minX + 10000;
+
+    // Robust p98 Y-cap so a single outlier (e.g. 160s TTFT spike) doesn't squash 98% of curves into bottom 10%!
+    let maxY = rawMaxY;
+    let clippedOutliers = 0;
+    if (allPointYs.length >= 10 && rawMaxY > 0) {
+      const sortedYs = [...allPointYs].sort((a, b) => a - b);
+      const p98 = sortedYs[Math.min(sortedYs.length - 1, Math.floor(sortedYs.length * 0.98))];
+      const robustCap = Math.max(p98 * 1.15, maxCurveY * 1.12);
+      if (robustCap > 0 && rawMaxY > robustCap * 1.35) {
+        maxY = robustCap;
+        clippedOutliers = allPointYs.filter((v) => v > maxY).length;
+      }
+    }
     if (maxY <= 0) maxY = 1;
     maxY *= 1.08;
 
-    const W = 440;
-    const H = 200;
-    const padL = 44;
+    const W = resolveChartWidth(el, 450);
+    const H = 224;
+    const padL = 52;
     const padR = 14;
-    const padT = 14;
-    const padB = 26;
+    const padT = 24;
+    const padB = 34;
     const plotW = W - padL - padR;
     const plotH = H - padT - padB;
 
     const xScale = (x) => padL + ((x - minX) / (maxX - minX)) * plotW;
-    const yScale = (y) => padT + plotH - (Math.max(0, y) / maxY) * plotH;
+    const yScale = (y) => padT + plotH - (Math.max(0, Math.min(maxY, y)) / maxY) * plotH;
 
+    const yUnitLabel = metricKey === 'costVsContext' ? 'USD ($)' : metricKey === 'tpsVsContext' ? 'tok/s' : '延迟 (s)';
     const formatY = (val) => {
       if (metricKey === 'costVsContext') return formatUsdCompact(val);
       if (metricKey === 'tpsVsContext') return `${val.toFixed(0)}`;
@@ -1123,6 +1201,19 @@
     };
 
     const svg = svgEl('svg', { viewBox: `0 0 ${W} ${H}`, class: 'loess-svg' });
+    svg.style.height = `${H}px`;
+
+    // Y-axis unit caption positioned cleanly above plot area (zero overlap with top Y tick!)
+    const yCap = svgEl('text', {
+      x: padL,
+      y: 12,
+      'text-anchor': 'start',
+      fill: 'var(--text-muted)',
+      'font-size': '10.5',
+      'font-weight': '600',
+    });
+    yCap.textContent = clippedOutliers > 0 ? `${yUnitLabel} · 已按 P98 缩放（${clippedOutliers} 离群点置顶）` : yUnitLabel;
+    svg.appendChild(yCap);
 
     // Y grid lines
     for (const frac of [0, 0.25, 0.5, 0.75, 1]) {
@@ -1140,41 +1231,50 @@
       if (frac === 0 || frac === 0.5 || frac === 1) {
         const yLbl = svgEl('text', {
           x: padL - 6,
-          y: (y + 3).toFixed(1),
+          y: (y + 3.5).toFixed(1),
           'text-anchor': 'end',
-          fill: 'var(--text-dim)',
-          'font-size': '8.5',
+          fill: 'var(--text-muted)',
+          'font-size': '10.5',
         });
         yLbl.textContent = formatY(maxY * frac);
         svg.appendChild(yLbl);
       }
     }
 
-    // X ticks (Context tokens)
+    // X ticks (Context tokens) + "上下文" caption
     for (const frac of [0, 0.5, 1]) {
       const xv = minX + (maxX - minX) * frac;
       const x = xScale(xv);
       const xl = svgEl('text', {
         x: x.toFixed(1),
-        y: H - 7,
+        y: H - 16,
         'text-anchor': frac === 0 ? 'start' : frac === 1 ? 'end' : 'middle',
-        fill: 'var(--text-dim)',
-        'font-size': '8.5',
+        fill: 'var(--text-muted)',
+        'font-size': '10.5',
       });
       xl.textContent = formatTokensCompact(xv);
       svg.appendChild(xl);
     }
+    const xCap = svgEl('text', {
+      x: (padL + plotW / 2).toFixed(1),
+      y: H - 3,
+      'text-anchor': 'middle',
+      fill: 'var(--text-muted)',
+      'font-size': '10',
+    });
+    xCap.textContent = '上下文 (Tokens)';
+    svg.appendChild(xCap);
 
-    // Draw 95% CI bands, scatter dots, and LOESS curves
+    // Draw 95% CI bands (skip wild small-sample bands when n < 20), scatter dots (pinning outliers), and LOESS curves
     for (const m of visibleModels) {
-      if (m.curve.length >= 2) {
+      if (m.curve.length >= 2 && m.points.length >= 20) {
         const upper = m.curve.map((c) => `${xScale(c.x).toFixed(1)},${yScale(c.ciHigh ?? c.y).toFixed(1)}`);
         const lower = [...m.curve].reverse().map((c) => `${xScale(c.x).toFixed(1)},${yScale(Math.max(0, c.ciLow ?? c.y)).toFixed(1)}`);
         svg.appendChild(
           svgEl('polygon', {
             points: [...upper, ...lower].join(' '),
             fill: m.color,
-            'fill-opacity': '0.14',
+            'fill-opacity': '0.10',
           })
         );
       }
@@ -1183,14 +1283,25 @@
       const stride = Math.max(1, Math.ceil(m.points.length / 180));
       for (let i = 0; i < m.points.length; i += stride) {
         const p = m.points[i];
+        const isOutlier = Number(p.y ?? 0) > maxY;
         svg.appendChild(
-          svgEl('circle', {
-            cx: xScale(p.x).toFixed(1),
-            cy: yScale(p.y).toFixed(1),
-            r: '2.1',
-            fill: m.color,
-            'fill-opacity': '0.38',
-          })
+          svgEl('circle', isOutlier
+            ? {
+                cx: xScale(p.x).toFixed(1),
+                cy: (padT + 2).toFixed(1),
+                r: '2.6',
+                fill: 'var(--card-bg)',
+                stroke: m.color,
+                'stroke-width': '1.3',
+                'stroke-opacity': '0.85',
+              }
+            : {
+                cx: xScale(p.x).toFixed(1),
+                cy: yScale(p.y).toFixed(1),
+                r: '2.2',
+                fill: m.color,
+                'fill-opacity': '0.42',
+              })
         );
       }
 
@@ -1240,8 +1351,18 @@
       crosshair.classList.add('visible');
 
       const rows = [];
+      const xTol = (maxX - minX) * 0.05;
       for (const m of visibleModels) {
         if (!m.curve.length) continue;
+        let mMin = Infinity;
+        let mMax = -Infinity;
+        for (const c of m.curve) {
+          const cx = Number(c.x ?? 0);
+          if (cx < mMin) mMin = cx;
+          if (cx > mMax) mMax = cx;
+        }
+        // Do NOT snap tooltip to out-of-range model curves!
+        if (dataX < mMin - xTol || dataX > mMax + xTol) continue;
         let nearest = m.curve[0];
         let bestDist = Math.abs(nearest.x - dataX);
         for (const c of m.curve) {
@@ -1256,6 +1377,10 @@
           label: m.label,
           value: `${formatYFull(nearest.y)}${ciStr}`,
         });
+      }
+      if (!rows.length) {
+        hideGlobalTooltip();
+        return;
       }
       showGlobalTooltip(`上下文 ≈ ${formatTokensCompact(dataX)}`, '95% CI', rows, ev);
     });
@@ -1337,6 +1462,193 @@
     });
   }
 
+  // =========================================================
+  // 6. M4 8-WEEK ACTIVITY HEATMAP & M5-7 RANK LIST (PLAN B)
+  // =========================================================
+  function renderHeatmap8w(el, heatmap8w = [], activeDay = null, onSelectDay = null) {
+    clearEl(el);
+    if (!el) return;
+
+    const cells = Array.isArray(heatmap8w) ? heatmap8w : [];
+    if (!cells.length) {
+      const empty = document.createElement('div');
+      empty.className = 'chart-empty-state';
+      empty.textContent = '暂无 8 周活跃记录';
+      el.appendChild(empty);
+      return;
+    }
+
+    const wrap = document.createElement('div');
+    wrap.className = 'heatmap-wrap';
+
+    const monthsRow = document.createElement('div');
+    monthsRow.className = 'heatmap-months';
+    const spacer = document.createElement('span');
+    spacer.className = 'heatmap-axis-spacer';
+    monthsRow.appendChild(spacer);
+
+    for (let w = 0; w < 8; w++) {
+      const weekCells = cells.filter((c) => c.weekIdx === w);
+      const monthCell = weekCells.find((c) => c.monthLabel);
+      const lbl = document.createElement('span');
+      lbl.className = 'heatmap-month-lbl';
+      lbl.textContent = monthCell ? monthCell.monthLabel : '';
+      monthsRow.appendChild(lbl);
+    }
+    wrap.appendChild(monthsRow);
+
+    const gridWrap = document.createElement('div');
+    gridWrap.className = 'heatmap-body';
+
+    const yCol = document.createElement('div');
+    yCol.className = 'heatmap-weekdays';
+    for (const dl of ['一', '', '三', '', '五', '', '']) {
+      const s = document.createElement('span');
+      s.textContent = dl;
+      yCol.appendChild(s);
+    }
+    gridWrap.appendChild(yCol);
+
+    const grid = document.createElement('div');
+    grid.className = 'heatmap-grid';
+    const levelColors = [
+      'var(--hm-0, #1b2130)',
+      'var(--hm-1, #1d3a68)',
+      'var(--hm-2, #1e509d)',
+      'var(--hm-3, #2563eb)',
+      'var(--hm-4, #3b82f6)',
+    ];
+
+    for (const c of cells) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'heatmap-cell';
+      if (c.isFuture) btn.classList.add('future');
+      if (activeDay && c.date === activeDay) btn.classList.add('active');
+      btn.style.background = c.isFuture ? 'var(--hm-future, rgba(255,255,255,0.025))' : (levelColors[c.level] || levelColors[0]);
+      if (!c.isFuture) {
+        const onHover = (ev) => {
+          const rows = [
+            { color: '#3b82f6', label: 'Token', value: formatTokensCompact(c.totalTokens), sensitive: true },
+            { color: '#10b981', label: '费用', value: formatUsd(c.costUsd), sensitive: true },
+            { color: '#f59e0b', label: '会话', value: `${Number(c.sessions || 0)} 个` },
+          ];
+          showGlobalTooltip(c.date, '点击按日筛选', rows, ev);
+        };
+        btn.addEventListener('mouseenter', onHover);
+        btn.addEventListener('mousemove', onHover);
+        btn.addEventListener('mouseleave', hideGlobalTooltip);
+        btn.addEventListener('click', () => {
+          if (typeof onSelectDay === 'function') onSelectDay(c.date);
+        });
+      }
+      grid.appendChild(btn);
+    }
+    gridWrap.appendChild(grid);
+    wrap.appendChild(gridWrap);
+
+    const foot = document.createElement('div');
+    foot.className = 'heatmap-foot';
+    const tipSpan = document.createElement('span');
+    tipSpan.className = 'heatmap-hint';
+    tipSpan.textContent = activeDay ? `已筛选: ${activeDay} (再点取消)` : '近 8 周';
+    foot.appendChild(tipSpan);
+
+    const scale = document.createElement('div');
+    scale.className = 'heatmap-scale';
+    scale.appendChild(document.createTextNode('少 '));
+    for (const col of levelColors) {
+      const sq = document.createElement('span');
+      sq.className = 'scale-sq';
+      sq.style.background = col;
+      scale.appendChild(sq);
+    }
+    scale.appendChild(document.createTextNode(' 多'));
+    foot.appendChild(scale);
+    wrap.appendChild(foot);
+    el.appendChild(wrap);
+  }
+
+  function renderRankList(el, items = [], opts = {}) {
+    clearEl(el);
+    if (!el) return;
+
+    const colors = opts.colorList || DEFAULT_COLORS;
+    const query = (opts.searchQuery || '').trim().toLowerCase();
+    const sortBy = opts.sortBy === 'recent' ? 'recent' : 'count';
+
+    let list = Array.isArray(items) ? [...items] : [];
+    if (query) {
+      list = list.filter((it) => String(it.name || '').toLowerCase().includes(query));
+    }
+    if (sortBy === 'recent') {
+      list.sort((a, b) => (b.lastUsedMs || 0) - (a.lastUsedMs || 0) || b.count - a.count);
+    } else {
+      list.sort((a, b) => b.count - a.count || (b.lastUsedMs || 0) - (a.lastUsedMs || 0));
+    }
+
+    if (list.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'rank-empty';
+      empty.textContent = opts.emptyText || '暂无记录';
+      el.appendChild(empty);
+      return;
+    }
+
+    const maxCount = Math.max(1, ...list.map((it) => Number(it.count || 0)));
+
+    list.forEach((item, idx) => {
+      const color = colors[idx % colors.length];
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.className = 'rank-item';
+      if (opts.activeKey && opts.activeKey === item.name) {
+        row.classList.add('active');
+      }
+
+      const top = document.createElement('div');
+      top.className = 'rank-item-top';
+
+      const left = document.createElement('div');
+      left.className = 'rank-item-left';
+      const dot = document.createElement('span');
+      dot.className = 'rank-dot';
+      dot.style.background = color;
+      const name = document.createElement('span');
+      name.className = 'rank-name';
+      name.textContent = item.name;
+      name.title = item.name;
+      left.append(dot, name);
+
+      const right = document.createElement('div');
+      right.className = 'rank-item-right tabular';
+      const cnt = document.createElement('span');
+      cnt.className = 'rank-count';
+      cnt.textContent = `×${item.count}`;
+      const rel = document.createElement('span');
+      rel.className = 'rank-rel';
+      rel.textContent = item.lastUsedRel || '—';
+      right.append(cnt, rel);
+
+      top.append(left, right);
+      row.appendChild(top);
+
+      const barTrack = document.createElement('div');
+      barTrack.className = 'rank-bar-track';
+      const barFill = document.createElement('div');
+      barFill.className = 'rank-bar-fill';
+      barFill.style.background = color;
+      barFill.style.width = `${Math.max(4, Math.min(100, (Number(item.count || 0) / maxCount) * 100)).toFixed(1)}%`;
+      barTrack.appendChild(barFill);
+      row.appendChild(barTrack);
+
+      row.addEventListener('click', () => {
+        if (typeof opts.onSelect === 'function') opts.onSelect(item.name);
+      });
+      el.appendChild(row);
+    });
+  }
+
   function renderSessionTimeline(el, timeline = []) {
     clearEl(el);
     if (!el) return;
@@ -1352,17 +1664,24 @@
 
     const wrap = document.createElement('div');
     wrap.className = 'timeline-wrap';
-    const W = 520;
-    const H = 132;
-    const padL = 40;
+    const W = resolveChartWidth(el, 520);
+    const H = 148;
+    const padL = 46;
     const padR = 10;
     const padT = 16;
-    const padB = 20;
+    const padB = 22;
     const plotW = W - padL - padR;
     const plotH = H - padT - padB;
-    const maxVal = Math.max(1, ...steps.map((s) => Number(s.totalTokens || 0)));
+    const maxVal = Math.max(
+      1,
+      ...steps.map((s) => Math.max(
+        Number(s.totalTokens || 0),
+        Number(s.cacheReadTokens || 0) + Number(s.inputTokens || 0) + Number(s.outputTokens || 0)
+      ))
+    );
 
     const svg = svgEl('svg', { viewBox: `0 0 ${W} ${H}`, class: 'timeline-svg' });
+    svg.style.height = `${H}px`;
 
     for (const frac of [0, 0.5, 1]) {
       const y = padT + plotH * (1 - frac);
@@ -1370,13 +1689,15 @@
         x1: padL, y1: y.toFixed(1), x2: W - padR, y2: y.toFixed(1),
         stroke: 'var(--chart-grid)', 'stroke-dasharray': frac === 0 ? undefined : '2 3',
       }));
-      const lbl = svgEl('text', { x: padL - 5, y: (y + 3).toFixed(1), 'text-anchor': 'end', fill: 'var(--text-dim)', 'font-size': '8.5' });
+      const lbl = svgEl('text', { x: padL - 6, y: (y + 3.5).toFixed(1), 'text-anchor': 'end', fill: 'var(--text-muted)', 'font-size': '10.5' });
       lbl.textContent = frac === 0 ? '0' : formatTokensCompact(maxVal * frac);
       svg.appendChild(lbl);
     }
 
     const stepW = plotW / steps.length;
     const barW = Math.min(16, Math.max(2.5, stepW * 0.72));
+    const maxStepLabels = Math.max(3, Math.floor(plotW / 54));
+    const labelStep = steps.length > maxStepLabels ? Math.max(1, Math.ceil(steps.length / maxStepLabels)) : 1;
 
     steps.forEach((s, i) => {
       const x = padL + i * stepW + (stepW - barW) / 2;
@@ -1389,19 +1710,39 @@
       ];
       for (const [val, color] of parts) {
         if (val <= 0) continue;
-        const h = Math.max(1, (val / maxVal) * plotH);
-        yCursor -= h;
-        g.appendChild(svgEl('rect', { x: x.toFixed(1), y: yCursor.toFixed(1), width: barW.toFixed(1), height: h.toFixed(1), fill: color }));
+        const rawH = Math.max(1, (val / maxVal) * plotH);
+        const topY = Math.max(padT, yCursor - rawH);
+        const drawH = Math.max(0, yCursor - topY);
+        yCursor = topY;
+        if (drawH <= 0.1) continue;
+        g.appendChild(svgEl('rect', { x: x.toFixed(1), y: topY.toFixed(1), width: barW.toFixed(1), height: drawH.toFixed(1), fill: color }));
       }
       if (s.compacted) {
         const cx = x + barW / 2;
-        g.appendChild(svgEl('line', { x1: cx.toFixed(1), y1: padT - 4, x2: cx.toFixed(1), y2: padT + plotH, stroke: 'var(--rose)', 'stroke-dasharray': '2 2' }));
+        g.appendChild(svgEl('line', { x1: cx.toFixed(1), y1: padT - 4, x2: cx.toFixed(1), y2: padT + plotH, stroke: 'var(--rose)', 'stroke-width': '1.2', 'stroke-dasharray': '2 2' }));
       }
+
+      // Compact X-axis step indices (#1, mid, #N)
+      const showIdx = i === 0 || i === steps.length - 1 || (i % labelStep === 0 && (steps.length - 1 - i) >= Math.max(2, Math.floor(labelStep / 2)));
+      if (showIdx) {
+        const xl = svgEl('text', {
+          x: (x + barW / 2).toFixed(1),
+          y: H - 5,
+          'text-anchor': 'middle',
+          fill: 'var(--text-dim)',
+          'font-size': '10',
+        });
+        xl.textContent = `#${s.idx ?? (i + 1)}`;
+        g.appendChild(xl);
+      }
+
       g.appendChild(svgEl('rect', { x: (padL + i * stepW).toFixed(1), y: '0', width: Math.max(2, stepW).toFixed(1), height: String(H), fill: 'transparent' }));
       const onHover = (ev) => {
-        showGlobalTooltip(`第 ${s.idx} 步 (${s.time || ''})`, s.modelDisplay || '', [
+        const rawCr = Number(s.cacheRate || 0);
+        const cachePct = Number.isFinite(rawCr) ? (rawCr <= 1 ? rawCr * 100 : rawCr) : 0;
+        showGlobalTooltip(`第 ${s.idx ?? (i + 1)} 步 (${s.time || ''})`, s.modelDisplay || '', [
           { color: '#3b82f6', label: '上下文', value: formatTokensCompact(s.contextTokens), sensitive: true },
-          { color: '#14b8a6', label: '缓存命中', value: `${((s.cacheRate || 0) * 100).toFixed(1)}%` },
+          { color: '#14b8a6', label: '缓存命中', value: `${Math.max(0, Math.min(100, cachePct)).toFixed(1)}%` },
           { color: '#a855f7', label: '输出', value: formatTokensCompact(s.outputTokens), sensitive: true },
         ], ev);
       };
@@ -1412,6 +1753,26 @@
     });
 
     wrap.appendChild(svg);
+
+    // Compact 3-color + compaction legend
+    const leg = document.createElement('div');
+    leg.className = 'timeline-legend';
+    const items = [
+      { label: '缓存命中', color: '#14b8a6' },
+      { label: '新输入', color: '#3b82f6' },
+      { label: '输出', color: '#a855f7' },
+      { label: '触发压缩', isLine: true },
+    ];
+    for (const it of items) {
+      const sp = document.createElement('span');
+      sp.className = 'timeline-legend-item';
+      const icon = document.createElement('i');
+      if (it.isLine) icon.className = 'is-line';
+      else icon.style.background = it.color;
+      sp.append(icon, document.createTextNode(it.label));
+      leg.appendChild(sp);
+    }
+    wrap.appendChild(leg);
     el.appendChild(wrap);
   }
 
@@ -1431,10 +1792,10 @@
     renderDonut,
     renderContextBar,
     renderSessionTimeline,
-    // Legacy aliases
+    renderHeatmap8w,
+    renderRankList,
+    // Legacy alias
     renderDaily7d: (el, buckets, activeDay, onSelectDay, options) =>
       renderAdaptiveTrend(el, { mode: options?.granularity === 'hour' ? 'hourly' : 'daily', buckets }, { metric: options?.metric, activeDay, onSelectDay }),
-    renderHeatmap8w: (el, cells, activeDay, onSelectDay) =>
-      renderAdaptiveTrend(el, { mode: 'heatmap', buckets: cells }, { activeDay, onSelectDay }),
   };
 })();

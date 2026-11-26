@@ -168,11 +168,13 @@ export function buildMarkdownReport(analytics = {}, options = {}) {
   lines.push("");
 
   // Top Projects / Workspaces
-  const rawProjects = Array.isArray(analytics?.projects)
-    ? analytics.projects
-    : Array.isArray(analytics?.insights?.workspaces)
-      ? analytics.insights.workspaces
-      : [];
+  const rawProjects = Array.isArray(analytics?.projectRankings)
+    ? analytics.projectRankings
+    : Array.isArray(analytics?.projects)
+      ? analytics.projects
+      : Array.isArray(analytics?.insights?.workspaces)
+        ? analytics.insights.workspaces
+        : [];
   const topProjects = rawProjects.slice(0, 8);
   lines.push("## 5. Top Projects / Workspaces");
   lines.push("");
@@ -184,8 +186,10 @@ export function buildMarkdownReport(analytics = {}, options = {}) {
     for (const p of topProjects) {
       const name = p.name || p.workspace || "default-workspace";
       const count = p.count ?? p.sessions ?? p.turns ?? 0;
-      const tok = p.totalTokens !== undefined ? formatTokensCompact(p.totalTokens) : "—";
-      const cost = p.estimatedCostUsd !== undefined ? formatUsd(p.estimatedCostUsd) : "—";
+      const rawTok = p.totalTokens ?? p.tokens;
+      const rawCost = p.estimatedCostUsd ?? p.costUsd;
+      const tok = rawTok !== undefined && rawTok !== null ? formatTokensCompact(rawTok) : "—";
+      const cost = rawCost !== undefined && rawCost !== null ? formatUsd(rawCost) : "—";
       lines.push(`| ${name} | ${formatNum(count)} | ${tok} | ${cost} |`);
     }
   }

@@ -275,11 +275,14 @@
     liveCtxPctBadge: document.getElementById('liveCtxPctBadge'),
     liveContextBarHost: document.getElementById('liveContextBarHost'),
     jumpCalibrateBtn: document.getElementById('jumpCalibrateBtn'),
+    quotaSwitchBanner: document.getElementById('quotaSwitchBanner'),
+    quickSwitchAccountBtn: document.getElementById('quickSwitchAccountBtn'),
+    quickBannerCalBtn: document.getElementById('quickBannerCalBtn'),
     quotaPoolsHost: document.getElementById('quotaPoolsHost'),
     liveTreeMeta: document.getElementById('liveTreeMeta'),
     liveAgentTreeHost: document.getElementById('liveAgentTreeHost'),
 
-    // Tab 2: Analytics
+    // Tab 2: Analytics (Plan B Compact Bento)
     rangeBar: document.getElementById('rangeBar'),
     rangePills: Array.from(document.querySelectorAll('.range-pill')),
     customDateBox: document.getElementById('customDateBox'),
@@ -295,16 +298,40 @@
     aKpiCalls: document.getElementById('aKpiCalls'),
     aKpiSessions: document.getElementById('aKpiSessions'),
     aKpiTtft: document.getElementById('aKpiTtft'),
+    agentSplitStrip: document.getElementById('agentSplitStrip'),
+    agentSplitText: document.getElementById('agentSplitText'),
+    agentSplitMeta: document.getElementById('agentSplitMeta'),
+    agentSplitMainBar: document.getElementById('agentSplitMainBar'),
+    agentSplitSubBar: document.getElementById('agentSplitSubBar'),
     adaptiveTrendTitle: document.getElementById('adaptiveTrendTitle'),
     adaptiveTrendSub: document.getElementById('adaptiveTrendSub'),
     trendMetricSeg: document.getElementById('trendMetricSeg'),
     adaptiveTrendChart: document.getElementById('adaptiveTrendChart'),
-    monthlyActiveChip: document.getElementById('monthlyActiveChip'),
+    tokenDonutSub: document.getElementById('tokenDonutSub'),
+    tokenModeSeg: document.getElementById('tokenModeSeg'),
+    tokenDonut: document.getElementById('tokenDonut'),
+    tokenBreakdown: document.getElementById('tokenBreakdown'),
+    timingTps: document.getElementById('timingTps'),
+    timingDonut: document.getElementById('timingDonut'),
+    timingBreakdown: document.getElementById('timingBreakdown'),
     monthlyMetricSeg: document.getElementById('monthlyMetricSeg'),
     monthlyStackedChart: document.getElementById('monthlyStackedChart'),
+    heatmap8wSub: document.getElementById('heatmap8wSub'),
+    heatmap8wChart: document.getElementById('heatmap8wChart'),
     rankDimSeg: document.getElementById('rankDimSeg'),
     rankMetricSeg: document.getElementById('rankMetricSeg'),
     rankingListHost: document.getElementById('rankingListHost'),
+    behaviorTabSeg: document.getElementById('behaviorTabSeg'),
+    behaviorSortSeg: document.getElementById('behaviorSortSeg'),
+    behaviorCountSub: document.getElementById('behaviorCountSub'),
+    behaviorSearch: document.getElementById('behaviorSearch'),
+    behaviorRankList: document.getElementById('behaviorRankList'),
+    sessionsSection: document.getElementById('sessionsSection'),
+    sessionsTitle: document.getElementById('sessionsTitle'),
+    sessionSearch: document.getElementById('sessionSearch'),
+    sessionSortSeg: document.getElementById('sessionSortSeg'),
+    workspacePills: document.getElementById('workspacePills'),
+    sessionsCardsGrid: document.getElementById('sessionsCardsGrid'),
 
     // Tab 3: Steps & LOESS
     stepsSubNav: document.getElementById('stepsSubNav'),
@@ -316,6 +343,7 @@
     stepAnomalyChips: document.getElementById('stepAnomalyChips'),
     stepsTableBody: document.getElementById('stepsTableBody'),
     stepsEmptyState: document.getElementById('stepsEmptyState'),
+    stepsCapFooter: document.getElementById('stepsCapFooter'),
     loessMetricSeg: document.getElementById('loessMetricSeg'),
     loessChartHost: document.getElementById('loessChartHost'),
 
@@ -325,6 +353,9 @@
     settingsCalPane: document.getElementById('settingsCalPane'),
     settingsAppearancePane: document.getElementById('settingsAppearancePane'),
     studioMount: document.getElementById('studioMount'),
+    switchPlanTierSeg: document.getElementById('switchPlanTierSeg'),
+    switchAccountBtn: document.getElementById('switchAccountBtn'),
+    switchAccountStatus: document.getElementById('switchAccountStatus'),
     pasteUsageInput: document.getElementById('pasteUsageInput'),
     pasteClipboardBtn: document.getElementById('pasteClipboardBtn'),
     pasteClearBtn: document.getElementById('pasteClearBtn'),
@@ -365,6 +396,8 @@
     doctorHost: document.getElementById('doctorHost'),
 
     // Session Drill-down
+    sessionLoadingState: document.getElementById('sessionLoadingState'),
+    sessionContentWrap: document.getElementById('sessionContentWrap'),
     sessionDrillTitle: document.getElementById('sessionDrillTitle'),
     sessionDrillMeta: document.getElementById('sessionDrillMeta'),
     sKpiCtx: document.getElementById('sKpiCtx'),
@@ -377,12 +410,37 @@
     sKpiTimingSub: document.getElementById('sKpiTimingSub'),
     sessionCtxPct: document.getElementById('sessionCtxPct'),
     sessionContextBar: document.getElementById('sessionContextBar'),
+    sessionCompactBadge: document.getElementById('sessionCompactBadge'),
     sessionTimelineChart: document.getElementById('sessionTimelineChart'),
+    sessionCallsCard: document.getElementById('sessionCallsCard'),
+    sessionCallsTitle: document.getElementById('sessionCallsTitle'),
+    sessionCallsMeta: document.getElementById('sessionCallsMeta'),
+    sPrevPageBtn: document.getElementById('sPrevPageBtn'),
+    sPageIndicator: document.getElementById('sPageIndicator'),
+    sNextPageBtn: document.getElementById('sNextPageBtn'),
+    sessionCallsBody: document.getElementById('sessionCallsBody'),
+    sessionCallsEmpty: document.getElementById('sessionCallsEmpty'),
+    modalToast: document.getElementById('modalToast'),
   };
 
   if (!isStandaloneModalPopup && els.closeBtn) {
     els.closeBtn.classList.add('hidden');
   }
+
+  let toastTimer = null;
+  function showToast(msg, { isError = false, duration = 2400 } = {}) {
+    if (!els.modalToast || !msg) return;
+    clearTimeout(toastTimer);
+    els.modalToast.textContent = String(msg);
+    els.modalToast.classList.toggle('is-error', Boolean(isError));
+    els.modalToast.classList.remove('hidden');
+    toastTimer = setTimeout(() => {
+      els.modalToast?.classList.add('hidden');
+    }, duration);
+  }
+
+  const COPY_ICON_SVG = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="4.5" width="7.5" height="9" rx="1.4"/><path d="M3.5 11.5V3.4A1.4 1.4 0 0 1 4.9 2h5.6"/></svg>';
+  const CHECK_ICON_SVG = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.2 8.4l3.1 3.1 6.5-6.8"/></svg>';
 
   // =========================================================
   // STATE
@@ -393,17 +451,31 @@
       ? urlParams.get('tab')
       : (urlParams.get('subview') === 'studio' ? 'settings' : 'live'),
     sessionDrillId: urlParams.get('view') === 'session' ? (urlParams.get('session') || '') : '',
+    sessionPage: 1,
+    sessionExpandedStepId: '',
     range: urlParams.get('range') || 'today',
     from: urlParams.get('from') || '',
     to: urlParams.get('to') || '',
     day: urlParams.get('day') || '',
     activeMonth: '',
+    monthlyModelFilter: '',
+    monthlyModelLabel: '',
     pool: 'all',
     clientSource: 'all',
+    workspace: '',
+    skill: '',
+    tool: '',
+    command: '',
     trendMetric: 'tokens',
     monthlyMetric: 'tokens',
+    tokenMode: 'category',
     rankDim: 'models',
     rankMetric: 'tokens',
+    behaviorTab: 'skills',
+    behaviorSort: 'count',
+    behaviorSearch: '',
+    sessionSearch: '',
+    sessionSort: 'recent',
     stepsSub: 'list',
     stepSearch: '',
     stepModel: urlParams.get('view') === 'model' ? (urlParams.get('model') || '') : '',
@@ -414,6 +486,7 @@
     settingsSub: urlParams.get('subview') === 'studio' ? 'studio' : 'studio',
     privacyBlur: false,
     uiScale: 1.0,
+    tabScrollTop: { live: 0, analytics: 0, steps: 0, settings: 0 },
   };
 
   if (urlParams.get('view') === 'model' && uiState.stepModel) {
@@ -430,6 +503,7 @@
   let sseDebounce = null;
   let resetRefreshTimer = null;
   let pasteParseTimer = null;
+  let sessionSearchTimer = null;
   let scaleSaveTimer = null;
   let copyFeedbackTimer = null;
   let studioMounted = false;
@@ -607,10 +681,27 @@
     }
   }
 
+  let lastChartRenderWidth = 0;
+  let chartResizeTimer = null;
+  function scheduleChartResizeRerender(width) {
+    if (!Number.isFinite(width) || width < 180) return;
+    if (lastChartRenderWidth > 0 && Math.abs(width - lastChartRenderWidth) < 24) return;
+    lastChartRenderWidth = width;
+    clearTimeout(chartResizeTimer);
+    chartResizeTimer = setTimeout(() => {
+      if (uiState.sessionDrillId && lastSessionData) {
+        renderSessionDrillView(lastSessionData);
+      } else if (lastData && (uiState.activeTab === 'analytics' || (uiState.activeTab === 'steps' && uiState.stepsSub === 'loess'))) {
+        renderAllViews(lastData);
+      }
+    }, 100);
+  }
+
   if (typeof ResizeObserver === 'function' && els.modalShell) {
     const ro = new ResizeObserver((entries) => {
       for (const entry of entries) {
         updateResponsiveClasses(entry.contentRect.width);
+        scheduleChartResizeRerender(entry.contentRect.width);
       }
     });
     ro.observe(els.modalShell);
@@ -686,13 +777,28 @@
     }
   }
 
+  function getTabPaneEl(tabName) {
+    return { live: els.tabLive, analytics: els.tabAnalytics, steps: els.tabSteps, settings: els.tabSettings }[tabName] || null;
+  }
+
+  function closeExportDropdown() {
+    els.exportDropdown?.classList.add('hidden');
+    els.exportMenuBtn?.setAttribute('aria-expanded', 'false');
+  }
+
   function switchTab(tab) {
     if (!['live', 'analytics', 'steps', 'settings'].includes(tab)) return;
+    closeExportDropdown();
+    if (!uiState.sessionDrillId) {
+      const curPane = getTabPaneEl(uiState.activeTab);
+      if (curPane) uiState.tabScrollTop[uiState.activeTab] = curPane.scrollTop;
+    }
     uiState.sessionDrillId = '';
     uiState.activeTab = tab;
     window.AgyCharts?.hideGlobalTooltip?.();
     renderTabVisibility();
     if (lastData) renderAllViews(lastData);
+    else loadAnalytics();
     if (tab === 'settings') {
       if (uiState.settingsSub === 'studio') ensureStudioMounted();
       if (uiState.settingsSub === 'appearance') ensureDiagnosticsLoaded();
@@ -760,6 +866,8 @@
     if (uiState.sessionDrillId) {
       p.set('view', 'session');
       p.set('session', uiState.sessionDrillId);
+      p.set('page', String(uiState.sessionPage || 1));
+      p.set('pageSize', '15');
     } else {
       p.set('view', 'overview');
     }
@@ -771,6 +879,12 @@
     if (uiState.day) p.set('day', uiState.day);
     if (uiState.pool && uiState.pool !== 'all') p.set('pool', uiState.pool);
     if (uiState.clientSource && uiState.clientSource !== 'all') p.set('clientSource', uiState.clientSource);
+    if (uiState.workspace) p.set('workspace', uiState.workspace);
+    if (uiState.skill) p.set('skill', uiState.skill);
+    if (uiState.tool) p.set('tool', uiState.tool);
+    if (uiState.command) p.set('command', uiState.command);
+    if (uiState.sessionSearch) p.set('q', uiState.sessionSearch);
+    if (uiState.sessionSort && uiState.sessionSort !== 'recent') p.set('sort', uiState.sessionSort);
     return `/api/analytics?${p.toString()}`;
   }
 
@@ -839,28 +953,65 @@
   }
 
   // =========================================================
-  // RENDER TOP STATUS PILL (1% HYSTERESIS)
+  // RENDER SMART ACTIVE-POOL TOP STATUS PILL (1% HYSTERESIS)
   // =========================================================
+  function resolveActivePool(data, pools) {
+    if (!pools.length) return null;
+    const rawActive = String(data?.activePoolId || '').trim();
+    if (rawActive) {
+      const norm = rawActive === 'claude_gpt' ? 'claudeGpt' : rawActive;
+      const match = pools.find((p) => p.id === rawActive || p.id === norm || (norm === 'claudeGpt' && p.id === 'claude_gpt'));
+      if (match) return match;
+    }
+    // Fallback: infer from live.currentModel or default to Gemini
+    const curMdl = String(data?.live?.currentModel || '').toLowerCase();
+    if (curMdl && (curMdl.includes('claude') || curMdl.includes('gpt') || curMdl.includes('o1') || curMdl.includes('o3'))) {
+      const cPool = pools.find((p) => p.id === 'claudeGpt' || p.id === 'claude_gpt');
+      if (cPool) return cPool;
+    }
+    return pools.find((p) => p.id === 'gemini') || pools[0];
+  }
+
   function renderTopStatusPill(data) {
     const pools = getKnownPools(data);
-    let minRem = null;
-    for (const p of pools) {
-      for (const w of [p?.fiveHour, p?.weekly]) {
+    const activePool = resolveActivePool(data, pools);
+
+    let activeMinRem = null;
+    if (activePool) {
+      for (const w of [activePool.fiveHour, activePool.weekly]) {
         const rem = w?.remainingPct ?? w?.estimatedRemainingPct;
         if (rem != null && Number.isFinite(Number(rem))) {
-          minRem = minRem == null ? Number(rem) : Math.min(minRem, Number(rem));
+          activeMinRem = activeMinRem == null ? Number(rem) : Math.min(activeMinRem, Number(rem));
         }
       }
+    }
+
+    // Build rich dual-pool tooltip showing BOTH Gemini & Claude/GPT 5H/7D!
+    if (els.liveStatusPill && pools.length) {
+      const tipLines = pools.map((p) => {
+        const name = p.id === 'claudeGpt' || p.id === 'claude_gpt' ? 'Claude+GPT' : 'Gemini';
+        const isCal = p.sourceMode === 'calibrated' || p.sourceMode === 'snapshot';
+        const pfx = isCal ? '' : '~';
+        const r5 = p.fiveHour?.remainingPct ?? p.fiveHour?.estimatedRemainingPct;
+        const r7 = p.weekly?.remainingPct ?? p.weekly?.estimatedRemainingPct;
+        const s5 = r5 != null ? `${pfx}${Math.round(Number(r5))}%` : '--';
+        const s7 = r7 != null ? `${pfx}${Math.round(Number(r7))}%` : '--';
+        const star = activePool && p.id === activePool.id ? '★ ' : '';
+        return `${star}${name}: 5H ${s5} · 7D ${s7}`;
+      });
+      els.liveStatusPill.title = tipLines.join('\n');
     }
 
     const isActive = Boolean(data?.live?.isActive);
     els.liveStatusPill?.classList.toggle('is-active', isActive);
     els.liveStatusPill?.classList.remove('is-warn', 'is-danger');
 
-    if (minRem != null) {
-      const stable = applyDisplayHysteresis('topPill', minRem, 1);
-      const rounded = Math.round(stable ?? minRem);
-      if (els.liveStatusText) els.liveStatusText.textContent = `~${rounded}%`;
+    if (activeMinRem != null && activePool) {
+      const isCal = activePool.sourceMode === 'calibrated' || activePool.sourceMode === 'snapshot';
+      const stable = applyDisplayHysteresis(`topPill:${activePool.id}`, activeMinRem, 1);
+      const rounded = Math.round(stable ?? activeMinRem);
+      const prefix = isCal ? '' : '~';
+      if (els.liveStatusText) els.liveStatusText.textContent = `${prefix}${rounded}%`;
       if (rounded < 15) els.liveStatusPill?.classList.add('is-danger');
       else if (rounded < 30) els.liveStatusPill?.classList.add('is-warn');
     } else {
@@ -868,12 +1019,12 @@
       if (els.liveStatusText) els.liveStatusText.textContent = isActive ? '运行中' : (kpiCost > 0 ? formatUsd(kpiCost) : '待机');
     }
 
-    // Update steps tab count pill
-    const stepsCount = Array.isArray(data?.stepDetails)
-      ? data.stepDetails.length
-      : Number(data?.kpi?.totalTurns || 0);
-    if (els.stepsTabCount) els.stepsTabCount.textContent = `(${stepsCount})`;
-    if (els.stepsListSubCount) els.stepsListSubCount.textContent = String(stepsCount);
+    // Update steps tab count pill (prefer total filtered turns if available!)
+    const totalTurns = Number(data?.stepDetailsTotal ?? data?.kpi?.totalTurns ?? (Array.isArray(data?.stepDetails) ? data.stepDetails.length : 0));
+    if (els.stepsTabCount) els.stepsTabCount.textContent = `(${totalTurns})`;
+    if (els.stepsListSubCount && uiState.activeTab !== 'steps') {
+      els.stepsListSubCount.textContent = String(Array.isArray(data?.stepDetails) ? data.stepDetails.length : totalTurns);
+    }
   }
 
   // =========================================================
@@ -886,7 +1037,7 @@
     const ctx = live.context || {};
     const sparks = live.sparklines || {};
 
-    // 1. 4-Tile Bento KPIs + 100x26 SVG Sparklines
+    // 1. 4-Tile Bento KPIs + 100x26 SVG Sparklines (ping gated on live.isActive!)
     const tps = Number(live.tokPerSec || 0);
     const avgTps = Number(live.avgTokPerSec || kpi.avgDecodeTps || 0);
     els.kpiLiveTps.textContent = tps > 0 ? `${tps.toFixed(1)}` : (avgTps > 0 ? `${avgTps.toFixed(1)}` : '--');
@@ -908,11 +1059,12 @@
     els.kpiSessionCost.textContent = formatUsd(sessCost);
     els.kpiSessionCtxSub.textContent = `上下文 ${ctxPct.toFixed(0)}% · ${Number(live.currentSessionTurns || 0)} 轮`;
 
+    const isLivePing = Boolean(live.isActive);
     if (window.AgyCharts?.renderSparkline) {
-      window.AgyCharts.renderSparkline(els.sparkTps, sparks.tokPerSec || [], { color: '#38bdf8' });
-      window.AgyCharts.renderSparkline(els.sparkTtft, sparks.ttftSec || [], { color: '#f59e0b' });
-      window.AgyCharts.renderSparkline(els.sparkCost, sparks.costUsd || [], { color: '#10b981' });
-      window.AgyCharts.renderSparkline(els.sparkTokens, sparks.tokens || [], { color: '#8b5cf6' });
+      window.AgyCharts.renderSparkline(els.sparkTps, sparks.tokPerSec || [], { color: '#38bdf8', ping: isLivePing });
+      window.AgyCharts.renderSparkline(els.sparkTtft, sparks.ttftSec || [], { color: '#f59e0b', ping: isLivePing });
+      window.AgyCharts.renderSparkline(els.sparkCost, sparks.costUsd || [], { color: '#10b981', ping: isLivePing });
+      window.AgyCharts.renderSparkline(els.sparkTokens, sparks.tokens || [], { color: '#8b5cf6', ping: isLivePing });
     }
 
     // 2. Context Window Bar (Fixed 5-Slot DOM updated in-place!)
@@ -953,6 +1105,14 @@
     host.textContent = '';
 
     const pools = getKnownPools(data);
+
+    // Non-alarming Account-Switch / Reset Hint Banner
+    const showSwitchHint = Boolean(
+      data?.possibleAccountSwitchOrReset ||
+      pools.some((p) => Boolean(p?.possibleAccountSwitchOrReset))
+    );
+    els.quotaSwitchBanner?.classList.toggle('hidden', !showSwitchHint);
+
     if (!pools.length) {
       const empty = document.createElement('div');
       empty.className = 'chart-empty-state';
@@ -977,10 +1137,20 @@
       name.textContent = pool.name || (isClaude ? 'Claude & GPT' : 'Gemini Models');
       titleWrap.append(dot, name);
 
-      const isUsage = pool.sourceMode === 'usage' || (pool.fiveHour?.remainingPct == null && pool.weekly?.remainingPct == null);
+      const mode = pool.sourceMode || 'usage';
+      const isCalibrated = mode === 'calibrated';
+      const isSnapshot = mode === 'snapshot';
+      const isUsage = !isCalibrated && !isSnapshot;
       const badge = document.createElement('span');
-      badge.className = `mode-badge mode-${isUsage ? 'usage' : 'calibrated'}`;
-      badge.textContent = isUsage ? '本地实耗' : (pool.trustMeta?.isStale ? '估算 · 需校准' : '本地估算');
+      badge.className = `mode-badge mode-${isSnapshot ? 'snapshot' : isCalibrated ? 'calibrated' : 'usage'}`;
+      if (isSnapshot) {
+        badge.textContent = '官方快照';
+      } else if (isCalibrated) {
+        badge.textContent = pool.trustMeta?.isStale ? '已校准 · 需更新' : '已校准';
+      } else {
+        const hasEstBar = (pool.fiveHour?.estimatedRemainingPct != null || pool.weekly?.estimatedRemainingPct != null);
+        badge.textContent = hasEstBar ? '本地估算' : '本地实耗';
+      }
       head.append(titleWrap, badge);
       card.appendChild(head);
 
@@ -1000,8 +1170,10 @@
         lbl.className = 'qwin-lbl';
         lbl.textContent = item.label;
 
-        const rawRem = w.remainingPct ?? w.estimatedRemainingPct;
-        const hasPct = rawRem != null && Number.isFinite(Number(rawRem)) && !isUsage;
+        const rawRem = isCalibrated || isSnapshot
+          ? (w.remainingPct ?? w.estimatedRemainingPct)
+          : (w.estimatedRemainingPct ?? w.remainingPct);
+        const hasPct = rawRem != null && Number.isFinite(Number(rawRem));
 
         if (hasPct) {
           const stableRem = applyDisplayHysteresis(`${pool.id}:${item.key}`, Number(rawRem), 1) ?? Number(rawRem);
@@ -1014,11 +1186,11 @@
 
           const pctEl = document.createElement('span');
           pctEl.className = `qwin-pct tabular${stableRem < 15 ? ' text-danger' : stableRem < 30 ? ' text-warn' : ''}`;
-          pctEl.textContent = `~${Math.round(stableRem)}%`;
+          pctEl.textContent = `${isUsage ? '~' : ''}${Math.round(stableRem)}%`;
 
           const resetEl = document.createElement('span');
           resetEl.className = 'qwin-reset tabular';
-          resetEl.textContent = w.resetInText || '--';
+          resetEl.textContent = w.resetInText || (isUsage ? formatUsd(w.usedCostUsd || 0) : '--');
 
           topRow.append(lbl, track, pctEl, resetEl);
         } else {
@@ -1030,18 +1202,27 @@
 
         rowWrap.appendChild(topRow);
 
-        // Runway footer driven by window.runway.reliable
+        // Runway footer driven by window.runway.reliable (NEVER print ~0.0h when depleted!)
         const rw = w.runway;
-        if (rw) {
+        const isDepleted = hasPct && Number(rawRem) <= 0;
+        if (rw || isDepleted) {
           const foot = document.createElement('div');
-          foot.className = `qwin-runway tabular${rw.reliable ? ' is-burning' : ''}`;
-          if (rw.reliable && Number(rw.burnRatePpPerHour || 0) > 0) {
-            const eta = rw.etaHours != null && Number.isFinite(Number(rw.etaHours))
-              ? ` · ⏱️ ~${Number(rw.etaHours).toFixed(1)}h`
+          const burning = Boolean(rw?.reliable && Number(rw?.burnRatePpPerHour || 0) > 0);
+          foot.className = `qwin-runway tabular${burning || isDepleted ? ' is-burning' : ''}`;
+          if (isDepleted) {
+            foot.textContent = burning
+              ? `🔥 ${Number(rw.burnRatePpPerHour).toFixed(1)} pp/h · 已耗尽`
+              : '已耗尽';
+          } else if (burning) {
+            const etaNum = rw.etaHours != null ? Number(rw.etaHours) : null;
+            const eta = etaNum != null && Number.isFinite(etaNum)
+              ? (etaNum <= 0 ? ' · 已耗尽' : ` · ⏱️ ~${etaNum.toFixed(1)}h`)
               : '';
             foot.textContent = `🔥 ${Number(rw.burnRatePpPerHour).toFixed(1)} pp/h${eta}`;
           } else {
-            foot.textContent = 'Stable';
+            foot.textContent = isUsage && hasPct
+              ? `实耗 ${formatTokens(w.usedTokens || 0)} · ${formatUsd(w.usedCostUsd || 0)}`
+              : 'Stable';
           }
           rowWrap.appendChild(foot);
         }
@@ -1136,12 +1317,18 @@
         right.appendChild(elap);
       }
 
-      row.append(left, right);
       const navId = node.conversationId || node.id;
       if (navId) {
+        const chev = document.createElement('span');
+        chev.className = 'row-chevron';
+        chev.textContent = '›';
+        chev.setAttribute('aria-hidden', 'true');
+        right.appendChild(chev);
         row.classList.add('clickable');
         row.addEventListener('click', () => openSessionDrill(navId));
       }
+
+      row.append(left, right);
       item.appendChild(row);
 
       if (Array.isArray(node.children) && node.children.length) {
@@ -1161,7 +1348,7 @@
   }
 
   // =========================================================
-  // TAB 2: ANALYTICS RENDERER
+  // TAB 2: ANALYTICS RENDERER (PLAN B: M1 + M2 + M3 + M4 + M5-7 + M8)
   // =========================================================
   function updateAnalyticsFilterControls(data) {
     for (const pill of els.rangePills) {
@@ -1181,10 +1368,11 @@
       }
     }
 
-    // Hydrate client sources dynamically if backend supplies them
+    // Hydrate client sources only when meaningful (avoid collapsing [App, IDE, CLI] into single [未知])
     if (els.clientSourceSeg) {
       const srcs = Array.isArray(data?.clientSources) ? data.clientSources : [];
-      if (srcs.length) {
+      const hasKnownSources = srcs.length > 1 || (srcs.length === 1 && srcs[0].id !== 'unknown');
+      if (hasKnownSources) {
         const currentIds = new Set(['all', ...srcs.map((s) => s.id)]);
         const buttons = Array.from(els.clientSourceSeg.querySelectorAll('button'));
         const existingIds = new Set(buttons.map((b) => b.dataset.source));
@@ -1214,16 +1402,7 @@
       }
     }
 
-    // Dismissible active day / month chips
-    if (els.monthlyActiveChip) {
-      if (uiState.activeMonth) {
-        els.monthlyActiveChip.textContent = `月份: ${uiState.activeMonth} ×`;
-        els.monthlyActiveChip.classList.remove('hidden');
-      } else {
-        els.monthlyActiveChip.classList.add('hidden');
-      }
-    }
-
+    // Single deduplicated active filter chips bar
     if (els.analyticsActiveChips) {
       els.analyticsActiveChips.textContent = '';
       const chips = [];
@@ -1242,6 +1421,28 @@
           },
         });
       }
+      if (uiState.monthlyModelFilter) {
+        chips.push({
+          label: `月度高亮: ${uiState.monthlyModelLabel || uiState.monthlyModelFilter}`,
+          onClear: () => {
+            uiState.monthlyModelFilter = '';
+            uiState.monthlyModelLabel = '';
+            if (lastData) renderAnalyticsTab(lastData);
+          },
+        });
+      }
+      if (uiState.workspace) {
+        chips.push({ label: `工作区: ${uiState.workspace}`, onClear: () => { uiState.workspace = ''; loadAnalytics(); } });
+      }
+      if (uiState.skill) {
+        chips.push({ label: `技能: ${uiState.skill}`, onClear: () => { uiState.skill = ''; loadAnalytics(); } });
+      }
+      if (uiState.tool) {
+        chips.push({ label: `工具: ${uiState.tool}`, onClear: () => { uiState.tool = ''; loadAnalytics(); } });
+      }
+      if (uiState.command) {
+        chips.push({ label: `命令: ${uiState.command}`, onClear: () => { uiState.command = ''; loadAnalytics(); } });
+      }
       els.analyticsActiveChips.classList.toggle('hidden', chips.length === 0);
       for (const c of chips) {
         const btn = document.createElement('button');
@@ -1254,14 +1455,359 @@
     }
   }
 
+  function renderDonutRows(container, segments, onRowClick = null) {
+    if (!container) return;
+    container.textContent = '';
+    if (!segments.length) {
+      const empty = document.createElement('div');
+      empty.className = 'rank-empty';
+      empty.textContent = '暂无统计数据';
+      container.appendChild(empty);
+      return;
+    }
+    for (const seg of segments) {
+      const row = document.createElement('div');
+      const clickable = Boolean(seg.model || onRowClick);
+      row.className = `donut-row${clickable ? ' clickable' : ''}`;
+      if (clickable) {
+        row.addEventListener('click', () => {
+          if (seg.model) {
+            uiState.stepModel = seg.model;
+            switchTab('steps');
+            switchStepsSub('list');
+          } else if (onRowClick) {
+            onRowClick(seg);
+          }
+        });
+      }
+
+      const left = document.createElement('div');
+      left.className = 'donut-row-left';
+      const dot = document.createElement('span');
+      dot.className = 'donut-row-dot';
+      dot.style.background = seg.color || '#3b82f6';
+
+      const meta = document.createElement('div');
+      meta.style.minWidth = '0';
+      const lbl = document.createElement('div');
+      lbl.className = 'donut-row-label';
+      lbl.textContent = seg.label;
+      lbl.title = seg.label;
+      const sub = document.createElement('div');
+      sub.className = `donut-row-sub${seg.sensitive ? ' gp-sensitive' : ''}`;
+      sub.textContent = seg.subText || '';
+      meta.append(lbl, sub);
+      left.append(dot, meta);
+
+      const pct = document.createElement('div');
+      pct.className = 'donut-row-pct';
+      pct.textContent = `${Number(seg.pct || 0).toFixed(1)}%`;
+
+      row.append(left, pct);
+      container.appendChild(row);
+    }
+  }
+
+  function renderTokenAndTimingDonuts(data) {
+    const charts = window.AgyCharts;
+    if (!charts?.renderDonut) return;
+    const ins = data?.insights || {};
+    const kpi = data?.kpi || {};
+    const tc = ins.tokenComposition || {};
+    const timing = ins.timing || {};
+
+    // M2: Token Statistics Donut
+    let tokenSegs = [];
+    let tokenCenter = formatTokens(kpi.totalTokens || 0);
+    let tokenSubLabel = '总用量';
+
+    if (uiState.tokenMode === 'model') {
+      if (els.tokenDonutSub) els.tokenDonutSub.textContent = '区间累计 · 按模型';
+      const models = Array.isArray(data?.models) ? data.models : [];
+      const top5 = models.slice(0, 5);
+      const rest = models.slice(5);
+      const restTok = rest.reduce((acc, m) => acc + Number(m.totalTokens || 0), 0);
+      tokenSegs = top5.map((m, i) => ({
+        label: m.modelDisplay || m.model,
+        model: m.model,
+        color: RANK_COLORS[i % RANK_COLORS.length],
+        value: Number(m.totalTokens || 0),
+        subText: `${formatTokens(m.totalTokens)} · ${m.totalTurns || 0} 轮`,
+        pct: Number(m.sharePct || 0),
+        sensitive: true,
+      }));
+      if (restTok > 0) {
+        const pct = Number(kpi.totalTokens || 0) > 0 ? (restTok / kpi.totalTokens) * 100 : 0;
+        tokenSegs.push({
+          label: `其他 ${rest.length} 个模型`,
+          color: '#64748b',
+          value: restTok,
+          subText: formatTokens(restTok),
+          pct,
+          sensitive: true,
+        });
+      }
+    } else if (uiState.tokenMode === 'billing') {
+      if (els.tokenDonutSub) els.tokenDonutSub.textContent = '区间累计 · 按计费';
+      tokenSegs = (tc.byBilling || []).map((s) => ({
+        label: s.label,
+        color: s.color,
+        value: Number(s.tokens || 0),
+        subText: formatTokens(s.tokens),
+        pct: Number(s.pct || 0),
+        sensitive: true,
+      }));
+    } else {
+      const hasCtx = Number(tc.contextTotal || 0) > 0;
+      if (hasCtx) {
+        tokenCenter = formatTokens(tc.contextTotal);
+        tokenSubLabel = '窗口构成';
+        if (els.tokenDonutSub) els.tokenDonutSub.textContent = '单会话峰值窗口构成';
+      } else if (els.tokenDonutSub) {
+        els.tokenDonutSub.textContent = '区间累计构成';
+      }
+      tokenSegs = (tc.byCategory || []).map((s) => ({
+        label: s.label,
+        color: s.color,
+        value: Number(s.tokens || 0),
+        subText: `≈${formatTokens(s.tokens)}`,
+        pct: Number(s.pct || 0),
+        sensitive: true,
+      }));
+    }
+
+    if (els.tokenModeSeg) {
+      for (const b of els.tokenModeSeg.querySelectorAll('button')) {
+        b.classList.toggle('active', b.dataset.tmode === uiState.tokenMode);
+      }
+    }
+    charts.renderDonut(els.tokenDonut, {
+      size: 92,
+      stroke: 10,
+      centerMain: tokenCenter,
+      centerSub: tokenSubLabel,
+      segments: tokenSegs,
+    });
+    renderDonutRows(els.tokenBreakdown, tokenSegs);
+
+    // M3: Timing Statistics Donut
+    const actSec = Number(timing.activeTimeSec ?? timing.activeDurationSec ?? 0);
+    const tpsVal = Number(timing.decodeTps || 0);
+    if (els.timingTps) {
+      els.timingTps.textContent = tpsVal > 0 ? `输出速度 ${tpsVal.toFixed(1)} tok/s` : '输出速度 --';
+    }
+    const ttftSec = Number(timing.ttftSec || 0);
+    const streamSec = Number(timing.streamingSec || 0);
+    const toolSec = Number(timing.toolTimeSec || 0);
+    const sumSec = Math.max(actSec, ttftSec + streamSec + toolSec);
+    const timingSegs = [
+      {
+        label: '首字等待 (TTFT)',
+        color: '#3b82f6',
+        value: ttftSec,
+        subText: `${formatDuration(ttftSec)} · ${timing.ttftCalls || 0} 次`,
+        pct: sumSec > 0 ? (ttftSec / sumSec) * 100 : 0,
+      },
+      {
+        label: '流式输出与思考',
+        color: '#a855f7',
+        value: streamSec,
+        subText: `${formatDuration(streamSec)} · ${timing.streamBlocks || 0} 块`,
+        pct: sumSec > 0 ? (streamSec / sumSec) * 100 : 0,
+      },
+      {
+        label: '工具执行',
+        color: '#14b8a6',
+        value: toolSec,
+        subText: `${formatDuration(toolSec)} · ${timing.toolRuns || 0} 次`,
+        pct: sumSec > 0 ? (toolSec / sumSec) * 100 : 0,
+      },
+    ];
+    charts.renderDonut(els.timingDonut, {
+      size: 92,
+      stroke: 10,
+      centerMain: formatDuration(actSec),
+      centerSub: '活跃时长',
+      segments: timingSegs,
+    });
+    renderDonutRows(els.timingBreakdown, timingSegs);
+  }
+
+  function renderBehaviorInsightsCard(data) {
+    const ins = data?.insights || {};
+    const tab = uiState.behaviorTab;
+    const cfgMap = {
+      skills: { items: ins.skills || [], unit: '个技能', verb: '次加载', empty: '暂无技能加载记录', stateKey: 'skill' },
+      tools: { items: ins.tools || [], unit: '个工具', verb: '次调用', empty: '暂无工具调用记录', stateKey: 'tool' },
+      commands: { items: ins.commands || [], unit: '个程序', verb: '次执行', empty: '暂无命令执行记录', stateKey: 'command' },
+    };
+    const cfg = cfgMap[tab] || cfgMap.skills;
+    const totalCount = cfg.items.reduce((acc, it) => acc + Number(it.count || 0), 0);
+
+    if (els.behaviorCountSub) {
+      els.behaviorCountSub.textContent = `${cfg.items.length} ${cfg.unit} · ${totalCount} ${cfg.verb}`;
+    }
+    if (els.behaviorTabSeg) {
+      for (const b of els.behaviorTabSeg.querySelectorAll('button')) {
+        b.classList.toggle('active', b.dataset.btab === tab);
+      }
+    }
+    if (els.behaviorSortSeg) {
+      for (const b of els.behaviorSortSeg.querySelectorAll('button')) {
+        b.classList.toggle('active', b.dataset.bsort === uiState.behaviorSort);
+      }
+    }
+
+    window.AgyCharts?.renderRankList?.(els.behaviorRankList, cfg.items, {
+      activeKey: uiState[cfg.stateKey],
+      emptyText: cfg.empty,
+      searchQuery: uiState.behaviorSearch,
+      sortBy: uiState.behaviorSort,
+      onSelect: (name) => {
+        uiState[cfg.stateKey] = uiState[cfg.stateKey] === name ? '' : name;
+        loadAnalytics({ preserveScroll: true });
+      },
+    });
+  }
+
+  function renderWorkspaceSessionsWall(data) {
+    const ins = data?.insights || {};
+    const workspaces = Array.isArray(ins.workspaces) ? ins.workspaces : [];
+    const allCards = Array.isArray(ins.sessionCards) ? ins.sessionCards : [];
+
+    // Workspace filter pills
+    if (els.workspacePills) {
+      els.workspacePills.textContent = '';
+      const allBtn = document.createElement('button');
+      allBtn.type = 'button';
+      allBtn.className = `ws-pill${!uiState.workspace ? ' active' : ''}`;
+      allBtn.textContent = `全部 ${allCards.length}`;
+      allBtn.addEventListener('click', () => {
+        uiState.workspace = '';
+        loadAnalytics({ preserveScroll: true });
+      });
+      els.workspacePills.appendChild(allBtn);
+
+      for (const ws of workspaces) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `ws-pill gp-sensitive${uiState.workspace === ws.name ? ' active' : ''}`;
+        btn.textContent = `${ws.name} ${ws.count}`;
+        btn.title = `${ws.name} (${ws.count} 会话)`;
+        btn.addEventListener('click', () => {
+          uiState.workspace = uiState.workspace === ws.name ? '' : ws.name;
+          loadAnalytics({ preserveScroll: true });
+        });
+        els.workspacePills.appendChild(btn);
+      }
+    }
+
+    if (els.sessionSortSeg) {
+      for (const b of els.sessionSortSeg.querySelectorAll('button')) {
+        b.classList.toggle('active', b.dataset.ssort === uiState.sessionSort);
+      }
+    }
+
+    // Client-side instant filtering & sorting for responsive search/sort
+    const q = uiState.sessionSearch.trim().toLowerCase();
+    let cards = allCards.filter((c) => {
+      if (!q) return true;
+      const hay = [c.title, c.workspace, c.primaryModelDisplay, c.lastMessage, c.conversationId]
+        .filter(Boolean).join(' ').toLowerCase();
+      return hay.includes(q);
+    });
+    if (uiState.sessionSort === 'tokens') {
+      cards = [...cards].sort((a, b) => Number(b.totalTokens || 0) - Number(a.totalTokens || 0));
+    } else if (uiState.sessionSort === 'context') {
+      cards = [...cards].sort((a, b) => Number(b.contextPct || 0) - Number(a.contextPct || 0));
+    }
+
+    if (els.sessionsTitle) els.sessionsTitle.textContent = `工作区会话 (${cards.length})`;
+    if (!els.sessionsCardsGrid) return;
+    els.sessionsCardsGrid.textContent = '';
+
+    if (!cards.length) {
+      const empty = document.createElement('div');
+      empty.className = 'chart-empty-state';
+      empty.style.gridColumn = '1 / -1';
+      empty.textContent = '当前筛选条件下暂无匹配会话';
+      els.sessionsCardsGrid.appendChild(empty);
+      return;
+    }
+
+    for (const c of cards.slice(0, 36)) {
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'session-card';
+      card.title = '点击查看会话详情、上下文构成与调用时间线';
+      card.addEventListener('click', () => openSessionDrill(c.conversationId));
+
+      const head = document.createElement('div');
+      head.className = 'session-card-head';
+      const title = document.createElement('div');
+      title.className = 'session-card-title gp-sensitive';
+      title.textContent = c.title || c.conversationId || '未命名会话';
+      title.title = title.textContent;
+      const timeBox = document.createElement('div');
+      timeBox.className = 'session-card-time tabular';
+      timeBox.textContent = c.lastActiveRel || c.lastActiveDate || '';
+      head.append(title, timeBox);
+
+      const badges = document.createElement('div');
+      badges.className = 'session-card-badges';
+      const wsTag = document.createElement('span');
+      wsTag.className = 'ws-badge gp-sensitive';
+      wsTag.textContent = c.workspace || 'default-workspace';
+      wsTag.title = wsTag.textContent;
+      badges.appendChild(wsTag);
+      if (c.primaryModelDisplay) {
+        const mdlTag = document.createElement('span');
+        mdlTag.className = 'ws-badge';
+        mdlTag.textContent = c.primaryModelDisplay;
+        mdlTag.title = c.primaryModelDisplay;
+        badges.appendChild(mdlTag);
+      }
+
+      const pct = clamp(c.contextPct || 0, 0, 100, 0);
+      const barColor = pct >= 85 ? 'var(--rose)' : pct >= 60 ? 'var(--amber)' : '#14b8a6';
+      const ctxRow = document.createElement('div');
+      ctxRow.className = 'session-card-ctx-bar';
+      const track = document.createElement('div');
+      track.className = 'session-ctx-track';
+      const fill = document.createElement('div');
+      fill.className = 'session-ctx-fill';
+      fill.style.width = `${Math.max(pct > 0 ? 3 : 0, pct).toFixed(1)}%`;
+      fill.style.background = barColor;
+      track.appendChild(fill);
+      const ctxLbl = document.createElement('span');
+      ctxLbl.className = 'session-ctx-lbl tabular gp-sensitive';
+      ctxLbl.textContent = `Ctx ${pct.toFixed(0)}% (${formatTokens(c.contextUsed || 0)})`;
+      ctxRow.append(track, ctxLbl);
+
+      const metrics = document.createElement('div');
+      metrics.className = 'session-card-metrics tabular';
+      const mLeft = document.createElement('span');
+      mLeft.className = 'gp-sensitive';
+      mLeft.textContent = `${formatTokens(c.totalTokens || 0)} · ${c.turns || 0} 轮 · 缓存 ${formatPct1(normPct(c.cacheRate || 0))}%`;
+      const mRight = document.createElement('span');
+      mRight.className = 'session-cost-pill gp-sensitive';
+      mRight.textContent = formatUsd(c.estimatedCostUsd || 0);
+      metrics.append(mLeft, mRight);
+
+      card.append(head, badges, ctxRow, metrics);
+      els.sessionsCardsGrid.appendChild(card);
+    }
+  }
+
   function renderAnalyticsTab(data) {
     updateAnalyticsFilterControls(data);
 
     const kpi = data?.kpi || {};
     const roi = data?.cacheRoi || {};
-    const live = data?.live || {};
+    const ins = data?.insights || {};
+    const timing = ins.timing || {};
 
-    // 3-Big / 3-Small KPI Strip
+    // Row 1 Left: 3-Big / 3-Small KPI Card (range-scoped avgTtftSec!)
     els.aKpiTokens.textContent = formatTokens(kpi.totalTokens || 0);
     els.aKpiCost.textContent = formatUsd(kpi.estimatedCostUsd || 0);
     const savedUsd = Number(roi.dollarsSavedUsd ?? kpi.cacheSavedUsd ?? 0);
@@ -1276,10 +1822,52 @@
 
     els.aKpiCalls.textContent = String(Number(kpi.totalTurns || 0));
     els.aKpiSessions.textContent = String(Number(kpi.sessionCount || 0));
-    const avgTtft = Number(live.avgTtftSec ?? kpi.avgTtftSec ?? 0);
-    els.aKpiTtft.textContent = avgTtft > 0 ? `${avgTtft.toFixed(2)}s` : '--';
+    const rangeAvgTtft = Number(
+      kpi.avgTtftSec ??
+      timing.avgTtftSec ??
+      (Number(timing.ttftCalls || 0) > 0 ? Number(timing.summedTtftSec ?? timing.ttftSec ?? 0) / Number(timing.ttftCalls) : 0)
+    );
+    els.aKpiTtft.textContent = rangeAvgTtft > 0 ? `${rangeAvgTtft.toFixed(2)}s` : '--';
 
-    // Adaptive Trend / Heatmap
+    // M1: Main vs Subagent Split Strip
+    if (els.agentSplitStrip) {
+      const split = ins.agentSplit || {};
+      const mainTurns = Math.max(0, Number(split.mainTurns ?? kpi.mainTurns ?? 0));
+      const subTurns = Math.max(0, Number(split.subagentTurns ?? kpi.subagentTurns ?? 0));
+      const mainTok = Math.max(0, Number(split.mainTokens || 0));
+      const subTok = Math.max(0, Number(split.subagentTokens || 0));
+      const mainCost = Math.max(0, Number(split.mainCostUsd || 0));
+      const subCost = Math.max(0, Number(split.subagentCostUsd || 0));
+      const tokSum = mainTok + subTok;
+      const turnSum = mainTurns + subTurns;
+      let mainPct = 0;
+      let subPct = 0;
+      if (tokSum > 0) {
+        mainPct = Math.round((mainTok / tokSum) * 100);
+        subPct = 100 - mainPct;
+      } else if (turnSum > 0) {
+        mainPct = Math.round((mainTurns / turnSum) * 100);
+        subPct = 100 - mainPct;
+      }
+      if (els.agentSplitText) els.agentSplitText.textContent = `主代理 ${mainPct}% · 子代理 ${subPct}%`;
+      if (els.agentSplitMeta) {
+        if (tokSum > 0) {
+          const costMeta = (mainCost + subCost) > 0 ? ` · ${formatUsd(mainCost)}/${formatUsd(subCost)}` : '';
+          els.agentSplitMeta.textContent = `${formatTokens(mainTok)} / ${formatTokens(subTok)}${costMeta}`;
+        } else {
+          els.agentSplitMeta.textContent = `${mainTurns} / ${subTurns} 轮`;
+        }
+      }
+      els.agentSplitStrip.title = tokSum > 0
+        ? `主代理: ${formatTokens(mainTok)} (${mainTurns} 轮 · ${formatUsd(mainCost)}) | 子代理: ${formatTokens(subTok)} (${subTurns} 轮 · ${formatUsd(subCost)})`
+        : `主代理 ${mainTurns} 轮 · 子代理 ${subTurns} 轮`;
+      if (els.agentSplitMainBar && els.agentSplitSubBar) {
+        els.agentSplitMainBar.style.width = (tokSum === 0 && turnSum === 0) ? '0%' : `${mainPct}%`;
+        els.agentSplitSubBar.style.width = (tokSum === 0 && turnSum === 0) ? '0%' : `${subPct}%`;
+      }
+    }
+
+    // Row 1 Right: Tightened Adaptive Trend / Heatmap
     const trend = data?.adaptiveTrend || buildFallbackTrend(data);
     const modeTitles = { hourly: '分时消耗趋势', daily: '每日消耗趋势', heatmap: '活跃热力日历' };
     if (els.adaptiveTrendTitle) els.adaptiveTrendTitle.textContent = modeTitles[trend.mode] || '趋势概览';
@@ -1293,10 +1881,19 @@
       },
     });
 
-    // P1-A 12-Month Model-Stacked Bars
+    // Row 2: M2 Token Donut + M3 Timing Donut
+    renderTokenAndTimingDonuts(data);
+
+    // Row 3 Left: Tightened 12-Month Model-Stacked Bars (interactive legend!)
     window.AgyCharts?.renderMonthlyStackedBars?.(els.monthlyStackedChart, data?.monthlyModelSeries || [], {
       metric: uiState.monthlyMetric,
       activeMonth: uiState.activeMonth,
+      activeModel: uiState.monthlyModelFilter,
+      onSelectModel: (modelKey, label) => {
+        uiState.monthlyModelFilter = modelKey || '';
+        uiState.monthlyModelLabel = label || modelKey || '';
+        renderAnalyticsTab(data);
+      },
       onSelectMonth: (monthStr) => {
         if (uiState.activeMonth === monthStr) {
           uiState.activeMonth = '';
@@ -1317,8 +1914,23 @@
       },
     });
 
-    // Unified 3-in-1 Ranking Card
+    // Row 3 Right: M4 8-Week Activity Heatmap (Always visible!)
+    if (els.heatmap8wSub) {
+      els.heatmap8wSub.textContent = uiState.day ? `已筛选 ${uiState.day}` : '点击日期筛选';
+    }
+    window.AgyCharts?.renderHeatmap8w?.(els.heatmap8wChart, ins.heatmap8w || [], uiState.day, (dayStr) => {
+      uiState.day = uiState.day === dayStr ? '' : dayStr;
+      loadAnalytics({ preserveScroll: true });
+    });
+
+    // Row 4 Left: Unified 3-in-1 Ranking Card
     renderUnifiedRanking(data);
+
+    // Row 4 Right: M5-7 Behavior Insights 3-in-1 Card
+    renderBehaviorInsightsCard(data);
+
+    // Row 5 Full: M8 Workspace Session Cards Wall
+    renderWorkspaceSessionsWall(data);
   }
 
   function buildFallbackTrend(data) {
@@ -1364,15 +1976,16 @@
         label: p.label || p.workspace || '未归类工作区',
         sub: `${Number(p.sessions || 0)} 会话 · 缓存 ${formatPct1(p.cacheHitPct || 0)}%`,
         tokens: Number(p.tokens || p.totalTokens || 0),
-        cost: Number(p.costUsd || 0),
+        cost: Number(p.costUsd || p.estimatedCostUsd || 0),
         calls: Number(p.calls || 0),
         sensitive: true,
         onClick: null,
       }));
     } else {
-      const rawSess = Array.isArray(data?.sessions?.items)
-        ? data.sessions.items
-        : (Array.isArray(data?.sessions) ? data.sessions : (Array.isArray(data?.insights?.sessions) ? data.insights.sessions : []));
+      // Prefer full data.insights.sessionCards (contains workspace + primaryModelDisplay!)
+      const rawSess = Array.isArray(data?.insights?.sessionCards) && data.insights.sessionCards.length
+        ? data.insights.sessionCards
+        : (Array.isArray(data?.sessions?.items) ? data.sessions.items : (Array.isArray(data?.sessions) ? data.sessions : []));
       items = rawSess.map((s) => ({
         id: s.conversationId || s.id,
         label: s.title || s.conversationId || '未命名会话',
@@ -1387,6 +2000,9 @@
 
     const getVal = (it) => (metric === 'cost' ? it.cost : metric === 'calls' ? it.calls : it.tokens);
     items.sort((a, b) => getVal(b) - getVal(a));
+
+    // Compute totalVal over FULL items list BEFORE .slice(0, 12)!
+    const totalVal = items.reduce((acc, it) => acc + getVal(it), 0);
     items = items.slice(0, 12);
 
     if (!items.length) {
@@ -1398,7 +2014,6 @@
     }
 
     const maxVal = Math.max(1e-6, ...items.map(getVal));
-    const totalVal = items.reduce((acc, it) => acc + getVal(it), 0);
 
     items.forEach((it, idx) => {
       const val = getVal(it);
@@ -1406,10 +2021,11 @@
       const sharePct = totalVal > 0 ? (val / totalVal) * 100 : 0;
       const color = RANK_COLORS[idx % RANK_COLORS.length];
 
-      const row = document.createElement('button');
-      row.type = 'button';
-      row.className = `urank-row${it.onClick ? ' clickable' : ''}`;
-      // Zero-dep CSS linear-gradient inline progress fill
+      // Non-clickable rows render as <div>, clickable rows as <button> with trailing › chevron!
+      const isClickable = typeof it.onClick === 'function';
+      const row = document.createElement(isClickable ? 'button' : 'div');
+      if (isClickable) row.type = 'button';
+      row.className = `urank-row${isClickable ? ' clickable' : ''}`;
       row.style.setProperty('--fill-pct', `${fillPct.toFixed(1)}%`);
       row.style.setProperty('--fill-color', color);
 
@@ -1447,8 +2063,16 @@
       shareEl.textContent = `${sharePct.toFixed(0)}%`;
       right.append(mainVal, shareEl);
 
+      if (isClickable) {
+        const chev = document.createElement('span');
+        chev.className = 'row-chevron';
+        chev.textContent = '›';
+        chev.setAttribute('aria-hidden', 'true');
+        right.appendChild(chev);
+        row.addEventListener('click', it.onClick);
+      }
+
       row.append(left, right);
-      if (it.onClick) row.addEventListener('click', it.onClick);
       host.appendChild(row);
     });
   }
@@ -1456,10 +2080,24 @@
   // =========================================================
   // TAB 3: STEP DETAILS + DIAGNOSTIC DRAWER + LOESS
   // =========================================================
+  function resolveStepRole(step) {
+    const cid = step?.convId || step?.conversationId || '';
+    const rid = step?.rootConversationId || '';
+    const isSub = step?.isSubagent != null
+      ? Boolean(step.isSubagent)
+      : Boolean(cid && rid && cid !== rid);
+    const rawAgent = String(step?.agentName || '').trim();
+    const cleanAgent = rawAgent && rawAgent !== 'main' && rawAgent !== 'subagent' ? rawAgent : '';
+    const label = isSub ? (cleanAgent ? `子代理 · ${cleanAgent}` : '子代理') : '主会话';
+    return { isSub, agentName: cleanAgent, label };
+  }
+
   function hydrateStepModelDropdown(steps) {
     if (!els.stepModelFilter) return;
     const prev = uiState.stepModel;
-    const models = [...new Set(steps.map((s) => s.model).filter(Boolean))].sort();
+    const modelSet = new Set(steps.map((s) => s.model).filter(Boolean));
+    if (prev) modelSet.add(prev);
+    const models = [...modelSet].sort();
     els.stepModelFilter.textContent = '';
     const allOpt = document.createElement('option');
     allOpt.value = '';
@@ -1471,8 +2109,7 @@
       opt.textContent = m;
       els.stepModelFilter.appendChild(opt);
     }
-    if (prev && models.includes(prev)) els.stepModelFilter.value = prev;
-    else if (!prev) els.stepModelFilter.value = '';
+    els.stepModelFilter.value = prev || '';
   }
 
   function renderStepsTable(data) {
@@ -1481,6 +2118,7 @@
     tbody.textContent = '';
 
     const rawSteps = Array.isArray(data?.stepDetails) ? data.stepDetails : [];
+    const totalAvailable = Number(data?.stepDetailsTotal ?? data?.kpi?.totalTurns ?? rawSteps.length);
     hydrateStepModelDropdown(rawSteps);
 
     const q = uiState.stepSearch.trim().toLowerCase();
@@ -1512,38 +2150,60 @@
     if (els.stepsListSubCount) els.stepsListSubCount.textContent = String(filtered.length);
     els.stepsEmptyState?.classList.toggle('hidden', filtered.length > 0);
 
-    for (const step of filtered.slice(0, 150)) {
+    const CAP = 150;
+    const shown = filtered.slice(0, CAP);
+    if (els.stepsCapFooter) {
+      if (filtered.length > CAP || totalAvailable > rawSteps.length) {
+        els.stepsCapFooter.textContent = filtered.length > CAP
+          ? `仅展示前 ${CAP} 条 / 当前匹配 ${filtered.length} 条（区间共 ${totalAvailable} 条）`
+          : `已加载最近 ${rawSteps.length} 条 / 区间共 ${totalAvailable} 条`;
+        els.stepsCapFooter.classList.remove('hidden');
+      } else {
+        els.stepsCapFooter.classList.add('hidden');
+      }
+    }
+
+    for (const step of shown) {
       const stepId = String(step.id || `${step.timestamp}-${step.model}`);
       const isExpanded = uiState.expandedStepId === stepId;
 
       const tr = document.createElement('tr');
       tr.className = `step-row${isExpanded ? ' is-expanded' : ''}`;
 
-      // Time + anomaly badges
-      const tdTime = document.createElement('td');
-      tdTime.className = 'col-time tabular';
-      const timeSpan = document.createElement('div');
-      timeSpan.className = 'step-time-txt';
-      timeSpan.textContent = formatShortTime(step.timestamp);
-      tdTime.appendChild(timeSpan);
-
+      const timeStr = formatShortTime(step.timestamp);
       const anoms = Array.isArray(step.anomalies) ? step.anomalies : [];
-      if (anoms.length || step.compressed) {
+      const anomSet = new Set(anoms);
+      if (step.compressed) anomSet.add('compressed');
+
+      const buildAnomRow = () => {
+        if (!anomSet.size) return null;
         const badgeRow = document.createElement('div');
         badgeRow.className = 'step-badge-row';
-        const set = new Set(anoms);
-        if (step.compressed) set.add('compressed');
-        for (const a of set) {
+        for (const a of anomSet) {
           const meta = ANOMALY_META[a] || { label: a, cls: 'info' };
           const b = document.createElement('span');
           b.className = `step-anom-badge ${meta.cls}`;
           b.textContent = meta.label;
           badgeRow.appendChild(b);
         }
-        tdTime.appendChild(badgeRow);
-      }
+        return badgeRow;
+      };
 
-      // Model + title preview
+      // Time + anomaly badges (wide/medium)
+      const tdTime = document.createElement('td');
+      tdTime.className = 'col-time tabular';
+      const timeSpan = document.createElement('div');
+      timeSpan.className = 'step-time-txt';
+      const chev = document.createElement('span');
+      chev.className = 'step-expand-chevron';
+      chev.textContent = isExpanded ? '▾' : '▸';
+      timeSpan.append(chev, document.createTextNode(timeStr));
+      tdTime.appendChild(timeSpan);
+      const wideBadges = buildAnomRow();
+      if (wideBadges) tdTime.appendChild(wideBadges);
+
+      // Model + title preview (+ inline time/badges in narrow 320px mode)
+      const stepRole = resolveStepRole(step);
       const tdModel = document.createElement('td');
       tdModel.className = 'col-model';
       const mName = document.createElement('div');
@@ -1551,24 +2211,45 @@
       mName.textContent = String(step.modelDisplay || step.model || '--').replace(/^models\//, '');
       mName.title = step.modelDisplay || step.model || '';
       tdModel.appendChild(mName);
-      if (step.convTitle) {
+      if (step.convTitle || stepRole.isSub) {
         const cTitle = document.createElement('div');
         cTitle.className = 'step-conv-sub gp-sensitive';
-        cTitle.textContent = step.convTitle;
-        cTitle.title = step.convTitle;
+        const subText = stepRole.isSub
+          ? (step.convTitle ? `${stepRole.label} · ${step.convTitle}` : stepRole.label)
+          : step.convTitle;
+        cTitle.textContent = subText;
+        cTitle.title = subText;
         tdModel.appendChild(cTitle);
       }
+      const inlineTime = document.createElement('div');
+      inlineTime.className = 'step-inline-time tabular';
+      inlineTime.textContent = `${isExpanded ? '▾' : '▸'} ${timeStr}`;
+      tdModel.appendChild(inlineTime);
+      if (anomSet.size) {
+        const narrowBadges = buildAnomRow();
+        if (narrowBadges) {
+          narrowBadges.classList.add('step-inline-time');
+          tdModel.appendChild(narrowBadges);
+        }
+      }
 
-      // Tokens
-      const tdTok = document.createElement('td');
-      tdTok.className = 'col-num tabular gp-sensitive';
-      tdTok.textContent = formatTokens(step.totalTokens || 0);
-
-      // TTFT / TPS
-      const tdPerf = document.createElement('td');
-      tdPerf.className = 'col-num tabular';
+      // Tokens (+ inline perf in narrow 320px mode)
       const ttftVal = Number(step.ttftSec || 0);
       const tpsVal = Number(step.decodeTps || 0);
+      const tdTok = document.createElement('td');
+      tdTok.className = 'col-num col-tok tabular';
+      const tokMain = document.createElement('div');
+      tokMain.className = 'gp-sensitive';
+      tokMain.textContent = formatTokens(step.totalTokens || 0);
+      tdTok.appendChild(tokMain);
+      const inlinePerf = document.createElement('div');
+      inlinePerf.className = `step-inline-perf${ttftVal >= 18 ? ' text-warn' : ''}`;
+      inlinePerf.textContent = [ttftVal > 0 ? `${ttftVal.toFixed(1)}s` : '', tpsVal > 0 ? `${tpsVal.toFixed(0)}t/s` : ''].filter(Boolean).join(' · ');
+      if (inlinePerf.textContent) tdTok.appendChild(inlinePerf);
+
+      // TTFT / TPS (wide/medium)
+      const tdPerf = document.createElement('td');
+      tdPerf.className = 'col-num col-perf tabular';
       const p1 = document.createElement('div');
       p1.className = ttftVal >= 18 ? 'text-warn' : '';
       p1.textContent = ttftVal > 0 ? `${ttftVal.toFixed(1)}s` : '--';
@@ -1579,7 +2260,7 @@
 
       // Cost
       const tdCost = document.createElement('td');
-      tdCost.className = 'col-num tabular gp-sensitive';
+      tdCost.className = 'col-num col-cost tabular gp-sensitive';
       tdCost.textContent = formatUsd(step.costUsd || 0);
 
       tr.append(tdTime, tdModel, tdTok, tdPerf, tdCost);
@@ -1602,7 +2283,7 @@
     }
   }
 
-  function buildStepDiagnosticDrawer(step) {
+  function buildStepDiagnosticDrawer(step, { hideSessionLink = false } = {}) {
     const box = document.createElement('div');
     box.className = 'step-drawer';
 
@@ -1667,7 +2348,7 @@
     tokTitle.textContent = '4 向 Token 拆分';
     const cacheBadge = document.createElement('span');
     cacheBadge.className = 'tabular';
-    cacheBadge.textContent = `缓存命中 ${formatPct1(step.cacheHitPct || 0)}%`;
+    cacheBadge.textContent = `缓存命中 ${formatPct1(normPct(step.cacheHitPct ?? step.cacheRate ?? 0))}%`;
     tokHead.append(tokTitle, cacheBadge);
 
     const tokBar = document.createElement('div');
@@ -1703,21 +2384,28 @@
     tokSec.append(tokHead, tokBar, tokLegend);
     box.appendChild(tokSec);
 
-    // 3. Context % & Tools
+    // 3. Context % (Privacy-Blur-safe!) + Tools + View Session Detail link
     const metaRow = document.createElement('div');
     metaRow.className = 'drawer-meta-row';
-    const used = Number(step.usedTokens || 0);
+    const used = Number(step.usedTokens ?? (inp + cache));
     const lim = Math.max(1, Number(step.limitTokens || 256000));
     const ctxPct = Math.min(100, (used / lim) * 100);
     const ctxSpan = document.createElement('span');
-    ctxSpan.className = 'drawer-ctx-pill tabular';
+    ctxSpan.className = 'drawer-ctx-pill tabular gp-sensitive';
     ctxSpan.textContent = `上下文 ${ctxPct.toFixed(1)}% (${formatTokens(used)} / ${formatTokens(lim)})`;
     metaRow.appendChild(ctxSpan);
 
-    if (step.clientSource) {
+    const roleInfo = resolveStepRole(step);
+    const rolePill = document.createElement('span');
+    rolePill.className = roleInfo.isSub ? 'tree-sub-tag' : 'drawer-ctx-pill';
+    rolePill.textContent = roleInfo.label;
+    metaRow.appendChild(rolePill);
+
+    const rawSrc = String(step.clientSource || '').trim();
+    if (rawSrc && rawSrc.toLowerCase() !== 'unknown') {
       const srcPill = document.createElement('span');
       srcPill.className = 'drawer-tool-tag';
-      srcPill.textContent = String(step.clientSource).toUpperCase();
+      srcPill.textContent = rawSrc.toUpperCase();
       metaRow.appendChild(srcPill);
     }
 
@@ -1728,6 +2416,20 @@
       tag.textContent = t;
       metaRow.appendChild(tag);
     }
+
+    const sessId = step.rootConversationId || step.conversationId;
+    if (!hideSessionLink && sessId) {
+      const sessBtn = document.createElement('button');
+      sessBtn.type = 'button';
+      sessBtn.className = 'drawer-session-link';
+      sessBtn.textContent = '查看会话详情 ›';
+      sessBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openSessionDrill(sessId);
+      });
+      metaRow.appendChild(sessBtn);
+    }
+
     box.appendChild(metaRow);
     return box;
   }
@@ -1824,15 +2526,16 @@
 
   function updatePlanTierUi() {
     const tier = selectedPlanTier === 'pro' ? 'pro' : 'ultra';
-    if (els.mCalPlanTierSeg) {
-      for (const btn of els.mCalPlanTierSeg.querySelectorAll('.cal-tier-btn')) {
+    for (const seg of [els.mCalPlanTierSeg, els.switchPlanTierSeg]) {
+      if (!seg) continue;
+      for (const btn of seg.querySelectorAll('.cal-tier-btn')) {
         btn.classList.toggle('active', btn.dataset.tier === tier);
       }
     }
     if (els.mCalTierHint) {
       els.mCalTierHint.textContent = tier === 'pro'
         ? '套餐参考 (Pro)：Gemini $40/$160 · Claude/GPT $12/$25（保留两点 EMA 自学习预算）'
-        : '套餐参考 (Ultra)：Gemini $200/$800 · Claude/GPT $52/$105（保留两点 EMA 自学习预算）';
+        : '套餐参考 (Ultra 20x)：Gemini $200/$800 · Claude/GPT $52/$105（保留两点 EMA 自学习预算）';
     }
     const poolId = els.mCalPool?.value || 'gemini';
     const defaults = getTierPoolDefaults(tier, poolId);
@@ -1893,7 +2596,7 @@
     els.mCalStaleBadge?.classList.toggle('hidden', !isStale);
   }
 
-  async function submitCalibration(payload, statusEl) {
+  async function submitCalibration(payload, statusEl, successMsg = '已应用校准 ✓') {
     if (statusEl) {
       statusEl.classList.remove('error');
       statusEl.textContent = '应用中...';
@@ -1908,8 +2611,8 @@
       if (!res.ok) throw new Error(out.error || `HTTP ${res.status}`);
       hysteresisCache.clear();
       if (statusEl) {
-        statusEl.textContent = '已应用校准';
-        setTimeout(() => { if (statusEl.textContent === '已应用校准') statusEl.textContent = ''; }, 2000);
+        statusEl.textContent = successMsg;
+        setTimeout(() => { if (statusEl.textContent === successMsg) statusEl.textContent = ''; }, 2000);
       }
       await loadAnalytics({ preserveScroll: true });
       syncManualCalFields(lastData);
@@ -1919,8 +2622,21 @@
         statusEl.classList.add('error');
         statusEl.textContent = err.message || '校准失败';
       }
+      showToast(err.message || '校准失败', { isError: true });
       return false;
     }
+  }
+
+  async function runSwitchAccountReset(statusEl = els.switchAccountStatus) {
+    const ok = await submitCalibration(
+      { switchAccount: true, planTier: selectedPlanTier },
+      statusEl,
+      `已切换新账号并重置双池锚点 (${selectedPlanTier === 'pro' ? 'Pro' : 'Ultra 20x'}) ✓`
+    );
+    if (ok) {
+      showToast(`已重置新账号锚点为 100% (${selectedPlanTier === 'pro' ? 'Pro' : 'Ultra 20x'})`);
+    }
+    return ok;
   }
 
   // P1-D: Read-Only Brain Disk Diagnostics (ZERO DELETE BUTTONS!)
@@ -2026,11 +2742,17 @@
           if (!revealPath) return;
           revealBtn.disabled = true;
           try {
-            await apiFetch('/api/reveal-path', {
+            const res = await apiFetch('/api/reveal-path', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ path: revealPath }),
             });
+            const out = await res.json().catch(() => ({}));
+            if (!res.ok || out?.ok === false) {
+              showToast(out?.error || '无法打开 Finder（沙盒或路径受限）', { isError: true });
+            }
+          } catch {
+            showToast('无法调用 Finder 打开路径', { isError: true });
           } finally {
             setTimeout(() => { revealBtn.disabled = false; }, 500);
           }
@@ -2044,6 +2766,10 @@
 
   async function loadDoctorStats() {
     doctorLoadedOnce = true;
+    if (els.refreshDoctorBtn) {
+      els.refreshDoctorBtn.disabled = true;
+      els.refreshDoctorBtn.textContent = '检查中...';
+    }
     try {
       const res = await apiFetch('/api/doctor', { cache: 'no-store' });
       const data = await res.json().catch(() => null);
@@ -2052,8 +2778,19 @@
         renderDoctorCard(data);
         return;
       }
-    } catch {}
-    if (lastData?.doctor) renderDoctorCard(lastData.doctor);
+      throw new Error(`HTTP ${res.status}`);
+    } catch {
+      if (lastData?.doctor) {
+        renderDoctorCard(lastData.doctor);
+      } else if (els.doctorHost) {
+        els.doctorHost.innerHTML = '<div class="chart-empty-state">无法读取 Doctor 诊断信息，请稍后重试</div>';
+      }
+    } finally {
+      if (els.refreshDoctorBtn) {
+        els.refreshDoctorBtn.disabled = false;
+        els.refreshDoctorBtn.textContent = '↻ 检查';
+      }
+    }
   }
 
   function renderDoctorCard(doc) {
@@ -2063,7 +2800,7 @@
 
     const sq = doc.sqlite || {};
     const rows = [
-      ['版本', `v${doc.version || '3.3.0'}`],
+      ['版本', `v${doc.version || '3.3.1'}`],
       ['价格表版本', doc.pricingVersion || '--'],
       ['SQLite 只读状态', `正常 ${sq.openedNormal ?? 0} · 回退 ${sq.openedImmutableFallback ?? 0} · 失败 ${sq.failedDbs ?? 0}`],
       ['额度锚点状态', doc.quotaStale ? '已过期 (>12h)' : '正常'],
@@ -2089,39 +2826,225 @@
   }
 
   // =========================================================
-  // SESSION DRILL-DOWN RENDERER
+  // SESSION DRILL-DOWN RENDERER (FIXED SCHEMA + CALLS TABLE + SCROLL RESTORE)
   // =========================================================
   function openSessionDrill(sessionId) {
     if (!sessionId) return;
+    if (!uiState.sessionDrillId) {
+      const curPane = getTabPaneEl(uiState.activeTab);
+      if (curPane) uiState.tabScrollTop[uiState.activeTab] = curPane.scrollTop;
+    }
     uiState.sessionDrillId = String(sessionId);
+    uiState.sessionPage = 1;
+    uiState.sessionExpandedStepId = '';
+    window.AgyCharts?.hideGlobalTooltip?.();
+
+    // Show clean loading state immediately (prevents flashing previous session!)
+    els.sessionLoadingState?.classList.remove('hidden');
+    els.sessionContentWrap?.classList.add('hidden');
     renderTabVisibility();
+    if (els.sessionView) els.sessionView.scrollTop = 0;
     loadAnalytics();
   }
 
+  function exitSessionDrill() {
+    if (!uiState.sessionDrillId) return;
+    uiState.sessionDrillId = '';
+    uiState.sessionExpandedStepId = '';
+    window.AgyCharts?.hideGlobalTooltip?.();
+    renderTabVisibility();
+    if (lastData) {
+      renderAllViews(lastData);
+      const pane = getTabPaneEl(uiState.activeTab);
+      const savedTop = uiState.tabScrollTop[uiState.activeTab] || 0;
+      if (pane) requestAnimationFrame(() => { pane.scrollTop = savedTop; });
+    } else {
+      loadAnalytics();
+    }
+  }
+
+  function renderSessionCallsTable(data) {
+    const tbody = els.sessionCallsBody;
+    if (!tbody) return;
+    tbody.textContent = '';
+
+    // Prefer rich stepDetails (clickable inline diagnostic drawer!), fallback to calls.items
+    const richSteps = Array.isArray(data?.stepDetails) && data.stepDetails.length ? data.stepDetails : null;
+    const callsObj = data?.calls || {};
+    const pageSize = 15;
+    let pageItems = [];
+    let totalCount = 0;
+    let totalPages = 1;
+    let curPage = Math.max(1, uiState.sessionPage || 1);
+
+    if (richSteps) {
+      totalCount = richSteps.length;
+      totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
+      curPage = Math.min(curPage, totalPages);
+      uiState.sessionPage = curPage;
+      const start = (curPage - 1) * pageSize;
+      pageItems = richSteps.slice(start, start + pageSize);
+    } else {
+      pageItems = Array.isArray(callsObj.items) ? callsObj.items : [];
+      totalCount = Number(callsObj.total || pageItems.length);
+      totalPages = Math.max(1, Number(callsObj.totalPages || 1));
+      curPage = Math.max(1, Math.min(totalPages, Number(callsObj.page || curPage)));
+      uiState.sessionPage = curPage;
+    }
+
+    const totalTurnsAll = Number(data?.stepDetailsTotal ?? data?.kpi?.totalTurns ?? totalCount);
+    const isCapped = Boolean(richSteps && totalTurnsAll > richSteps.length);
+    if (els.sessionCallsTitle) {
+      els.sessionCallsTitle.textContent = isCapped
+        ? `会话调用明细 (${richSteps.length} / ${totalTurnsAll})`
+        : `会话调用明细 (${totalCount})`;
+    }
+    if (els.sessionCallsMeta) {
+      els.sessionCallsMeta.textContent = isCapped
+        ? `仅含最近 ${richSteps.length} 条 · 每页 ${pageSize} 条`
+        : `第 ${curPage} 页 · 每页 ${pageSize} 条`;
+    }
+    if (els.sPageIndicator) els.sPageIndicator.textContent = `${curPage} / ${totalPages}`;
+    if (els.sPrevPageBtn) els.sPrevPageBtn.disabled = curPage <= 1;
+    if (els.sNextPageBtn) els.sNextPageBtn.disabled = curPage >= totalPages;
+    els.sessionCallsEmpty?.classList.toggle('hidden', pageItems.length > 0);
+
+    for (let idx = 0; idx < pageItems.length; idx++) {
+      const step = pageItems[idx];
+      const stepId = String(step.id || `${step.timestamp || step.time || idx}-${idx}`);
+      const isExpanded = uiState.sessionExpandedStepId === stepId;
+
+      const tr = document.createElement('tr');
+      tr.className = `step-row${isExpanded ? ' is-expanded' : ''}`;
+
+      const timeStr = step.timestamp ? formatShortTime(step.timestamp) : (step.time || '--');
+      const tdTime = document.createElement('td');
+      tdTime.className = 'col-time tabular';
+      const tDiv = document.createElement('div');
+      tDiv.className = 'step-time-txt';
+      const chev = document.createElement('span');
+      chev.className = 'step-expand-chevron';
+      chev.textContent = isExpanded ? '▾' : '▸';
+      tDiv.append(chev, document.createTextNode(timeStr));
+      tdTime.appendChild(tDiv);
+
+      const roleInfo = resolveStepRole(step);
+      const tdModel = document.createElement('td');
+      tdModel.className = 'col-model';
+      const mName = document.createElement('div');
+      mName.className = 'step-model-name';
+      mName.textContent = String(step.modelDisplay || step.model || roleInfo.label).replace(/^models\//, '');
+      tdModel.appendChild(mName);
+      const subLine = document.createElement('div');
+      subLine.className = 'step-conv-sub';
+      const toolsStr = Array.isArray(step.tools) && step.tools.length ? ` · ${step.tools.slice(0, 3).join(', ')}` : '';
+      subLine.textContent = `${roleInfo.label}${toolsStr}`;
+      subLine.title = subLine.textContent;
+      tdModel.appendChild(subLine);
+      const inlineT = document.createElement('div');
+      inlineT.className = 'step-inline-time tabular';
+      inlineT.textContent = `${isExpanded ? '▾' : '▸'} ${timeStr}`;
+      tdModel.appendChild(inlineT);
+
+      const cachePct = formatPct1(normPct(step.cacheHitPct ?? step.cacheRate ?? 0));
+      const ttftVal = Number(step.ttftSec || 0);
+
+      const tdTok = document.createElement('td');
+      tdTok.className = 'col-num col-tok tabular';
+      const tokMain = document.createElement('div');
+      tokMain.className = 'gp-sensitive';
+      tokMain.textContent = formatTokens(step.totalTokens || 0);
+      tdTok.appendChild(tokMain);
+      const inlineP = document.createElement('div');
+      inlineP.className = 'step-inline-perf';
+      inlineP.textContent = `缓存 ${cachePct}%${ttftVal > 0 ? ` · ${ttftVal.toFixed(1)}s` : ''}`;
+      tdTok.appendChild(inlineP);
+
+      const tdPerf = document.createElement('td');
+      tdPerf.className = 'col-num col-perf tabular';
+      const p1 = document.createElement('div');
+      p1.textContent = `${cachePct}%`;
+      const p2 = document.createElement('div');
+      p2.className = 'step-sub-dim';
+      p2.textContent = ttftVal > 0 ? `${ttftVal.toFixed(1)}s` : '';
+      tdPerf.append(p1, p2);
+
+      const tdCost = document.createElement('td');
+      tdCost.className = 'col-num col-cost tabular gp-sensitive';
+      tdCost.textContent = formatUsd(step.costUsd ?? step.estimatedCostUsd ?? 0);
+
+      tr.append(tdTime, tdModel, tdTok, tdPerf, tdCost);
+      tr.addEventListener('click', () => {
+        uiState.sessionExpandedStepId = uiState.sessionExpandedStepId === stepId ? '' : stepId;
+        renderSessionCallsTable(data);
+      });
+      tbody.appendChild(tr);
+
+      if (isExpanded) {
+        const drawerTr = document.createElement('tr');
+        drawerTr.className = 'step-drawer-row';
+        const drawerTd = document.createElement('td');
+        drawerTd.colSpan = 5;
+        drawerTd.appendChild(buildStepDiagnosticDrawer(step, { hideSessionLink: true }));
+        drawerTr.appendChild(drawerTd);
+        tbody.appendChild(drawerTr);
+      }
+    }
+  }
+
   function renderSessionDrillView(data) {
+    renderTopStatusPill(data);
+
+    els.sessionLoadingState?.classList.add('hidden');
+    els.sessionContentWrap?.classList.remove('hidden');
+
     const sess = data?.session || {};
+    const kpi = data?.kpi || {};
+    const timing = data?.timing || {};
+    const roi = data?.cacheRoi || {};
+
     if (els.sessionDrillTitle) els.sessionDrillTitle.textContent = sess.title || '会话详情';
     if (els.sessionDrillMeta) els.sessionDrillMeta.textContent = [sess.workspace, sess.primaryModelDisplay].filter(Boolean).join(' · ');
 
-    const used = Number(sess.currentContextTokens || 0);
+    const used = Number(sess.contextUsed ?? sess.currentContextTokens ?? 0);
     const limit = Math.max(1, Number(sess.contextLimit || 256000));
-    const pct = Math.min(100, (used / limit) * 100);
+    const pct = Number.isFinite(Number(sess.contextPct)) && Number(sess.contextPct) > 0
+      ? Math.min(100, Number(sess.contextPct))
+      : Math.min(100, (used / limit) * 100);
+
+    const totalTok = Number(kpi.totalTokens ?? sess.totalTokens ?? 0);
+    const mainTurns = Number(kpi.mainTurns ?? sess.mainTurns ?? 0);
+    const subTurns = Number(kpi.subagentTurns ?? sess.subagentTurns ?? 0);
+    const cacheRateVal = kpi.cacheHitRate ?? roi.cacheHitRatioPct ?? sess.cacheHitRate ?? sess.cacheRate ?? 0;
+    const cacheReadTok = Number(kpi.cacheReadTokens ?? sess.cacheReadTokens ?? 0);
+    const activeSec = Number(timing.activeTimeSec ?? timing.activeDurationSec ?? sess.activeTimeSec ?? sess.activeSec ?? 0);
+    const decodeTps = Number(timing.decodeTps ?? sess.decodeTps ?? 0);
+
     if (els.sKpiCtx) els.sKpiCtx.textContent = formatTokens(used);
     if (els.sKpiCtxSub) els.sKpiCtxSub.textContent = `上限 ${formatTokens(limit)} (${pct.toFixed(1)}%)`;
-    if (els.sKpiTokens) els.sKpiTokens.textContent = formatTokens(sess.totalTokens || 0);
-    if (els.sKpiTokensSub) els.sKpiTokensSub.textContent = `主 ${sess.mainTurns || 0} · 子 ${sess.subagentTurns || 0}`;
-    if (els.sKpiCache) els.sKpiCache.textContent = `${formatPct1(normPct(sess.cacheRate || 0))}%`;
-    if (els.sKpiCacheSub) els.sKpiCacheSub.textContent = `命中 ${formatTokens(sess.cacheReadTokens || 0)}`;
-    if (els.sKpiTiming) els.sKpiTiming.textContent = formatDuration(sess.activeSec || 0);
-    if (els.sKpiTimingSub) els.sKpiTimingSub.textContent = `${Number(sess.decodeTps || 0).toFixed(1)} tok/s`;
+    if (els.sKpiTokens) els.sKpiTokens.textContent = formatTokens(totalTok);
+    const costNote = Number(kpi.estimatedCostUsd || 0) > 0 ? ` · ${formatUsd(kpi.estimatedCostUsd)}` : '';
+    if (els.sKpiTokensSub) els.sKpiTokensSub.textContent = `主 ${mainTurns} · 子 ${subTurns}${costNote}`;
+    if (els.sKpiCache) els.sKpiCache.textContent = `${formatPct1(normPct(cacheRateVal))}%`;
+    if (els.sKpiCacheSub) els.sKpiCacheSub.textContent = `命中 ${formatTokens(cacheReadTok)}`;
+    if (els.sKpiTiming) els.sKpiTiming.textContent = formatDuration(activeSec);
+    if (els.sKpiTimingSub) els.sKpiTimingSub.textContent = decodeTps > 0 ? `${decodeTps.toFixed(1)} tok/s` : `${Number(kpi.toolCallCount || 0)} 次工具`;
     if (els.sessionCtxPct) els.sessionCtxPct.textContent = `${pct.toFixed(1)}%`;
 
     window.AgyCharts?.updateContextBarInPlace?.(els.sessionContextBar, {
       usedTokens: used,
       limitTokens: limit,
-      breakdown: sess.contextComposition || {},
+      breakdown: sess.composition || sess.contextComposition || {},
     });
-    window.AgyCharts?.renderSessionTimeline?.(els.sessionTimelineChart, data?.timeline || sess.timeline || []);
+
+    const timeline = Array.isArray(data?.timeline) ? data.timeline : (Array.isArray(sess.timeline) ? sess.timeline : []);
+    if (els.sessionCompactBadge) {
+      els.sessionCompactBadge.textContent = sess.compactedCount > 0
+        ? `共 ${timeline.length} 步 · 已压缩 ×${sess.compactedCount}`
+        : `共 ${timeline.length} 步 · 红线表示触发压缩`;
+    }
+    window.AgyCharts?.renderSessionTimeline?.(els.sessionTimelineChart, timeline);
+    renderSessionCallsTable(data);
   }
 
   function renderAllViews(data) {
@@ -2151,9 +3074,38 @@
     setTimeout(() => URL.revokeObjectURL(url), 1500);
   }
 
+  async function deliverExportPayload({ blob, text, filename, isText }) {
+    let downloadOk = false;
+    try {
+      triggerBlobDownload(blob, filename);
+      downloadOk = true;
+    } catch {
+      downloadOk = false;
+    }
+    if (isEmbeddedFrame && isText && text) {
+      const copied = await writeClipboardText(text);
+      if (copied) {
+        showToast(downloadOk ? `已导出 ${filename}（已同步复制到剪贴板）` : `沙盒限制下载，已复制 ${filename} 到剪贴板`);
+        return true;
+      }
+    }
+    if (downloadOk) {
+      showToast(`已导出 ${filename}`);
+      return true;
+    }
+    if (isText && text) {
+      const copied = await writeClipboardText(text);
+      if (copied) {
+        showToast('下载受限，已复制到剪贴板');
+        return true;
+      }
+    }
+    showToast('导出失败：当前环境阻止文件下载', { isError: true });
+    return false;
+  }
+
   async function runExport(format) {
-    els.exportDropdown?.classList.add('hidden');
-    els.exportMenuBtn?.setAttribute('aria-expanded', 'false');
+    closeExportDropdown();
     try {
       const res = await apiFetch('/api/export', {
         method: 'POST',
@@ -2171,19 +3123,34 @@
       if (!res.ok || !out?.ok) throw new Error(out?.error || `HTTP ${res.status}`);
 
       let blob;
+      let textPayload = out.text || '';
+      const isText = format === 'md' || format === 'csv' || format === 'json';
       if (out.base64) {
         const bin = atob(out.base64);
         const bytes = new Uint8Array(bin.length);
         for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
         blob = new Blob([bytes], { type: out.mimeType || 'application/octet-stream' });
+        if (isText && !textPayload) textPayload = new TextDecoder().decode(bytes);
       } else {
-        blob = new Blob([out.text || ''], { type: out.mimeType || 'text/plain;charset=utf-8' });
+        blob = new Blob([textPayload], { type: out.mimeType || 'text/plain;charset=utf-8' });
       }
-      triggerBlobDownload(blob, out.filename || `gemipulse-report.${format}`);
-    } catch {
+      await deliverExportPayload({
+        blob,
+        text: textPayload,
+        filename: out.filename || `gemipulse-report.${format}`,
+        isText,
+      });
+    } catch (err) {
       if (format === 'md' && lastData) {
         const md = buildLocalMarkdownSummary(lastData);
-        triggerBlobDownload(new Blob([md], { type: 'text/markdown;charset=utf-8' }), `gemipulse-${formatLocalYmd()}.md`);
+        await deliverExportPayload({
+          blob: new Blob([md], { type: 'text/markdown;charset=utf-8' }),
+          text: md,
+          filename: `gemipulse-${formatLocalYmd()}.md`,
+          isText: true,
+        });
+      } else {
+        showToast(`导出失败：${err?.message || '请稍后重试'}`, { isError: true });
       }
     }
   }
@@ -2192,7 +3159,7 @@
     const kpi = data?.kpi || {};
     const roi = data?.cacheRoi || {};
     const lines = [
-      `# GemiPulse v3.3 用量简报 (${data?.dateRange?.start || formatLocalYmd()} ~ ${data?.dateRange?.end || formatLocalYmd()})`,
+      `# GemiPulse v3.3.1 用量简报 (${data?.dateRange?.start || formatLocalYmd()} ~ ${data?.dateRange?.end || formatLocalYmd()})`,
       '',
       `- **总 Token**: ${formatTokens(kpi.totalTokens || 0)}`,
       `- **参考费用**: ${formatUsd(kpi.estimatedCostUsd || 0)}`,
@@ -2242,13 +3209,18 @@
     if (!md) md = buildLocalMarkdownSummary(lastData || {});
 
     const ok = await writeClipboardText(md);
-    if (!ok || !els.copyReportBtn) return;
+    if (!ok) {
+      showToast('复制失败，请检查剪贴板权限', { isError: true });
+      return;
+    }
+    showToast('已复制 Markdown 简报到剪贴板');
+    if (!els.copyReportBtn) return;
     clearTimeout(copyFeedbackTimer);
     els.copyReportBtn.classList.add('copied');
-    if (els.copyReportIcon) els.copyReportIcon.textContent = '✓';
+    if (els.copyReportIcon) els.copyReportIcon.innerHTML = CHECK_ICON_SVG;
     copyFeedbackTimer = setTimeout(() => {
       els.copyReportBtn.classList.remove('copied');
-      if (els.copyReportIcon) els.copyReportIcon.textContent = '📋';
+      if (els.copyReportIcon) els.copyReportIcon.innerHTML = COPY_ICON_SVG;
     }, 1600);
   }
 
@@ -2261,14 +3233,21 @@
       const res = await apiFetch('/api/settings/backup', { cache: 'no-store' });
       const data = await res.json();
       if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
-      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json;charset=utf-8' });
-      triggerBlobDownload(blob, `gemipulse-backup-${formatLocalYmd()}.json`);
-      if (els.backupStatus) els.backupStatus.textContent = '备份已导出';
+      const jsonText = JSON.stringify(data, null, 2);
+      const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
+      const ok = await deliverExportPayload({
+        blob,
+        text: jsonText,
+        filename: `gemipulse-backup-${formatLocalYmd()}.json`,
+        isText: true,
+      });
+      if (els.backupStatus) els.backupStatus.textContent = ok ? '备份已导出' : '已尝试导出';
     } catch (err) {
       if (els.backupStatus) {
         els.backupStatus.classList.add('error');
         els.backupStatus.textContent = err.message || '导出失败';
       }
+      showToast(err.message || '备份导出失败', { isError: true });
     }
   }
 
@@ -2372,11 +3351,7 @@
     }
   }
 
-  els.backOverviewBtn?.addEventListener('click', () => {
-    uiState.sessionDrillId = '';
-    renderTabVisibility();
-    loadAnalytics();
-  });
+  els.backOverviewBtn?.addEventListener('click', exitSessionDrill);
 
   els.privacyBlurBtn?.addEventListener('click', () => {
     applyPrivacyBlur(!uiState.privacyBlur, { persist: true });
@@ -2400,16 +3375,22 @@
   }
   document.addEventListener('click', (e) => {
     if (!e.target.closest('.export-menu-wrap')) {
-      els.exportDropdown?.classList.add('hidden');
-      els.exportMenuBtn?.setAttribute('aria-expanded', 'false');
+      closeExportDropdown();
     }
   });
 
-  // Tab 1 jump to calibration
-  els.jumpCalibrateBtn?.addEventListener('click', () => {
+  // Tab 1 jump to calibration & account-switch banner actions
+  const jumpToCalibration = () => {
     switchTab('settings');
     switchSettingsSub('calibration');
     setTimeout(() => els.pasteUsageInput?.focus(), 60);
+  };
+  els.jumpCalibrateBtn?.addEventListener('click', jumpToCalibration);
+  els.quickBannerCalBtn?.addEventListener('click', jumpToCalibration);
+  els.quickSwitchAccountBtn?.addEventListener('click', async () => {
+    els.quickSwitchAccountBtn.disabled = true;
+    await runSwitchAccountReset(null);
+    els.quickSwitchAccountBtn.disabled = false;
   });
 
   // Tab 2 range pills & custom dates
@@ -2459,14 +3440,6 @@
   }
   bindClientSourceButtons();
 
-  els.monthlyActiveChip?.addEventListener('click', () => {
-    uiState.activeMonth = '';
-    uiState.range = '30d';
-    uiState.from = '';
-    uiState.to = '';
-    loadAnalytics();
-  });
-
   if (els.trendMetricSeg) {
     for (const btn of els.trendMetricSeg.querySelectorAll('button')) {
       btn.addEventListener('click', () => {
@@ -2483,6 +3456,16 @@
         uiState.monthlyMetric = btn.dataset.metric === 'cost' ? 'cost' : 'tokens';
         for (const b of els.monthlyMetricSeg.querySelectorAll('button')) b.classList.toggle('active', b === btn);
         if (lastData) renderAnalyticsTab(lastData);
+      });
+    }
+  }
+
+  // Plan B M2 Token Donut mode switcher
+  if (els.tokenModeSeg) {
+    for (const btn of els.tokenModeSeg.querySelectorAll('button')) {
+      btn.addEventListener('click', () => {
+        uiState.tokenMode = btn.dataset.tmode || 'category';
+        if (lastData) renderTokenAndTimingDonuts(lastData);
       });
     }
   }
@@ -2506,6 +3489,63 @@
       });
     }
   }
+
+  // Plan B M5-7 Behavior Insights 3-in-1 bindings
+  if (els.behaviorTabSeg) {
+    for (const btn of els.behaviorTabSeg.querySelectorAll('button')) {
+      btn.addEventListener('click', () => {
+        uiState.behaviorTab = btn.dataset.btab || 'skills';
+        if (lastData) renderBehaviorInsightsCard(lastData);
+      });
+    }
+  }
+  if (els.behaviorSortSeg) {
+    for (const btn of els.behaviorSortSeg.querySelectorAll('button')) {
+      btn.addEventListener('click', () => {
+        uiState.behaviorSort = btn.dataset.bsort === 'recent' ? 'recent' : 'count';
+        if (lastData) renderBehaviorInsightsCard(lastData);
+      });
+    }
+  }
+  els.behaviorSearch?.addEventListener('input', () => {
+    uiState.behaviorSearch = els.behaviorSearch.value;
+    if (lastData) renderBehaviorInsightsCard(lastData);
+  });
+
+  // Plan B M8 Workspace Sessions Wall search & sort
+  els.sessionSearch?.addEventListener('input', () => {
+    uiState.sessionSearch = els.sessionSearch.value;
+    if (lastData) renderWorkspaceSessionsWall(lastData);
+    clearTimeout(sessionSearchTimer);
+    sessionSearchTimer = setTimeout(() => {
+      if (uiState.activeTab === 'analytics' && !uiState.sessionDrillId) {
+        loadAnalytics({ preserveScroll: true });
+      }
+    }, 320);
+  });
+  if (els.sessionSortSeg) {
+    for (const btn of els.sessionSortSeg.querySelectorAll('button')) {
+      btn.addEventListener('click', () => {
+        uiState.sessionSort = btn.dataset.ssort || 'recent';
+        if (lastData) renderWorkspaceSessionsWall(lastData);
+      });
+    }
+  }
+
+  // Session Detail calls pagination
+  els.sPrevPageBtn?.addEventListener('click', () => {
+    if (uiState.sessionPage <= 1) return;
+    uiState.sessionPage -= 1;
+    uiState.sessionExpandedStepId = '';
+    if (lastSessionData?.stepDetails?.length) renderSessionCallsTable(lastSessionData);
+    else loadAnalytics({ preserveScroll: true });
+  });
+  els.sNextPageBtn?.addEventListener('click', () => {
+    uiState.sessionPage += 1;
+    uiState.sessionExpandedStepId = '';
+    if (lastSessionData?.stepDetails?.length) renderSessionCallsTable(lastSessionData);
+    else loadAnalytics({ preserveScroll: true });
+  });
 
   // Tab 3 sub-nav, search, anomaly chips, LOESS metric switcher
   if (els.stepsSubNav) {
@@ -2551,27 +3591,59 @@
     }
   }
 
-  // 1-Paste View Usage bindings
+  // Account Switch / Anchor Reset controls
+  if (els.switchPlanTierSeg) {
+    for (const btn of els.switchPlanTierSeg.querySelectorAll('.cal-tier-btn')) {
+      btn.addEventListener('click', () => {
+        selectedPlanTier = btn.dataset.tier === 'pro' ? 'pro' : 'ultra';
+        updatePlanTierUi();
+      });
+    }
+  }
+  els.switchAccountBtn?.addEventListener('click', async () => {
+    els.switchAccountBtn.disabled = true;
+    await runSwitchAccountReset(els.switchAccountStatus);
+    els.switchAccountBtn.disabled = false;
+  });
+
+  // 1-Paste View Usage bindings (immediate parse on paste + debounced input!)
+  els.pasteUsageInput?.addEventListener('paste', () => {
+    clearTimeout(pasteParseTimer);
+    setTimeout(() => runPasteParsePreview(els.pasteUsageInput.value), 0);
+  });
   els.pasteUsageInput?.addEventListener('input', () => {
     clearTimeout(pasteParseTimer);
-    pasteParseTimer = setTimeout(() => runPasteParsePreview(els.pasteUsageInput.value), 180);
+    pasteParseTimer = setTimeout(() => runPasteParsePreview(els.pasteUsageInput.value), 160);
   });
+
+  async function readClipboardUniversal() {
+    if (typeof window.__agyReadClipboard === 'function') {
+      try {
+        const nativeTxt = await window.__agyReadClipboard();
+        if (typeof nativeTxt === 'string' && nativeTxt.trim()) return nativeTxt;
+      } catch {}
+    }
+    if (navigator.clipboard?.readText) {
+      const txt = await navigator.clipboard.readText();
+      if (typeof txt === 'string' && txt.trim()) return txt;
+    }
+    return '';
+  }
 
   els.pasteClipboardBtn?.addEventListener('click', async () => {
     try {
-      if (navigator.clipboard?.readText) {
-        const txt = await navigator.clipboard.readText();
-        if (txt) {
-          els.pasteUsageInput.value = txt;
-          runPasteParsePreview(txt);
-          return;
-        }
+      const txt = await readClipboardUniversal();
+      if (txt) {
+        els.pasteUsageInput.value = txt;
+        runPasteParsePreview(txt);
+        return;
       }
       els.pasteUsageInput?.focus();
-      if (els.pasteCalStatus) els.pasteCalStatus.textContent = '请按 ⌘V 直接粘贴到输入框';
+      if (els.pasteCalStatus) els.pasteCalStatus.textContent = '剪贴板为空，请按 ⌘V 直接粘贴到输入框';
     } catch {
       els.pasteUsageInput?.focus();
       if (els.pasteCalStatus) els.pasteCalStatus.textContent = '剪贴板权限受限，请按 ⌘V 手动粘贴';
+      showToast('请直接按 ⌘V 粘贴到输入框');
     }
   });
 
@@ -2584,9 +3656,14 @@
     const rawText = String(els.pasteUsageInput?.value || '').trim();
     if (!rawText) return;
     els.pasteApplyBtn.disabled = true;
-    const ok = await submitCalibration({ rawText }, els.pasteCalStatus);
-    els.pasteApplyBtn.disabled = false;
-    if (ok && els.pasteCalStatus) els.pasteCalStatus.textContent = '已应用全部校准 ✓';
+    const ok = await submitCalibration({ rawText, planTier: selectedPlanTier }, els.pasteCalStatus, '已应用全部校准 ✓');
+    if (ok) {
+      if (els.pasteUsageInput) els.pasteUsageInput.value = '';
+      els.pastePreviewBox?.classList.add('hidden');
+      showToast('已应用官方 View Usage 全部校准');
+    } else {
+      els.pasteApplyBtn.disabled = false;
+    }
   });
 
   // Manual calibration form (PRESERVING dataset.origResetAt fix from v3.2.4!)
@@ -2699,8 +3776,12 @@
   document.addEventListener('keydown', (ev) => {
     if (ev.key === 'Escape') {
       if (els.exportDropdown && !els.exportDropdown.classList.contains('hidden')) {
-        els.exportDropdown.classList.add('hidden');
-        els.exportMenuBtn?.setAttribute('aria-expanded', 'false');
+        closeExportDropdown();
+        return;
+      }
+      if (uiState.sessionDrillId && uiState.sessionExpandedStepId) {
+        uiState.sessionExpandedStepId = '';
+        if (lastSessionData) renderSessionCallsTable(lastSessionData);
         return;
       }
       if (uiState.expandedStepId) {
@@ -2709,8 +3790,7 @@
         return;
       }
       if (uiState.sessionDrillId) {
-        uiState.sessionDrillId = '';
-        renderTabVisibility();
+        exitSessionDrill();
         return;
       }
       if (isStandaloneModalPopup) closeModal();

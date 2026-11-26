@@ -898,6 +898,8 @@ export function loadTelemetrySnapshot(options = {}) {
           toolRuns: c.toolRuns || 0,
           toolIntervalsMs: Array.isArray(c.toolIntervalsMs) ? c.toolIntervalsMs : [],
           turnDurationSec: tTurn?.turnDurationSec || 0,
+          contextUsed: Number(c.contextUsed) > 0 ? Number(c.contextUsed) : 0,
+          contextLimit: Number(c.contextLimit) > 0 ? Number(c.contextLimit) : null,
           source: "sqlite",
         });
       }
@@ -980,6 +982,7 @@ export function loadTelemetrySnapshot(options = {}) {
         clientSource,
         clientSourceRaw,
         isSubagent,
+        agentName: summary?.agentName || "",
         parentConversationId: directParentId,
         firstUserPrompt: parsed.firstUserPrompt || "",
       });
@@ -1608,6 +1611,8 @@ function buildTimingSummary(turns, dateRange = null) {
     rawStreamingSec > 0 && streamOutputTokens > 0
       ? Number((streamOutputTokens / rawStreamingSec).toFixed(1))
       : 0;
+  const avgTtftSec =
+    ttftCalls > 0 ? Number((rawTtftSec / ttftCalls).toFixed(2)) : 0;
 
   return {
     ttftSec,
@@ -1619,6 +1624,7 @@ function buildTimingSummary(turns, dateRange = null) {
     summedStreamingSec: Number(rawStreamingSec.toFixed(2)),
     summedToolTimeSec: Number(mergedToolTimeSec.toFixed(2)),
     ttftCalls,
+    avgTtftSec,
     streamBlocks,
     toolRuns,
     streamOutputTokens,
@@ -2253,11 +2259,22 @@ function computeValidDecodeTps(t) {
   return null;
 }
 
-function buildStepDetails(turns, limit = 300) {
+function buildStepDetails(turns, limit = 500, snapshot = null, explicitDbMetrics = null) {
   const compressedSet = detectCompressedTurnSet(turns);
   const sorted = [...turns].sort(
     (a, b) => b.createdAtMs - a.createdAtMs || b.stepIndex - a.stepIndex
   );
+  const antigravityDir = snapshot?.antigravityDir || DEFAULT_ANTIGRAVITY_DIR;
+  const dbMetricsByRoot = new Map();
+  const getDbMetricsForTurn = (t) => {
+    if (explicitDbMetrics) return explicitDbMetrics;
+    const rootId = t.rootConversationId || t.conversationId;
+    if (!rootId || !snapshot) return null;
+    if (!dbMetricsByRoot.has(rootId)) {
+      dbMetricsByRoot.set(rootId, readConversationDbMetrics(rootId, { antigravityDir }));
+    }
+    return dbMetricsByRoot.get(rootId);
+  };
   return sorted.slice(0, limit).map((t) => {
     const info = resolveModelInfo(t.model);
     const inputTokens = Math.max(0, Number(t.inputTokens) || 0);
@@ -2269,10 +2286,23 @@ function buildStepDetails(turns, limit = 300) {
         ? Math.max(0, Number(t.textOutputTokens) || 0)
         : Math.max(0, outputTokens - thinkingTokens);
     const totalTokens = Math.max(0, Number(t.totalTokens) || inputTokens + cacheReadTokens + outputTokens);
-    const usedTokens = inputTokens + cacheReadTokens;
-    const limitTokens = info.contextWindow || 1_000_000;
+    const promptTokens = inputTokens + cacheReadTokens;
+    const usedTokens =
+      promptTokens > 0
+        ? promptTokens
+        : Number(t.contextUsed) > 0
+          ? Number(t.contextUsed)
+          : 0;
+    const dbMetrics = Number(t.contextLimit) > 0 ? null : getDbMetricsForTurn(t);
+    const limitTokens =
+      (Number(t.contextLimit) > 0 ? Number(t.contextLimit) : null) ||
+      (dbMetrics?.hasExplicitLimit && Number(dbMetrics.limitTokens) > 0
+        ? Number(dbMetrics.limitTokens)
+        : null) ||
+      info.contextWindow ||
+      1_000_000;
     const cacheHitPct =
-      usedTokens > 0 ? Number(((cacheReadTokens / usedTokens) * 100).toFixed(1)) : 0;
+      promptTokens > 0 ? Number(((cacheReadTokens / promptTokens) * 100).toFixed(1)) : 0;
     const ttftSec = Number(Math.max(0, Number(t.ttftSec) || 0).toFixed(2));
     const streamingSec = Number(Math.max(0, Number(t.streamingSec) || 0).toFixed(2));
     const toolTimeSec = Number((sumMergedIntervalsMs(t.toolIntervalsMs) / 1000).toFixed(2));
@@ -2291,6 +2321,18 @@ function buildStepDetails(turns, limit = 300) {
     if (usedTokens >= 200_000) anomalies.push("long_ctx");
     if (compressed) anomalies.push("compressed");
 
+    const convRecord = snapshot?.conversations?.get(t.conversationId);
+    const summaryRec = snapshot?.summaryById?.get(t.conversationId);
+    const isSubagent = Boolean(
+      t.isSubagent ||
+      (t.conversationId && t.rootConversationId && t.conversationId !== t.rootConversationId)
+    );
+    const agentName =
+      (typeof t.agentName === "string" && t.agentName.trim()) ||
+      (typeof convRecord?.agentName === "string" && convRecord.agentName.trim()) ||
+      (typeof summaryRec?.agentName === "string" && summaryRec.agentName.trim()) ||
+      "";
+
     return {
       id: `${t.conversationId}:${t.stepIndex}`,
       timestamp: t.createdAtMs > 0 ? new Date(t.createdAtMs).toISOString() : t.timeStr,
@@ -2299,6 +2341,8 @@ function buildStepDetails(turns, limit = 300) {
       convId: t.conversationId,
       rootConversationId: t.rootConversationId,
       convTitle: t.conversationTitle,
+      isSubagent,
+      agentName,
       workspace: t.workspace || "default-workspace",
       clientSource: t.clientSource || "unknown",
       model: info.id,
@@ -2643,7 +2687,7 @@ export function buildDoctorInfo(snapshot, pools = [], options = {}) {
   }
 
   return {
-    version: "3.3.0",
+    version: "3.3.1",
     pricingVersion: PRICING_VERSION,
     sqlite,
     quotaAnchorAgeMs,
@@ -2700,6 +2744,9 @@ export function computeAnalytics(query = {}, options = {}) {
   const pricingTable = snapshot.pricingTable || loadPricingTable(snapshot.configDir || DEFAULT_CONFIG_DIR);
   const live = buildLiveTelemetry(snapshot, nowMs, antigravityDir);
   const doctor = buildDoctorInfo(snapshot, pools, { nowMs, timeZone, antigravityDir });
+  const activeModelInfo = resolveModelInfo(live.currentModel || "gemini-4-neon-xhigh");
+  const activePoolId = activeModelInfo.poolId === "claudeGpt" ? "claudeGpt" : "gemini";
+  const possibleAccountSwitchOrReset = pools.some((p) => Boolean(p?.possibleAccountSwitchOrReset));
 
   const rangedTurns =
     dateRange.range === "all" && !dayFilter
@@ -2762,10 +2809,19 @@ export function computeAnalytics(query = {}, options = {}) {
         ? Number(Math.min(100, (contextUsed / contextLimit) * 100).toFixed(1))
         : dbMetrics?.contextPct || 0;
 
+    const sessionTiming = buildTimingSummary(sessionTurnsAll, { range: "all" });
+    const sessionComposition = dbMetrics?.composition || null;
+    const sessionKpi = {
+      ...kpi,
+      avgTtftSec: sessionTiming.avgTtftSec,
+    };
+
     return {
       view: "session",
       range: dateRange.range,
       dateRange: { start: dateRange.start, end: dateRange.end },
+      activePoolId,
+      possibleAccountSwitchOrReset,
       pools,
       quota,
       session: {
@@ -2776,12 +2832,22 @@ export function computeAnalytics(query = {}, options = {}) {
         contextUsed,
         contextLimit,
         contextPct,
-        composition: dbMetrics?.composition || null,
+        composition: sessionComposition,
+        contextComposition: sessionComposition,
+        totalTokens: sessionKpi.totalTokens,
+        mainTurns: sessionKpi.mainTurns,
+        subagentTurns: sessionKpi.subagentTurns,
+        cacheHitRate: sessionKpi.cacheHitRate,
+        cacheRate: sessionKpi.cacheHitRate,
+        cacheReadTokens: sessionKpi.cacheReadTokens,
+        activeTimeSec: sessionTiming.activeTimeSec,
+        activeSec: sessionTiming.activeTimeSec,
+        decodeTps: sessionTiming.decodeTps,
         compactedCount:
           dbMetrics?.compactedCount || timeline.filter((step) => step.compacted).length,
       },
-      kpi,
-      timing: buildTimingSummary(sessionTurnsAll, { range: "all" }),
+      kpi: sessionKpi,
+      timing: sessionTiming,
       agentSplit: buildAgentSplit(sessionTurnsAll),
       topTools,
       skills: buildActivityItems(sessionTurnsAll, "skills", nowMs, 20),
@@ -2791,7 +2857,8 @@ export function computeAnalytics(query = {}, options = {}) {
       calls: buildCallsPage(filteredTurns, page, pageSize),
       cacheRoi: buildCacheRoi(sessionTurnsAll, pricingTable),
       live,
-      stepDetails: buildStepDetails(filteredTurns, 300),
+      stepDetails: buildStepDetails(filteredTurns, 500, snapshot, dbMetrics),
+      stepDetailsTotal: filteredTurns.length,
       loess: computeMultiModelLoess(filteredTurns),
       doctor,
     };
@@ -2812,16 +2879,18 @@ export function computeAnalytics(query = {}, options = {}) {
 
     const clientSources = buildClientSources(rangedTurns);
 
-    let baseTurns = rangedTurns;
+    let scopedTurns = rangedTurns;
     if (workspaceFilter) {
-      baseTurns = baseTurns.filter((t) => (t.workspace || "default-workspace") === workspaceFilter);
+      scopedTurns = scopedTurns.filter((t) => (t.workspace || "default-workspace") === workspaceFilter);
     }
     if (clientSourceFilter) {
-      baseTurns = baseTurns.filter((t) => (t.clientSource || "unknown") === clientSourceFilter);
+      scopedTurns = scopedTurns.filter((t) => (t.clientSource || "unknown") === clientSourceFilter);
     }
     if (poolFilter) {
-      baseTurns = baseTurns.filter((t) => resolveModelInfo(t.model).poolId === poolFilter);
+      scopedTurns = scopedTurns.filter((t) => resolveModelInfo(t.model).poolId === poolFilter);
     }
+
+    let baseTurns = scopedTurns;
     if (skillFilter) {
       const matchedRoots = new Set(
         baseTurns.filter((t) => t.skills.includes(skillFilter)).map((t) => t.rootConversationId)
@@ -2836,7 +2905,8 @@ export function computeAnalytics(query = {}, options = {}) {
     }
 
     const { kpi: rawKpi } = summarizeTurns(baseTurns);
-    const { topTools } = summarizeTurns(rangedTurns);
+    const { topTools } = summarizeTurns(scopedTurns);
+    const timingSummary = buildTimingSummary(baseTurns, dateRange);
 
     const todayStr = formatLocalDate(nowMs, timeZone);
     const start30d = addCalendarDays(todayStr, -29);
@@ -2856,6 +2926,7 @@ export function computeAnalytics(query = {}, options = {}) {
     }
     const kpi = {
       ...rawKpi,
+      avgTtftSec: timingSummary.avgTtftSec,
       todayCostUsd,
       last30dCostUsd,
       last30dTokens,
@@ -2914,11 +2985,14 @@ export function computeAnalytics(query = {}, options = {}) {
         (t) => resolveModelInfo(t.model).poolId === poolFilter
       );
     }
+    const tokenComposition = buildTokenComposition(kpi, baseTurns, snapshot);
 
     return {
       view: "overview",
       range: dateRange.range,
       dateRange: { start: dateRange.start, end: dateRange.end },
+      activePoolId,
+      possibleAccountSwitchOrReset,
       pools,
       quota,
       kpi,
@@ -2932,7 +3006,8 @@ export function computeAnalytics(query = {}, options = {}) {
       projectRankings: buildProjectRankings(baseTurns),
       monthlyModelSeries: buildMonthlyModelSeries(monthlyHistoryTurns, nowMs, timeZone),
       adaptiveTrend: buildAdaptiveTrend(baseTurns, allTurns, dateRange, todayStr, timeZone),
-      stepDetails: buildStepDetails(baseTurns, 300),
+      stepDetails: buildStepDetails(baseTurns, 500, snapshot),
+      stepDetailsTotal: baseTurns.length,
       loess: computeMultiModelLoess(baseTurns),
       doctor,
       insights: {
@@ -2951,12 +3026,13 @@ export function computeAnalytics(query = {}, options = {}) {
         daily7d: buildDaily7d(allTurns, todayStr),
         dailySeries: usageChart.series,
         dailyGranularity: usageChart.granularity,
-        heatmap8w: buildHeatmap8w(allTurns, todayStr),
-        tokenComposition: buildTokenComposition(kpi, baseTurns, snapshot),
-        timing: buildTimingSummary(baseTurns, dateRange),
-        skills: buildActivityItems(rangedTurns, "skills", nowMs, 30),
-        tools: buildActivityItems(rangedTurns, "tools", nowMs, 30),
-        commands: buildActivityItems(rangedTurns, "commands", nowMs, 30),
+        heatmap8w: buildHeatmap8w(monthlyHistoryTurns, todayStr),
+        tokenComposition,
+        tokenBreakdown: tokenComposition,
+        timing: timingSummary,
+        skills: buildActivityItems(scopedTurns, "skills", nowMs, 30),
+        tools: buildActivityItems(scopedTurns, "tools", nowMs, 30),
+        commands: buildActivityItems(scopedTurns, "commands", nowMs, 30),
         workspaces,
         sessionCards: buildSessionCards(baseTurns, snapshot, nowMs, sortMode, searchQuery),
       },
@@ -2969,10 +3045,11 @@ export function computeAnalytics(query = {}, options = {}) {
     : "gemini-4-neon-xhigh";
   const modelInfo = resolveModelInfo(requestedModel);
   const modelTurns = rangedTurns.filter((t) => t.model === modelInfo.id);
-  const { kpi, topTools } = summarizeTurns(modelTurns);
+  const { kpi: rawModelKpi, topTools } = summarizeTurns(modelTurns);
   const filteredTurns = toolFilter
     ? modelTurns.filter((t) => t.tools.includes(toolFilter))
     : modelTurns;
+  const modelTiming = buildTimingSummary(filteredTurns, dateRange);
 
   const matchedPool =
     pools.find((p) => p.id === modelInfo.poolId) ||
@@ -2989,19 +3066,26 @@ export function computeAnalytics(query = {}, options = {}) {
     view: "model",
     range: dateRange.range,
     dateRange: { start: dateRange.start, end: dateRange.end },
+    activePoolId,
+    possibleAccountSwitchOrReset,
     model: modelInfo.id,
     modelDisplay: modelInfo.displayName,
     pool: matchedPool,
     pools,
     quota,
-    kpi,
+    kpi: {
+      ...rawModelKpi,
+      avgTtftSec: modelTiming.avgTtftSec,
+    },
+    timing: modelTiming,
     topTools,
     activeToolFilter: toolFilter,
     calls: buildCallsPage(filteredTurns, page, pageSize),
     sessions: buildSessionsPage(filteredTurns, page, pageSize),
     cacheRoi: buildCacheRoi(filteredTurns, pricingTable),
     live,
-    stepDetails: buildStepDetails(filteredTurns, 300),
+    stepDetails: buildStepDetails(filteredTurns, 500, snapshot),
+    stepDetailsTotal: filteredTurns.length,
     loess: computeMultiModelLoess(filteredTurns),
     doctor,
   };
@@ -3357,6 +3441,8 @@ export function computePetState(snapshot, pools = [], options = {}) {
 
   return {
     updatedAt: new Date(nowMs).toISOString(),
+    activePoolId,
+    possibleAccountSwitchOrReset: pools.some((p) => Boolean(p?.possibleAccountSwitchOrReset)),
     opacity: petSettings.opacity,
     privacyBlur: petSettings.privacyBlur,
     uiScale: petSettings.uiScale,

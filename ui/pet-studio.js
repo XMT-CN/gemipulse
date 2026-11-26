@@ -91,10 +91,12 @@
 
   let rootEl = null;
   let saveTimer = null;
+  let statusClearTimer = null;
   let pendingPatch = {};
   let importTab = 'single';
   let state = { pets: [], settings: { ...DEFAULTS }, mcpSandbox: false, statusText: '', statusErr: false };
-  let draft = { single: '', states: {}, sheet: '', fw: 64, fh: 64, fps: 8 };
+  let draft = { name: '', author: '', desc: '', single: '', states: {}, sheet: '', fw: 64, fh: 64, fps: 8 };
+  let controlsRefs = null;
 
   const h = (tag, cls, text) => {
     const el = document.createElement(tag);
@@ -162,10 +164,16 @@
   function setStatus(msg, isErr = false) {
     state.statusText = msg || '';
     state.statusErr = Boolean(isErr);
-    const el = rootEl?.querySelector('#studioStatusMsg');
-    if (el) {
+    clearTimeout(statusClearTimer);
+    if (!rootEl) return;
+    for (const el of rootEl.querySelectorAll('.studio-status-msg')) {
       el.textContent = state.statusText;
       el.classList.toggle('error', state.statusErr);
+    }
+    if (state.statusText && !state.statusErr && state.statusText !== '保存设置中...' && state.statusText !== '上传图包中...') {
+      statusClearTimer = setTimeout(() => {
+        if (state.statusText === msg) setStatus('');
+      }, 2200);
     }
   }
 
@@ -212,11 +220,12 @@
       if (res.ok && res.data?.settings) {
         state.settings = { ...DEFAULTS, ...res.data.settings };
         setStatus('已同步到星灵伴侣');
+        patchControlsInPlace();
         notifyPetUpdated();
       } else {
         setStatus(res.data?.error || '保存失败', true);
       }
-    }, immediate ? 0 : 200);
+    }, immediate ? 0 : 220);
   }
 
   function readDataUrl(file) {
@@ -258,6 +267,83 @@
     return zone;
   }
 
+  function getActivePhrasesText() {
+    const activeId = state.settings.activePetId || 'gemini-neko-tan';
+    const rawPhrases = state.settings.customPhrases?.[activeId]?.idle ?? state.settings.customPhrases?.idle ?? [];
+    return Array.isArray(rawPhrases) ? rawPhrases.join('\n') : String(rawPhrases || '');
+  }
+
+  // Patch live controls in-place without destroying focused inputs/sliders/textareas!
+  function patchControlsInPlace() {
+    if (!rootEl || !controlsRefs) return;
+    const focused = document.activeElement;
+    const s = state.settings;
+    const activeId = s.activePetId || 'gemini-neko-tan';
+
+    // 1. Update gallery active highlights
+    for (const card of rootEl.querySelectorAll('.skin-card[data-pet-id]')) {
+      const isAct = card.dataset.petId === activeId;
+      card.classList.toggle('active', isAct);
+      const btn = card.querySelector('.skin-use-btn');
+      if (btn) {
+        btn.classList.toggle('primary', isAct);
+        btn.textContent = isAct ? '使用中' : '启用';
+        btn.disabled = state.mcpSandbox || isAct;
+      }
+    }
+
+    // 2. Theme switcher
+    const currentThemeMode = window.GemiPulseTheme?.getMode?.() || s.themeMode || 'system';
+    for (const btn of rootEl.querySelectorAll('.theme-switch-btn')) {
+      btn.classList.toggle('active', btn.dataset.themeMode === currentThemeMode);
+    }
+
+    // 3. Scale slider (skip if user is currently dragging it)
+    const pct = Math.round(clamp(s.scale, 0.6, 1.6, 1.0) * 100);
+    if (controlsRefs.scaleSlider && focused !== controlsRefs.scaleSlider) {
+      controlsRefs.scaleSlider.value = String(pct);
+      if (controlsRefs.scaleLbl) controlsRefs.scaleLbl.textContent = `桌宠缩放: ${pct}%`;
+    }
+
+    // 4. Opacity slider
+    const opPct = Math.round(clamp(s.opacity, 0.35, 1.0, 1.0) * 100);
+    if (controlsRefs.opSlider && focused !== controlsRefs.opSlider) {
+      controlsRefs.opSlider.value = String(opPct);
+      if (controlsRefs.opLbl) controlsRefs.opLbl.textContent = `星灵透明度: ${opPct}%`;
+    }
+
+    // 5. Alert controls
+    const alertOn = s.alertEnabled !== false;
+    const alertThr = Math.round(clamp(s.alertUsedThresholdPct, 50, 98, 80));
+    if (controlsRefs.alertChk && focused !== controlsRefs.alertChk) {
+      controlsRefs.alertChk.checked = alertOn;
+    }
+    if (controlsRefs.alertSlider && focused !== controlsRefs.alertSlider) {
+      controlsRefs.alertSlider.value = String(alertThr);
+      controlsRefs.alertSlider.disabled = state.mcpSandbox || !alertOn;
+      if (controlsRefs.alertValPill) {
+        controlsRefs.alertValPill.textContent = `已用 ≥${alertThr}% (余 ≤${100 - alertThr}%)`;
+      }
+    }
+
+    // 6. Toggle checkboxes
+    for (const [key, chk] of Object.entries(controlsRefs.toggleMap || {})) {
+      if (focused === chk) continue;
+      chk.checked = DEFAULT_TRUE_TOGGLES.has(key) ? s[key] !== false : Boolean(s[key]);
+    }
+
+    // 7. Custom phrases textarea (NEVER overwrite while user is typing!)
+    if (controlsRefs.phraseLbl) {
+      controlsRefs.phraseLbl.textContent = `自定义闲置台词 (${activeId} · 每行一条)`;
+    }
+    if (controlsRefs.phraseTa && focused !== controlsRefs.phraseTa) {
+      const nextText = getActivePhrasesText();
+      if (controlsRefs.phraseTa.value !== nextText) {
+        controlsRefs.phraseTa.value = nextText;
+      }
+    }
+  }
+
   function renderGallerySection() {
     const card = h('section', 'dsh-card');
     const head = h('div', 'dsh-card-head');
@@ -266,6 +352,7 @@
     for (const pet of state.pets) {
       const isActive = state.settings.activePetId === pet.id;
       const item = h('article', `skin-card${isActive ? ' active' : ''}`);
+      item.dataset.petId = pet.id;
       const preview = h('div', 'skin-preview');
       renderPreviewInto(preview, pet);
       const top = h('div', 'skin-card-top');
@@ -274,12 +361,12 @@
       const desc = h('div', 'skin-desc', pet.description || (pet.author ? `作者: ${pet.author}` : '自定义星灵'));
       const actions = h('div', 'skin-actions');
       const useBtn = Object.assign(
-        h('button', `btn-xs${isActive ? ' primary' : ''}`, isActive ? '使用中' : '启用'),
+        h('button', `btn-xs skin-use-btn${isActive ? ' primary' : ''}`, isActive ? '使用中' : '启用'),
         { type: 'button', disabled: state.mcpSandbox || isActive }
       );
       useBtn.addEventListener('click', () => {
         queueSaveSettings({ activePetId: pet.id }, true);
-        render();
+        patchControlsInPlace();
       });
       actions.appendChild(useBtn);
       if (!pet.builtin) {
@@ -408,7 +495,7 @@
     alertHead.append(alertToggleLbl, alertValPill);
 
     const alertSliderRow = h('div', 'studio-slider-row');
-    const alertSliderLbl = h('span', 'studio-field-lbl', `预警触发阈值`);
+    const alertSliderLbl = h('span', 'studio-field-lbl', '预警触发阈值');
     const alertSlider = Object.assign(h('input', 'studio-range'), {
       type: 'range',
       min: '50',
@@ -431,6 +518,7 @@
 
     // Behavior toggles
     const toggles = h('div', 'studio-toggles');
+    const toggleMap = {};
     for (const [key, label] of TOGGLE_ITEMS) {
       const wrap = h('label', 'studio-toggle-chip');
       const isChecked = DEFAULT_TRUE_TOGGLES.has(key)
@@ -442,30 +530,46 @@
         disabled: state.mcpSandbox,
       });
       chk.addEventListener('change', () => queueSaveSettings({ [key]: chk.checked }, true));
+      toggleMap[key] = chk;
       wrap.append(chk, h('span', '', label));
       toggles.appendChild(wrap);
     }
 
-    // Custom phrases
+    // Custom phrases (reads current activePetId dynamically so switching skin updates smoothly!)
     const activeId = state.settings.activePetId || 'gemini-neko-tan';
-    const rawPhrases = state.settings.customPhrases?.[activeId]?.idle || state.settings.customPhrases?.idle || [];
+    const phraseLbl = h('span', 'studio-field-lbl', `自定义闲置台词 (${activeId} · 每行一条)`);
     const ta = Object.assign(h('textarea', 'studio-textarea'), {
       rows: 3,
       disabled: state.mcpSandbox,
       placeholder: '例如:\n喝杯水继续写代码~\nCache 命中率真稳!',
-      value: Array.isArray(rawPhrases) ? rawPhrases.join('\n') : String(rawPhrases || ''),
+      value: getActivePhrasesText(),
     });
     ta.addEventListener('input', () => {
+      const curId = state.settings.activePetId || 'gemini-neko-tan';
       const lines = ta.value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
       queueSaveSettings({
         customPhrases: {
           ...(state.settings.customPhrases || {}),
-          [activeId]: { ...(state.settings.customPhrases?.[activeId] || {}), idle: lines },
+          [curId]: { ...(state.settings.customPhrases?.[curId] || {}), idle: lines },
         },
       });
     });
     const phraseBox = h('div', 'studio-phrase-box');
-    phraseBox.append(h('span', 'studio-field-lbl', `自定义闲置台词 (${activeId} · 每行一条)`), ta);
+    phraseBox.append(phraseLbl, ta);
+
+    controlsRefs = {
+      scaleLbl,
+      scaleSlider: slider,
+      opLbl,
+      opSlider,
+      alertChk,
+      alertValPill,
+      alertSlider,
+      toggleMap,
+      phraseLbl,
+      phraseTa: ta,
+    };
+
     body.append(themeRow, scaleBox, opBox, alertBox, toggles, phraseBox);
     card.append(head, body);
     return card;
@@ -484,9 +588,12 @@
     head.appendChild(seg);
 
     const form = h('form', 'studio-import-form');
-    const nameIn = Object.assign(h('input', 'cal-input'), { placeholder: '星灵名称 (必填)', required: true });
-    const authorIn = Object.assign(h('input', 'cal-input'), { placeholder: '作者 (可选)' });
-    const descIn = Object.assign(h('input', 'cal-input'), { placeholder: '简介 (可选)' });
+    const nameIn = Object.assign(h('input', 'cal-input'), { placeholder: '星灵名称 (必填)', required: true, value: draft.name || '' });
+    const authorIn = Object.assign(h('input', 'cal-input'), { placeholder: '作者 (可选)', value: draft.author || '' });
+    const descIn = Object.assign(h('input', 'cal-input'), { placeholder: '简介 (可选)', value: draft.desc || '' });
+    nameIn.addEventListener('input', () => { draft.name = nameIn.value; });
+    authorIn.addEventListener('input', () => { draft.author = authorIn.value; });
+    descIn.addEventListener('input', () => { draft.desc = descIn.value; });
     const metaRow = h('div', 'studio-meta-row');
     metaRow.append(nameIn, authorIn, descIn);
     form.appendChild(metaRow);
@@ -564,7 +671,7 @@
       });
       submitBtn.disabled = false;
       if (res.ok) {
-        draft = { single: '', states: {}, sheet: '', fw: 64, fh: 64, fps: 8 };
+        draft = { name: '', author: '', desc: '', single: '', states: {}, sheet: '', fw: 64, fh: 64, fps: 8 };
         setStatus(`已导入并启用 ${name}`);
         await loadStudioData();
       } else {
@@ -578,15 +685,22 @@
   function render() {
     if (!rootEl) return;
     rootEl.textContent = '';
+    controlsRefs = null;
+
     const bar = h('div', 'studio-topbar');
     const notice = state.mcpSandbox
       ? h('span', 'studio-sandbox-pill', 'MCP 沙盒预览模式（只读）· 保存配置请打开 GemiPulse 侧边栏面板')
       : h('span', 'studio-hint', '切换星灵皮肤、透明度、低额度预警或导入图包后会即时同步至桌面悬浮星灵');
-    const status = Object.assign(h('span', `cal-status${state.statusErr ? ' error' : ''}`, state.statusText), {
+    const topStatus = Object.assign(h('span', `cal-status studio-status-msg${state.statusErr ? ' error' : ''}`, state.statusText), {
       id: 'studioStatusMsg',
     });
-    bar.append(notice, status);
-    rootEl.append(bar, renderGallerySection(), renderControlsSection(), renderImporterSection());
+    bar.append(notice, topStatus);
+
+    const stickyBar = h('div', 'studio-sticky-status');
+    const stickyMsg = h('span', `cal-status studio-status-msg${state.statusErr ? ' error' : ''}`, state.statusText);
+    stickyBar.appendChild(stickyMsg);
+
+    rootEl.append(bar, renderGallerySection(), renderControlsSection(), renderImporterSection(), stickyBar);
   }
 
   window.addEventListener('gemipulse:theme-changed', (ev) => {
@@ -598,11 +712,17 @@
     }
   });
 
+  // Patch controls in-place instead of full DOM rebuild so sliders/textareas never lose focus!
   window.addEventListener('gemipulse:settings-synced', (ev) => {
     const incoming = ev?.detail?.settings;
     if (!incoming || typeof incoming !== 'object') return;
     state.settings = { ...DEFAULTS, ...state.settings, ...incoming };
-    if (rootEl) render();
+    if (!rootEl) return;
+    if (controlsRefs) {
+      patchControlsInPlace();
+    } else {
+      render();
+    }
   });
 
   window.AgyPetStudio = {
@@ -613,8 +733,10 @@
       if (firstMount || !state.pets.length) {
         render();
         loadStudioData();
-      } else {
+      } else if (!controlsRefs) {
         render();
+      } else {
+        patchControlsInPlace();
       }
     },
     reload: loadStudioData,

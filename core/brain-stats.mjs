@@ -5,6 +5,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { readConversationSummaries } from "./telemetry.mjs";
 
 export const DEFAULT_BRAIN_DIR = path.join(os.homedir(), ".gemini", "antigravity", "brain");
 export const BRAIN_THRESHOLD_MB = 500;
@@ -50,11 +51,53 @@ function extractFirstHeading(filePath) {
   return "";
 }
 
-function resolveSessionTitle(sessionDir, sessionId) {
+function extractDocTitle(sessionDir) {
   const taskTitle = extractFirstHeading(path.join(sessionDir, "task.md"));
   if (taskTitle) return taskTitle;
   const planTitle = extractFirstHeading(path.join(sessionDir, "implementation_plan.md"));
   if (planTitle) return planTitle;
+  return "";
+}
+
+function resolveParentSummaryTitle(sessionId, summaryById, parentMap) {
+  if (!(summaryById instanceof Map)) return "";
+  const visited = new Set([sessionId]);
+  let curId = sessionId;
+  while (true) {
+    const cur = summaryById.get(curId);
+    const nextParent =
+      cur?.parentConversationId ||
+      (parentMap instanceof Map ? parentMap.get(curId) : "") ||
+      "";
+    if (!nextParent || visited.has(nextParent)) break;
+    visited.add(nextParent);
+    const parentSummary = summaryById.get(nextParent);
+    if (typeof parentSummary?.title === "string" && parentSummary.title.trim()) {
+      return parentSummary.title.trim();
+    }
+    curId = nextParent;
+  }
+  return "";
+}
+
+function resolveSessionTitle(docTitle, sessionId, summaryById = null, parentMap = null, titleMap = null) {
+  if (docTitle) return docTitle;
+  if (titleMap instanceof Map) {
+    const mapped = titleMap.get(sessionId);
+    if (typeof mapped === "string" && mapped.trim()) return mapped.trim();
+  } else if (titleMap && typeof titleMap === "object") {
+    const mapped = titleMap[sessionId];
+    if (typeof mapped === "string" && mapped.trim()) return mapped.trim();
+  }
+  const ownSummary = summaryById instanceof Map ? summaryById.get(sessionId) : null;
+  if (typeof ownSummary?.title === "string" && ownSummary.title.trim()) {
+    return ownSummary.title.trim();
+  }
+  const parentTitle = resolveParentSummaryTitle(sessionId, summaryById, parentMap);
+  if (parentTitle) {
+    const agentName = typeof ownSummary?.agentName === "string" ? ownSummary.agentName.trim() : "";
+    return agentName ? `${agentName} · ${parentTitle}` : parentTitle;
+  }
   return sessionId.slice(0, 8);
 }
 
@@ -125,9 +168,10 @@ function scanSingleSession(sessionDir, sessionId, dirMtimeMs) {
   };
   scanDirectoryRecursive(sessionDir, [], totals);
 
+  const docTitle = extractDocTitle(sessionDir);
   const summary = {
     id: sessionId,
-    title: resolveSessionTitle(sessionDir, sessionId),
+    docTitle,
     totalBytes: totals.totalBytes,
     totalMB: Number((totals.totalBytes / (1024 * 1024)).toFixed(2)),
     logsBytes: totals.logsBytes,
@@ -149,6 +193,14 @@ export function scanBrainStorage(options = {}) {
     typeof options.brainDir === "string" && options.brainDir.trim()
       ? options.brainDir.trim()
       : DEFAULT_BRAIN_DIR;
+  const antigravityDir =
+    typeof options.antigravityDir === "string" && options.antigravityDir.trim()
+      ? options.antigravityDir.trim()
+      : path.dirname(brainDir);
+  const { summaryById, parentMap } = readConversationSummaries(
+    path.join(antigravityDir, "conversation_summaries.db")
+  );
+  const titleMap = options.titleMap || null;
   const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
   const thresholdBytes =
     Number.isFinite(Number(options.thresholdBytes)) && Number(options.thresholdBytes) > 0
@@ -224,7 +276,11 @@ export function scanBrainStorage(options = {}) {
       scratchBytes += summary.scratchBytes;
       uploadsBytes += summary.uploadsBytes;
       artifactsBytes += summary.artifactsBytes;
-      sessions.push(summary);
+      const { docTitle, ...rest } = summary;
+      sessions.push({
+        ...rest,
+        title: resolveSessionTitle(docTitle, entry.name, summaryById, parentMap, titleMap),
+      });
     } else if (entry.isFile()) {
       const st = lstatSafe(fullPath);
       if (st && st.isFile()) {

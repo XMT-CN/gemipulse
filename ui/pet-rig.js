@@ -55,7 +55,7 @@
     alwaysOnTop: true,
     themeMode: 'system',
     clickBehavior: 'interact',
-    customPhrases: [],
+    customPhrases: {},
   };
 
   const PEEK_FALLBACK_PHRASES = [
@@ -105,9 +105,11 @@
     popoverTodayLabel: document.getElementById('popoverTodayLabel'),
     popoverTpsLabel: document.getElementById('popoverTpsLabel'),
     popoverAlertBanner: document.getElementById('popoverAlertBanner'),
+    accountSwitchBanner: document.getElementById('accountSwitchBanner'),
     popoverPools: document.getElementById('popoverPools'),
     quickCalBar: document.getElementById('quickCalBar'),
     quickPasteCalBtn: document.getElementById('quickPasteCalBtn'),
+    switchAccountResetBtn: document.getElementById('switchAccountResetBtn'),
     quickPasteStatus: document.getElementById('quickPasteStatus'),
     calibrateToggleBtn: document.getElementById('calibrateToggleBtn'),
     calibrateDrawer: document.getElementById('calibrateDrawer'),
@@ -653,13 +655,17 @@
     };
   }
 
-  function formatRunwayText(runway) {
+  function formatRunwayText(runway, remainingPct = null) {
     if (!runway || typeof runway !== 'object') return '';
+    const remNum = remainingPct !== null && remainingPct !== undefined ? Number(remainingPct) : null;
+    const isDepleted = remNum !== null && Number.isFinite(remNum) && remNum <= 0;
     const rate = Number(runway.burnRatePpPerHour);
     if (runway.reliable && Number.isFinite(rate) && rate > 0) {
       let etaPart = '';
       const etaHours = Number(runway.etaHours);
-      if (Number.isFinite(etaHours) && etaHours >= 0) {
+      if (isDepleted || (Number.isFinite(etaHours) && etaHours <= 0)) {
+        etaPart = ' · 已耗尽';
+      } else if (Number.isFinite(etaHours) && etaHours > 0) {
         if (etaHours < 1) {
           etaPart = ` · ⏱️ ~${Math.max(1, Math.round(etaHours * 60))}m`;
         } else if (etaHours < 24) {
@@ -672,6 +678,7 @@
       }
       return `🔥 ${rate.toFixed(1)} pp/h${etaPart}`;
     }
+    if (isDepleted) return '已耗尽';
     return runway.label || 'Stable';
   }
 
@@ -709,12 +716,30 @@
     return `⏳ ${candidates[0].text}`;
   }
 
+  function normalizePoolId(id) {
+    if (!id) return '';
+    const raw = String(id).trim();
+    if (raw === 'claude_gpt' || raw === 'claudeGpt' || raw === 'claude') return 'claudeGpt';
+    if (raw === 'gemini') return 'gemini';
+    return raw;
+  }
+
+  function getActivePool(state) {
+    const pools = Array.isArray(state?.pools) ? state.pools : [];
+    const targetId = normalizePoolId(state?.activePoolId || state?.pet?.activePoolId) || 'gemini';
+    return pools.find((p) => normalizePoolId(p.id) === targetId) || pools[0] || null;
+  }
+
   function updateHoverHud() {
     if (!els.petHoverHud) return;
+    const isPillVisible = !els.controlBar.classList.contains('pill-hidden');
+    const isBubbleVisible = els.petSpeechBubble?.classList.contains('visible');
     const shouldShow =
       isStageHovered &&
       !popoverOpen &&
       !edgePeekSide &&
+      !isPillVisible &&
+      !isBubbleVisible &&
       !isDraggingNative &&
       !window.__agyIsSuspended;
 
@@ -724,8 +749,9 @@
     const st = currentState || {};
     const pools = Array.isArray(st.pools) ? st.pools : [];
     const pill = st.pill || {};
-    const activePool = pools.find((p) => p.id === st.pet?.activePoolId) || pools[0];
-    const poolId = activePool?.id || 'gemini';
+    const activePool = getActivePool(st);
+    const poolId = normalizePoolId(st.activePoolId || st.pet?.activePoolId || activePool?.id) || 'gemini';
+    const usePillMetrics = Boolean(pill) && (!pill.poolId || normalizePoolId(pill.poolId) === poolId);
 
     const tps = Number(st.live?.tokPerSec ?? st.pet?.tokPerSec ?? 0);
     const isWorking =
@@ -742,8 +768,8 @@
       els.hoverHudTps.classList.add('is-idle');
     }
 
-    const fiveRaw = pill.fiveHourRemainingPct ?? activePool?.fiveHour?.remainingPct ?? null;
-    const weekRaw = pill.weeklyRemainingPct ?? activePool?.weekly?.remainingPct ?? null;
+    const fiveRaw = activePool?.fiveHour?.remainingPct ?? (usePillMetrics ? pill.fiveHourRemainingPct : null) ?? null;
+    const weekRaw = activePool?.weekly?.remainingPct ?? (usePillMetrics ? pill.weeklyRemainingPct : null) ?? null;
     const isEst =
       activePool?.sourceMode === 'usage' ||
       activePool?.sourceMode === 'budget' ||
@@ -751,10 +777,10 @@
       weekRaw === null;
 
     const est5 = isEst
-      ? (pill.estimatedFiveHourRemainingPct ?? activePool?.fiveHour?.estimatedRemainingPct ?? 100)
+      ? (activePool?.fiveHour?.estimatedRemainingPct ?? (usePillMetrics ? pill.estimatedFiveHourRemainingPct : null) ?? 100)
       : fiveRaw;
     const est7 = isEst
-      ? (pill.estimatedWeeklyRemainingPct ?? activePool?.weekly?.estimatedRemainingPct ?? 100)
+      ? (activePool?.weekly?.estimatedRemainingPct ?? (usePillMetrics ? pill.estimatedWeeklyRemainingPct : null) ?? 100)
       : weekRaw;
 
     const disp5 = applyDisplayHysteresisLocal(`${poolId}:5h`, est5, 1);
@@ -767,9 +793,9 @@
     els.hoverHud7d.className = `hover-hud-metric${statusTier(disp7) ? ` ${statusTier(disp7)}` : ''}`;
     els.hoverHudReset.textContent = getShortestResetCountdown(pools, activePool);
 
-    const hasAlert = activeAlerts.length > 0;
-    els.petHoverHud.classList.toggle('has-alert', hasAlert);
-    if (hasAlert) {
+    const poolAlert = activeAlerts.some((a) => normalizePoolId(a.poolId || a.pool) === poolId);
+    els.petHoverHud.classList.toggle('has-alert', poolAlert);
+    if (poolAlert) {
       els.hoverHudTrust.textContent = '⚠ 余量偏低';
       els.hoverHudTrust.classList.add('is-alert');
     } else if (isEst) {
@@ -795,7 +821,7 @@
     if (petSettings.themeMode) {
       applyThemeMode(petSettings.themeMode);
     }
-    const showPill = petSettings.showPill !== false;
+    const showPill = Boolean(petSettings.showPill);
     document.body.classList.toggle('has-control-bar', showPill);
     els.controlBar.classList.toggle('pill-hidden', !showPill);
     els.controlBar.classList.toggle('compact', Boolean(petSettings.compactPill));
@@ -823,15 +849,18 @@
     clearTimeout(bubbleTimer);
     els.petSpeechBubble.textContent = msg;
     els.petSpeechBubble.classList.add('visible');
+    updateHoverHud();
     applyEdgeHorizontalClamping();
     bubbleTimer = setTimeout(() => {
       els.petSpeechBubble.classList.remove('visible');
+      updateHoverHud();
     }, durationMs);
   }
 
   function hideSpeechBubble() {
     clearTimeout(bubbleTimer);
     els.petSpeechBubble.classList.remove('visible');
+    updateHoverHud();
   }
 
   let browserModalWin = null;
@@ -1057,8 +1086,6 @@
     if (popoverOpen && !els.quotaPopover.classList.contains('hidden')) {
       const headR = toRoundedRect(els.popoverHeader.getBoundingClientRect(), 0);
       if (headR) dragRects.push(headR);
-      const popR = toRoundedRect(els.quotaPopover.getBoundingClientRect(), 0);
-      if (popR) dragRects.push(popR);
     }
 
     const controls = els.petStack.querySelectorAll('button:not(#quotaPill), input, select, textarea, a, label');
@@ -1077,7 +1104,7 @@
     requestAnimationFrame(() => {
       applyEdgeHorizontalClamping();
       const scale = Math.max(0.6, Math.min(1.6, Number(petSettings.scale) || 1.0));
-      const baseCollapsed = Math.ceil(235 * Math.max(0.88, scale));
+      const baseCollapsed = Math.ceil((petSettings.showPill ? 256 : 235) * Math.max(0.88, scale));
       const rect = els.petStack.getBoundingClientRect();
       const rawHeight = Math.ceil(rect.height + 12);
       const height = popoverOpen
@@ -1229,9 +1256,13 @@
     return row;
   }
 
-  function createRunwayRow(fiveRunway, weeklyRunway) {
-    const fhText = fiveRunway ? formatRunwayText(fiveRunway) : '';
-    const wkText = weeklyRunway ? formatRunwayText(weeklyRunway) : '';
+  function createRunwayRow(fiveWin, weeklyWin, isUsage = false) {
+    const fiveRunway = fiveWin?.runway;
+    const weeklyRunway = weeklyWin?.runway;
+    const rem5 = isUsage ? (fiveWin?.estimatedRemainingPct ?? fiveWin?.remainingPct) : fiveWin?.remainingPct;
+    const rem7 = isUsage ? (weeklyWin?.estimatedRemainingPct ?? weeklyWin?.remainingPct) : weeklyWin?.remainingPct;
+    const fhText = fiveRunway ? formatRunwayText(fiveRunway, rem5) : '';
+    const wkText = weeklyRunway ? formatRunwayText(weeklyRunway, rem7) : '';
     if (!fhText && !wkText) return null;
 
     const row = document.createElement('div');
@@ -1302,15 +1333,14 @@
 
       section.append(createQuotaRow('5h', pool.fiveHour, isUsage), createQuotaRow('周', pool.weekly, isUsage));
 
-      const runwayRow = createRunwayRow(pool.fiveHour?.runway, pool.weekly?.runway);
+      const runwayRow = createRunwayRow(pool.fiveHour, pool.weekly, isUsage);
       if (runwayRow) {
         section.appendChild(runwayRow);
       }
       els.popoverPools.appendChild(section);
     }
 
-    const activePoolId = currentState?.pet?.activePoolId;
-    const badgePool = list.find((p) => p.id === activePoolId) || list[0];
+    const badgePool = getActivePool(currentState) || list[0];
     const mode = badgePool?.sourceMode || (badgePool?.fiveHour?.remainingPct == null ? 'usage' : 'calibrated');
     const activeTier = (badgePool?.planTier || currentState?.planTier || 'ultra') === 'pro' ? 'Pro' : 'Ultra';
     els.popoverModeBadge.textContent = mode === 'usage' || mode === 'budget'
@@ -1382,25 +1412,42 @@
 
     const pill = state.pill || {};
     const pools = Array.isArray(state.pools) ? state.pools : [];
-    const activePool = pools.find((p) => p.id === state.pet?.activePoolId) || pools[0];
-    const fivePct = pill.fiveHourRemainingPct ?? activePool?.fiveHour?.remainingPct ?? null;
-    const weekPct = pill.weeklyRemainingPct ?? activePool?.weekly?.remainingPct ?? null;
+    const activePool = getActivePool(state);
+    const activePoolId = normalizePoolId(state.activePoolId || state.pet?.activePoolId || activePool?.id) || 'gemini';
+    const usePillMetrics = Boolean(pill) && (!pill.poolId || normalizePoolId(pill.poolId) === activePoolId);
+    const fivePct = activePool?.fiveHour?.remainingPct ?? (usePillMetrics ? pill.fiveHourRemainingPct : null) ?? null;
+    const weekPct = activePool?.weekly?.remainingPct ?? (usePillMetrics ? pill.weeklyRemainingPct : null) ?? null;
     const isUsagePill = activePool?.sourceMode === 'usage' || activePool?.sourceMode === 'budget' || fivePct === null || weekPct === null;
 
     const val5 = isUsagePill
-      ? (pill.estimatedFiveHourRemainingPct ?? activePool?.fiveHour?.estimatedRemainingPct ?? 100)
+      ? (activePool?.fiveHour?.estimatedRemainingPct ?? (usePillMetrics ? pill.estimatedFiveHourRemainingPct : null) ?? 100)
       : fivePct;
     const val7 = isUsagePill
-      ? (pill.estimatedWeeklyRemainingPct ?? activePool?.weekly?.estimatedRemainingPct ?? 100)
+      ? (activePool?.weekly?.estimatedRemainingPct ?? (usePillMetrics ? pill.estimatedWeeklyRemainingPct : null) ?? 100)
       : weekPct;
 
     els.pillUsageText.classList.add('hidden');
     els.pillQuotaParts.classList.remove('hidden');
-    els.pillPoolLabel.textContent = pill.poolLabel || 'Gemini';
+    const poolLabel = activePoolId === 'claudeGpt'
+      ? 'Claude/GPT'
+      : (activePool?.pillLabel || (usePillMetrics ? pill.poolLabel : null) || 'Gemini');
+    els.pillPoolLabel.textContent = poolLabel;
     els.pill5hVal.textContent = `${isUsagePill ? '~' : ''}${clampPct(val5, 100).toFixed(1)}%`;
     els.pill7dVal.textContent = `${isUsagePill ? '~' : ''}${clampPct(val7, 100).toFixed(1)}%`;
     els.pill5hDot.className = `pill-dot${statusTier(val5) ? ` ${statusTier(val5)}` : ''}`;
     els.pill7dDot.className = `pill-dot${statusTier(val7) ? ` ${statusTier(val7)}` : ''}`;
+
+    const possibleSwitch = Boolean(
+      state.possibleAccountSwitchOrReset ||
+      activePool?.possibleAccountSwitchOrReset ||
+      pools.some((p) => p?.possibleAccountSwitchOrReset)
+    );
+    if (els.accountSwitchBanner) {
+      els.accountSwitchBanner.classList.toggle('hidden', !possibleSwitch);
+    }
+    if (els.switchAccountResetBtn) {
+      els.switchAccountResetBtn.classList.toggle('hidden', !possibleSwitch);
+    }
 
     if (els.popoverWorkspaceLabel && els.popoverTodayLabel && els.popoverTpsLabel) {
       const wsName = state.live?.currentSessionTitle || state.pet?.conversationTitle || 'Antigravity';
@@ -2018,7 +2065,7 @@
 
     targetEl.addEventListener('pointermove', (e) => {
       if (pointerId !== e.pointerId) return;
-      if (!dragging && Math.hypot(e.screenX - startX, e.screenY - startY) > 4) {
+      if (!dragging && Math.hypot(e.screenX - startX, e.screenY - startY) >= 5) {
         dragging = true;
         document.body.classList.add('is-window-dragging');
         if (edgePeekSide) applyEdgePeekVisualState(null, 'drag');
@@ -2360,18 +2407,92 @@
     return { ok: false, error: result.error };
   }
 
+  async function readClipboardTextSmart() {
+    if (typeof window.__agyReadClipboard === 'function') {
+      try {
+        const nativeText = await window.__agyReadClipboard();
+        if (typeof nativeText === 'string' && nativeText.trim()) {
+          return nativeText;
+        }
+      } catch {}
+    }
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.readText === 'function') {
+        const webText = await navigator.clipboard.readText();
+        if (typeof webText === 'string') return webText;
+      }
+    } catch {}
+    return '';
+  }
+
+  function buildCalibrationPayloadFromForm() {
+    const now = Date.now();
+    const planTier = els.calPlanTierSelect?.value === 'pro' ? 'pro' : 'ultra';
+    const gem5Raw = els.calGem5hReset?.value?.trim() || '5h 0m';
+    const gem7Raw = els.calGem7dReset?.value?.trim() || '7d 0h';
+    const claude5Raw = els.calClaude5hReset?.value?.trim() || '5h 0m';
+    const claude7Raw = els.calClaude7dReset?.value?.trim() || '7d 0h';
+
+    const gem5Ms = parseResetDurationMs(gem5Raw, 5 * 3600000);
+    const gem7Ms = parseResetDurationMs(gem7Raw, 7 * 86400000);
+    const claude5Ms = parseResetDurationMs(claude5Raw, 5 * 3600000);
+    const claude7Ms = parseResetDurationMs(claude7Raw, 7 * 86400000);
+
+    const gem5ResetText = formatCleanResetText(gem5Raw, 5 * 3600000);
+    const gem7ResetText = formatCleanResetText(gem7Raw, 7 * 86400000);
+    const claude5ResetText = formatCleanResetText(claude5Raw, 5 * 3600000);
+    const claude7ResetText = formatCleanResetText(claude7Raw, 7 * 86400000);
+
+    if (els.calGem5hReset) els.calGem5hReset.value = gem5ResetText;
+    if (els.calGem7dReset) els.calGem7dReset.value = gem7ResetText;
+    if (els.calClaude5hReset) els.calClaude5hReset.value = claude5ResetText;
+    if (els.calClaude7dReset) els.calClaude7dReset.value = claude7ResetText;
+
+    const resolveSubmitResetAt = (el, cleanText, ms) => {
+      const origAt = el?.dataset?.origResetAt || '';
+      if (el && cleanText === (el.dataset.origResetText || '') && origAt && Date.parse(origAt) > now) {
+        return origAt;
+      }
+      return new Date(now + ms).toISOString();
+    };
+
+    return {
+      mode: 'calibrated',
+      planTier,
+      pools: {
+        gemini: {
+          fiveHourRemainingPct: clampPct(els.calGem5hPct?.value, 100),
+          fiveHourResetAt: resolveSubmitResetAt(els.calGem5hReset, gem5ResetText, gem5Ms),
+          fiveHourResetInMinutes: Math.max(1, Math.round(gem5Ms / 60000)),
+          fiveHourResetInText: gem5ResetText,
+          weeklyRemainingPct: clampPct(els.calGem7dPct?.value, 100),
+          weeklyResetAt: resolveSubmitResetAt(els.calGem7dReset, gem7ResetText, gem7Ms),
+          weeklyResetInMinutes: Math.max(1, Math.round(gem7Ms / 60000)),
+          weeklyResetInText: gem7ResetText,
+        },
+        claudeGpt: {
+          fiveHourRemainingPct: clampPct(els.calClaude5hPct?.value, 100),
+          fiveHourResetAt: resolveSubmitResetAt(els.calClaude5hReset, claude5ResetText, claude5Ms),
+          fiveHourResetInMinutes: Math.max(1, Math.round(claude5Ms / 60000)),
+          fiveHourResetInText: claude5ResetText,
+          weeklyRemainingPct: clampPct(els.calClaude7dPct?.value, 100),
+          weeklyResetAt: resolveSubmitResetAt(els.calClaude7dReset, claude7ResetText, claude7Ms),
+          weeklyResetInMinutes: Math.max(1, Math.round(claude7Ms / 60000)),
+          weeklyResetInText: claude7ResetText,
+        },
+      },
+    };
+  }
+
+  async function submitCalibrateForm() {
+    return submitCalibration(buildCalibrationPayloadFromForm());
+  }
+
   if (els.quickPasteCalBtn) {
     els.quickPasteCalBtn.addEventListener('click', async (e) => {
       e.stopPropagation();
       noteUserInteraction();
-      let clipText = '';
-      try {
-        if (navigator.clipboard && typeof navigator.clipboard.readText === 'function') {
-          clipText = await navigator.clipboard.readText();
-        }
-      } catch {
-        clipText = '';
-      }
+      const clipText = await readClipboardTextSmart();
 
       if (!clipText || !clipText.trim()) {
         openInlinePasteDrawer('剪贴板为空或不可用，请在此粘贴 View Usage', false);
@@ -2379,14 +2500,20 @@
       }
 
       els.quickPasteCalBtn.disabled = true;
+      if (els.switchAccountResetBtn) els.switchAccountResetBtn.disabled = true;
       setQuickPasteFeedback('校准中...');
       try {
         const res = await calibrateFromRawText(clipText);
         if (!res.ok) {
           if (tryApplyViewUsagePaste(clipText)) {
             if (!calibrateOpen) setCalibrateOpen(true);
-            els.calibrateDrawer.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
-            setQuickPasteFeedback('✓ 已识别校准');
+            const formRes = await submitCalibrateForm();
+            if (formRes.ok) {
+              if (els.calPasteInput) els.calPasteInput.value = '';
+              setQuickPasteFeedback('✓ 已识别校准');
+            } else {
+              setQuickPasteFeedback(formRes.error?.message || '校准保存失败', true);
+            }
           } else {
             openInlinePasteDrawer('未识别 View Usage 文本，请手动粘贴或填写', true);
             setQuickPasteFeedback('需手动粘贴', true);
@@ -2394,6 +2521,29 @@
         }
       } finally {
         els.quickPasteCalBtn.disabled = false;
+        if (els.switchAccountResetBtn) els.switchAccountResetBtn.disabled = false;
+      }
+    });
+  }
+
+  if (els.switchAccountResetBtn) {
+    els.switchAccountResetBtn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      noteUserInteraction();
+      els.switchAccountResetBtn.disabled = true;
+      if (els.quickPasteCalBtn) els.quickPasteCalBtn.disabled = true;
+      setQuickPasteFeedback('重置中...');
+      try {
+        const res = await submitCalibration({ switchAccount: true });
+        if (res.ok) {
+          setQuickPasteFeedback('✓ 已重置新账号 100%');
+          measureAndReportLayout(true);
+        } else {
+          setQuickPasteFeedback(res.error?.message || '重置失败', true);
+        }
+      } finally {
+        els.switchAccountResetBtn.disabled = false;
+        if (els.quickPasteCalBtn) els.quickPasteCalBtn.disabled = false;
       }
     });
   }
@@ -2466,64 +2616,12 @@
     });
   }
 
-  els.calibrateDrawer.addEventListener('submit', (e) => {
+  els.calibrateDrawer.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const now = Date.now();
-    const planTier = els.calPlanTierSelect?.value === 'pro' ? 'pro' : 'ultra';
-    const gem5Raw = els.calGem5hReset?.value?.trim() || '5h 0m';
-    const gem7Raw = els.calGem7dReset?.value?.trim() || '7d 0h';
-    const claude5Raw = els.calClaude5hReset?.value?.trim() || '5h 0m';
-    const claude7Raw = els.calClaude7dReset?.value?.trim() || '7d 0h';
-
-    const gem5Ms = parseResetDurationMs(gem5Raw, 5 * 3600000);
-    const gem7Ms = parseResetDurationMs(gem7Raw, 7 * 86400000);
-    const claude5Ms = parseResetDurationMs(claude5Raw, 5 * 3600000);
-    const claude7Ms = parseResetDurationMs(claude7Raw, 7 * 86400000);
-
-    const gem5ResetText = formatCleanResetText(gem5Raw, 5 * 3600000);
-    const gem7ResetText = formatCleanResetText(gem7Raw, 7 * 86400000);
-    const claude5ResetText = formatCleanResetText(claude5Raw, 5 * 3600000);
-    const claude7ResetText = formatCleanResetText(claude7Raw, 7 * 86400000);
-
-    if (els.calGem5hReset) els.calGem5hReset.value = gem5ResetText;
-    if (els.calGem7dReset) els.calGem7dReset.value = gem7ResetText;
-    if (els.calClaude5hReset) els.calClaude5hReset.value = claude5ResetText;
-    if (els.calClaude7dReset) els.calClaude7dReset.value = claude7ResetText;
-
-    const resolveSubmitResetAt = (el, cleanText, ms) => {
-      const origAt = el?.dataset?.origResetAt || '';
-      if (el && cleanText === (el.dataset.origResetText || '') && origAt && Date.parse(origAt) > now) {
-        return origAt;
-      }
-      return new Date(now + ms).toISOString();
-    };
-
-    submitCalibration({
-      mode: 'calibrated',
-      planTier,
-      pools: {
-        gemini: {
-          fiveHourRemainingPct: clampPct(els.calGem5hPct?.value, 100),
-          fiveHourResetAt: resolveSubmitResetAt(els.calGem5hReset, gem5ResetText, gem5Ms),
-          fiveHourResetInMinutes: Math.max(1, Math.round(gem5Ms / 60000)),
-          fiveHourResetInText: gem5ResetText,
-          weeklyRemainingPct: clampPct(els.calGem7dPct?.value, 100),
-          weeklyResetAt: resolveSubmitResetAt(els.calGem7dReset, gem7ResetText, gem7Ms),
-          weeklyResetInMinutes: Math.max(1, Math.round(gem7Ms / 60000)),
-          weeklyResetInText: gem7ResetText,
-        },
-        claudeGpt: {
-          fiveHourRemainingPct: clampPct(els.calClaude5hPct?.value, 100),
-          fiveHourResetAt: resolveSubmitResetAt(els.calClaude5hReset, claude5ResetText, claude5Ms),
-          fiveHourResetInMinutes: Math.max(1, Math.round(claude5Ms / 60000)),
-          fiveHourResetInText: claude5ResetText,
-          weeklyRemainingPct: clampPct(els.calClaude7dPct?.value, 100),
-          weeklyResetAt: resolveSubmitResetAt(els.calClaude7dReset, claude7ResetText, claude7Ms),
-          weeklyResetInMinutes: Math.max(1, Math.round(claude7Ms / 60000)),
-          weeklyResetInText: claude7ResetText,
-        },
-      },
-    });
+    const res = await submitCalibrateForm();
+    if (res.ok) {
+      setQuickPasteFeedback('✓ 已校准');
+    }
   });
 
   els.calResetBtn.addEventListener('click', () => {
@@ -2655,6 +2753,14 @@
       return;
     }
 
+    // Immediate snappy close when popover is already open (0ms, no poke lag)
+    if (popoverOpen && e.detail <= 1) {
+      clearTimeout(singleClickPopoverTimer);
+      singleClickPopoverTimer = null;
+      setPopoverOpen(false);
+      return;
+    }
+
     triggerPoke(false);
     if (e.detail <= 1) {
       clearTimeout(singleClickPopoverTimer);
@@ -2663,7 +2769,7 @@
         if (!isDraggingNative && !edgePeekSide && interactionOverride !== 'dizzy') {
           setPopoverOpen(!popoverOpen);
         }
-      }, 185);
+      }, 210);
     }
   });
 
@@ -2682,7 +2788,7 @@
       if (interactionOverride === 'dizzy') return;
       hideSpeechBubble();
       toggleModal({ subview: 'insights' });
-    }, 200);
+    }, 150);
   });
 
   document.addEventListener('contextmenu', (e) => {
@@ -2694,6 +2800,14 @@
 
   document.addEventListener('pointerdown', (e) => {
     if (browserMenuEl && !browserMenuEl.contains(e.target)) closeBrowserContextMenu();
+    if (
+      popoverOpen &&
+      !els.quotaPopover.contains(e.target) &&
+      !els.quotaPill.contains(e.target) &&
+      !els.petStage.contains(e.target)
+    ) {
+      setPopoverOpen(false);
+    }
   });
 
   document.addEventListener('keydown', (e) => {
@@ -2716,7 +2830,6 @@
   if (!isNative) {
     const noDragControls = 'button:not(#quotaPill), input, select, textarea, a, label';
     setupPointerDrag(els.popoverHeader, { ignoreSelector: noDragControls });
-    setupPointerDrag(els.quotaPopover, { ignoreSelector: noDragControls });
     setupPointerDrag(els.petStage, { isPet: true, ignoreSelector: '#petTreatBtn' });
     setupPointerDrag(els.quotaPill);
   }

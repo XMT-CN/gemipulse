@@ -90,14 +90,27 @@ function resolveInsideDir(baseDir, relPath) {
 function normalizePhrases(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
   const out = {};
-  for (const [state, list] of Object.entries(raw)) {
-    const key = String(state || "").trim();
+  for (const [keyRaw, val] of Object.entries(raw)) {
+    const key = String(keyRaw || "").trim();
     if (!key) continue;
-    if (Array.isArray(list)) {
-      const cleaned = list.map((s) => String(s || "").trim()).filter(Boolean).slice(0, 24);
+    if (Array.isArray(val)) {
+      const cleaned = val.map((s) => String(s || "").trim()).filter(Boolean).slice(0, 24);
       if (cleaned.length > 0) out[key] = cleaned;
-    } else if (typeof list === "string" && list.trim()) {
-      out[key] = [list.trim()];
+    } else if (typeof val === "string" && val.trim()) {
+      out[key] = [val.trim()];
+    } else if (val && typeof val === "object") {
+      const nested = {};
+      for (const [stateRaw, subVal] of Object.entries(val)) {
+        const stateKey = String(stateRaw || "").trim();
+        if (!stateKey) continue;
+        if (Array.isArray(subVal)) {
+          const cleaned = subVal.map((s) => String(s || "").trim()).filter(Boolean).slice(0, 24);
+          if (cleaned.length > 0) nested[stateKey] = cleaned;
+        } else if (typeof subVal === "string" && subVal.trim()) {
+          nested[stateKey] = [subVal.trim()];
+        }
+      }
+      if (Object.keys(nested).length > 0) out[key] = nested;
     }
   }
   return out;

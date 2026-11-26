@@ -2236,7 +2236,7 @@ test("MCP server get_pet_studio and save_pet_settings support read-write desktop
 
     // v3.3 MCP schema & pure GemiPulse branding assertions
     const initRes = await rpc(6, "initialize", { protocolVersion: "2025-03-26" });
-    assert.equal(initRes.result?.serverInfo?.version, "3.3.0");
+    assert.equal(initRes.result?.serverInfo?.version, "3.3.1");
     const openTool = (listRes.result?.tools || []).find((t) => t.name === "open_usage_dashboard");
     assert.equal(openTool?.title, "GemiPulse");
     assert.equal(openTool?._meta?.["com.google.antigravity/ui"]?.entrypoints?.[0]?.title, "GemiPulse");
@@ -2319,8 +2319,8 @@ test("v3.2: zero legacy brand strings and version 3.2.0 across metadata, skills,
     fs.readFileSync(path.join(PROJECT_ROOT, "pets", "gemini-ichimaru-pixel", "pet.json"), "utf8")
   );
 
-  assert.equal(pkg.version, "3.3.0");
-  assert.equal(pluginJson.version, "3.3.0");
+  assert.equal(pkg.version, "3.3.1");
+  assert.equal(pluginJson.version, "3.3.1");
   assert.equal(pluginJson.displayName, "GemiPulse");
   assert.equal(sidecarJson.display_name, "GemiPulse");
   assert.equal(sidecarJson.ui_config.views[0].title, "GemiPulse");
@@ -3055,7 +3055,7 @@ test("v3.2.3: gemini-4-hydrogen-tiered-high 2x rates and MCP stdio worker_thread
 
     const initRes = await sendRpc(1, "initialize", { protocolVersion: "2025-03-26" });
     assert.equal(initRes.result.serverInfo.name, "gemipulse");
-    assert.equal(initRes.result.serverInfo.version, "3.3.0");
+    assert.equal(initRes.result.serverInfo.version, "3.3.1");
 
     const call1 = await sendRpc(2, "tools/call", { name: "get_usage_analytics", arguments: { range: "all" } });
     assert.equal(call1.result.structuredContent.kpi.estimatedCostUsd, 4);
@@ -3751,7 +3751,7 @@ test("v3.3.0: telemetry, HTTP routes (/brain-stats, /reveal-path, /doctor, /quot
     assert.ok(anomalousStep.anomalies.includes("low_cache"));
     assert.ok(anomalousStep.anomalies.includes("high_cost"));
     assert.ok(ovAll.loess && ovAll.loess.metrics.ttftVsContext.models.length >= 1);
-    assert.equal(ovAll.doctor.version, "3.3.0");
+    assert.equal(ovAll.doctor.version, "3.3.1");
     assert.equal(ovAll.doctor.pricingVersion, "3.3.0");
 
     // clientSource filter isolates IDE vs App turns
@@ -3799,7 +3799,7 @@ test("v3.3.0: telemetry, HTTP routes (/brain-stats, /reveal-path, /doctor, /quot
 
     const doctorRes = await fetch(`${server.url}/api/doctor`).then((r) => r.json());
     assert.equal(doctorRes.ok, true);
-    assert.equal(doctorRes.version, "3.3.0");
+    assert.equal(doctorRes.version, "3.3.1");
     assert.equal(doctorRes.pricingVersion, "3.3.0");
 
     const parseRes = await fetch(`${server.url}/api/quota/parse`, {
@@ -3836,7 +3836,7 @@ test("v3.3.0: telemetry, HTTP routes (/brain-stats, /reveal-path, /doctor, /quot
     });
     const backup = await fetch(`${server.url}/api/settings/backup`).then((r) => r.json());
     assert.equal(backup.ok, true);
-    assert.equal(backup.version, "3.3.0");
+    assert.equal(backup.version, "3.3.1");
     assert.equal(backup.petSettings.opacity, 0.7);
     assert.equal(backup.petSettings.privacyBlur, true);
 
@@ -3891,7 +3891,7 @@ test("v3.3.0: telemetry, HTTP routes (/brain-stats, /reveal-path, /doctor, /quot
       });
 
     const mcpInit = await mcpRpc(1, "initialize", { protocolVersion: "2025-03-26" });
-    assert.equal(mcpInit.result.serverInfo.version, "3.3.0");
+    assert.equal(mcpInit.result.serverInfo.version, "3.3.1");
     const mcpList = await mcpRpc(2, "tools/list");
     const mcpNames = new Set((mcpList.result?.tools || []).map((t) => t.name));
     for (const expectedTool of [
@@ -3911,7 +3911,7 @@ test("v3.3.0: telemetry, HTTP routes (/brain-stats, /reveal-path, /doctor, /quot
     });
     assert.equal(mcpParse.result.structuredContent.ok, true);
     const mcpDoctor = await mcpRpc(4, "tools/call", { name: "get_doctor", arguments: {} });
-    assert.equal(mcpDoctor.result.structuredContent.version, "3.3.0");
+    assert.equal(mcpDoctor.result.structuredContent.version, "3.3.1");
     const mcpRevealBlocked = await mcpRpc(5, "tools/call", {
       name: "reveal_brain_path",
       arguments: { path: "/etc/hosts" },
@@ -3944,5 +3944,428 @@ test("v3.3.0: telemetry, HTTP routes (/brain-stats, /reveal-path, /doctor, /quot
     fx.cleanup();
     clearTelemetryCache();
     resetAlertState();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// v3.3.1 regression coverage (opus-auditor)
+// ---------------------------------------------------------------------------
+
+function v331WriteQuotaConfig(configDir, pools, planTier = "ultra") {
+  fs.writeFileSync(
+    path.join(configDir, "quota_config.json"),
+    JSON.stringify({ version: 1, planTier, pools }),
+    "utf8"
+  );
+}
+
+function v331Turn(model, createdAtMs, costUsd, totalTokens = 10_000) {
+  return { model, createdAtMs, costUsd, totalTokens, inputTokens: totalTokens, outputTokens: 0, cacheReadTokens: 0 };
+}
+
+test("v3.3.1: calibrateQuota switchAccount resets both pools to 100%, ignores pre-switch turns, skips EMA & keeps resetAt > anchorAt", () => {
+  const fx = createTempFixture();
+  try {
+    const T0 = Date.parse("2026-11-26T04:00:00.000Z");
+    const iso = (ms) => new Date(ms).toISOString();
+    const GEM = "gemini-4-neon-xhigh";
+
+    // Pre-switch account: drained, custom-learned budget, stale anchors.
+    v331WriteQuotaConfig(fx.configDir, {
+      gemini: {
+        mode: "calibrated",
+        fiveHour: { budgetUsd: 150, customBudgetUsd: true, remainingPct: 1.2, anchorAt: iso(T0 - 3 * 3600_000), resetAt: iso(T0 + 3600_000) },
+        weekly: { budgetUsd: 800, remainingPct: 26, anchorAt: iso(T0 - 3 * 3600_000), resetAt: iso(T0 + 3 * 86400_000) },
+      },
+      claudeGpt: {
+        mode: "calibrated",
+        fiveHour: { budgetUsd: 52, remainingPct: 0, anchorAt: iso(T0 - 3 * 3600_000), resetAt: iso(T0 - 3 * 3600_000) },
+        weekly: { budgetUsd: 105, remainingPct: 0, anchorAt: iso(T0 - 3 * 3600_000), resetAt: iso(T0 + 86400_000) },
+      },
+    });
+    const preTurns = Array.from({ length: 10 }, (_, i) => v331Turn(GEM, T0 - 2 * 3600_000 + i * 10 * 60_000, 20));
+
+    calibrateQuota({ switchAccount: true, planTier: "ultra" }, { configDir: fx.configDir, nowMs: T0, allTurns: preTurns });
+    const cfg = loadQuotaConfig(fx.configDir);
+    assert.equal(cfg.planTier, "ultra");
+    for (const poolId of ["gemini", "claudeGpt"]) {
+      const p = cfg.pools[poolId];
+      assert.equal(p.mode, "calibrated", `${poolId} mode`);
+      for (const winKey of ["fiveHour", "weekly"]) {
+        const w = p[winKey];
+        assert.equal(w.remainingPct, 100, `${poolId}.${winKey} remainingPct`);
+        assert.equal(w.anchorAt, iso(T0), `${poolId}.${winKey} anchorAt`);
+        assert.ok(Date.parse(w.resetAt) > Date.parse(w.anchorAt), `${poolId}.${winKey} resetAt must be strictly after anchorAt`);
+        assert.equal(w.customBudgetUsd, false, `${poolId}.${winKey} customBudgetUsd cleared`);
+      }
+      assert.equal(p.fiveHour.budgetUsd, PLAN_TIER_USD_PRESETS.ultra[poolId].fiveHourBudgetUsd);
+      assert.equal(p.weekly.budgetUsd, PLAN_TIER_USD_PRESETS.ultra[poolId].weeklyBudgetUsd);
+    }
+
+    // Pre-switch turns (all <= T0) must not be deducted from the new account.
+    const after = computeQuotaPools(preTurns, { configDir: fx.configDir, nowMs: T0 + 60_000 });
+    for (const p of after) {
+      assert.equal(p.fiveHour.remainingPct, 100, `${p.id} 5h ignores pre-switch turns`);
+      assert.equal(p.weekly.remainingPct, 100, `${p.id} weekly ignores pre-switch turns`);
+      assert.equal(p.possibleAccountSwitchOrReset, false);
+    }
+
+    // Post-switch turns are deducted from the fresh preset ($20 / $200 = 10pp, $20 / $800 = 2.5pp).
+    const postTurn = v331Turn(GEM, T0 + 30 * 60_000, 20);
+    const allTurns = [...preTurns, postTurn];
+    const g1 = computeQuotaPools(allTurns, { configDir: fx.configDir, nowMs: T0 + 40 * 60_000 }).find((p) => p.id === "gemini");
+    assert.ok(Math.abs(g1.fiveHour.remainingPct - 90) <= 0.11, `5h ~90%, got ${g1.fiveHour.remainingPct}`);
+    assert.ok(Math.abs(g1.weekly.remainingPct - 97.5) <= 0.11, `weekly ~97.5%, got ${g1.weekly.remainingPct}`);
+
+    // Control: a normal recalibration in the same cycle DOES learn (EMA 200*0.5 + 100*0.5 = 150).
+    calibrateQuota(
+      { pools: { gemini: { mode: "calibrated", fiveHour: { remainingPct: 80 } } } },
+      { configDir: fx.configDir, nowMs: T0 + 60 * 60_000, allTurns }
+    );
+    const learned = loadQuotaConfig(fx.configDir).pools.gemini.fiveHour;
+    assert.equal(learned.customBudgetUsd, true);
+    assert.equal(learned.budgetUsd, 150);
+
+    // switchAccount + pasted View Usage: preset budget restored, overlay applied, no EMA learning.
+    calibrateQuota(
+      {
+        switchAccount: true,
+        planTier: "ultra",
+        rawText: "Gemini Models\n5h limit\n80% left\nResets in 4h\nWeekly limit\n95% left\nResets in 6d",
+      },
+      { configDir: fx.configDir, nowMs: T0 + 90 * 60_000, allTurns }
+    );
+    const sw2 = loadQuotaConfig(fx.configDir).pools;
+    assert.equal(sw2.gemini.fiveHour.remainingPct, 80);
+    assert.equal(sw2.gemini.weekly.remainingPct, 95);
+    assert.equal(sw2.gemini.fiveHour.budgetUsd, 200, "EMA-learned 150 must not survive an account switch");
+    assert.equal(sw2.gemini.fiveHour.customBudgetUsd, false);
+    assert.equal(sw2.claudeGpt.fiveHour.remainingPct, 100);
+    assert.equal(sw2.claudeGpt.weekly.remainingPct, 100);
+    assert.ok(Date.parse(sw2.gemini.fiveHour.resetAt) > Date.parse(sw2.gemini.fiveHour.anchorAt));
+
+    // Future resetAt is preserved verbatim; a past/equal resetAt is rolled strictly past anchorAt.
+    const tCal = T0 + 2 * 3600_000;
+    calibrateQuota(
+      { poolId: "gemini", mode: "calibrated", fiveHour: { remainingPct: 50, resetAt: iso(tCal + 2 * 3600_000) } },
+      { configDir: fx.configDir, nowMs: tCal }
+    );
+    assert.equal(loadQuotaConfig(fx.configDir).pools.gemini.fiveHour.resetAt, iso(tCal + 2 * 3600_000));
+    calibrateQuota(
+      { poolId: "gemini", mode: "calibrated", fiveHour: { remainingPct: 40, resetAt: iso(tCal + 60_000 - 3600_000) } },
+      { configDir: fx.configDir, nowMs: tCal + 60_000 }
+    );
+    const rolled = loadQuotaConfig(fx.configDir).pools.gemini.fiveHour;
+    assert.ok(Date.parse(rolled.resetAt) > Date.parse(rolled.anchorAt), "past resetAt must be advanced past anchorAt");
+    assert.ok(Date.parse(rolled.resetAt) - Date.parse(rolled.anchorAt) <= 5 * 3600_000);
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test("v3.3.1: possibleAccountSwitchOrReset detection & stale-zero alert suppression (quota + computePetState)", () => {
+  resetAlertState();
+  const fx = createTempFixture();
+  try {
+    const T0 = Date.parse("2026-11-26T04:00:00.000Z");
+    const iso = (ms) => new Date(ms).toISOString();
+    const GEM = "gemini-4-neon-xhigh";
+    const anchor = iso(T0 - 30 * 60_000);
+    v331WriteQuotaConfig(fx.configDir, {
+      gemini: {
+        mode: "calibrated",
+        fiveHour: { budgetUsd: 200, remainingPct: 0.5, anchorAt: anchor, resetAt: iso(T0 + 2 * 3600_000) },
+        weekly: { budgetUsd: 800, remainingPct: 50, anchorAt: anchor, resetAt: iso(T0 + 3 * 86400_000) },
+      },
+      claudeGpt: {
+        mode: "calibrated",
+        fiveHour: { budgetUsd: 52, remainingPct: 0, anchorAt: anchor, resetAt: iso(T0 + 2 * 3600_000) },
+        weekly: { budgetUsd: 105, remainingPct: 0, anchorAt: anchor, resetAt: iso(T0 + 3 * 86400_000) },
+      },
+    });
+
+    // Anchored at <=1% yet fresh turns keep arriving within 15 minutes -> flag.
+    const pools = computeQuotaPools([v331Turn(GEM, T0 - 5 * 60_000, 1)], { configDir: fx.configDir, nowMs: T0 });
+    const gem = pools.find((p) => p.id === "gemini");
+    const cg = pools.find((p) => p.id === "claudeGpt");
+    assert.equal(gem.possibleAccountSwitchOrReset, true);
+    assert.equal(cg.possibleAccountSwitchOrReset, false, "idle pool must not be flagged");
+    assert.equal(cg.fiveHour.turnsSinceAnchor, 0);
+    assert.equal(cg.fiveHour.anchoredAtRemainingPct, 0);
+    assert.equal(gem.fiveHour.turnsSinceAnchor, 1);
+
+    // Only stale turns (>15m old) -> no flag.
+    const stale = computeQuotaPools([v331Turn(GEM, T0 - 25 * 60_000, 1)], { configDir: fx.configDir, nowMs: T0 });
+    assert.equal(stale.find((p) => p.id === "gemini").possibleAccountSwitchOrReset, false);
+
+    // Burned down from 5% to 0% in-cycle, then keeps working -> flag.
+    v331WriteQuotaConfig(fx.configDir, {
+      gemini: {
+        mode: "calibrated",
+        fiveHour: { budgetUsd: 200, remainingPct: 5, anchorAt: iso(T0 - 60 * 60_000), resetAt: iso(T0 + 2 * 3600_000) },
+        weekly: { budgetUsd: 800, remainingPct: 60, anchorAt: iso(T0 - 60 * 60_000), resetAt: iso(T0 + 3 * 86400_000) },
+      },
+    });
+    const burned = computeQuotaPools(
+      [v331Turn(GEM, T0 - 40 * 60_000, 20), v331Turn(GEM, T0 - 3 * 60_000, 1)],
+      { configDir: fx.configDir, nowMs: T0 }
+    );
+    assert.equal(burned.find((p) => p.id === "gemini").possibleAccountSwitchOrReset, true);
+    const notYet = computeQuotaPools([v331Turn(GEM, T0 - 3 * 60_000, 1)], { configDir: fx.configDir, nowMs: T0 });
+    assert.equal(notYet.find((p) => p.id === "gemini").possibleAccountSwitchOrReset, false, "4% left is not a switch signal");
+
+    // Stale-zero suppression: calibrated window anchored at 0% with zero turns since anchor never alerts.
+    const alertOpts = { thresholdUsedPct: 80, hysteresisPct: 5, cooldownMs: 30 * 60_000, nowMs: T0 };
+    assert.equal(evaluatePoolAlert(cg, {}, alertOpts).active, false);
+    assert.equal(evaluatePoolAlert(gem, {}, alertOpts).active, true, "actively burning pool at 0% still alerts");
+
+    // computePetState surfaces the flag and keeps the idle stale-zero pool silent.
+    const snap = loadTelemetrySnapshot({ antigravityDir: fx.antigravityDir, timeZone: "Asia/Shanghai", nowMs: T0 });
+    const pet = computePetState(snap, pools, { nowMs: T0, configDir: fx.configDir });
+    assert.equal(pet.possibleAccountSwitchOrReset, true);
+    assert.ok(["gemini", "claudeGpt"].includes(pet.activePoolId));
+    assert.equal(pet.alerts.pools.claudeGpt.active, false);
+    assert.ok(!pet.alerts.items.some((it) => it.poolId === "claudeGpt"));
+  } finally {
+    fx.cleanup();
+    resetAlertState();
+  }
+});
+
+test("v3.3.1: computeAnalytics session view non-zero KPIs + mirrored fields, range-scoped avgTtftSec/activePoolId/insights", () => {
+  clearTelemetryCache();
+  resetAlertState();
+  const fx = createTempFixture();
+  const tz = "Asia/Shanghai";
+  const nowMs = Date.parse("2026-11-26T04:00:00.000Z");
+  try {
+    const appConvId = "cc333333-3333-4333-8333-333333333333";
+    const ideConvId = "dd444444-4444-4444-8444-444444444444";
+    const subConvId = "dd555555-5555-4555-8555-555555555555";
+    const convDir = path.join(fx.antigravityDir, "conversations");
+    fs.mkdirSync(convDir, { recursive: true });
+    createSummariesDb(fx.dbPath, [
+      { conversation_id: appConvId, title: "App Session v331", source: "CONVERSATION_SOURCE_DESKTOP_APP", status: "CASCADE_RUN_STATUS_RUNNING", last_modified_time: "2026-11-26 03:59:30+00:00" },
+      { conversation_id: ideConvId, title: "IDE Session v331", source: "CONVERSATION_SOURCE_IDE", status: "CASCADE_RUN_STATUS_IDLE", last_modified_time: "2026-11-26 03:50:00+00:00" },
+      { conversation_id: subConvId, title: "", source: "CONVERSATION_SOURCE_IDE", status: "CASCADE_RUN_STATUS_IDLE", agent_name: "helper-agent", parent_conversation_id: ideConvId, nesting_depth: 1, last_modified_time: "2026-11-26 03:52:00+00:00" },
+    ], [{ conversation_id: subConvId, parent_id: ideConvId }]);
+    writeTranscript(fx.brainDir, subConvId, [
+      { step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", created_at: "2026-11-26T03:51:00Z", content: "<USER_REQUEST>sub task</USER_REQUEST>" },
+      { step_index: 1, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-11-26T03:52:00Z", model: "gemini-4-neon-xhigh", input_tokens: 5_000, cache_read_tokens: 5_000, output_tokens: 200 },
+    ]);
+    const db = new DatabaseSync(path.join(convDir, `${appConvId}.db`));
+    db.exec(`
+      CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+      CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB);
+    `);
+    const insGm = db.prepare("INSERT INTO gen_metadata (idx, data) VALUES (?, ?)");
+    const insStep = db.prepare("INSERT INTO steps (idx, step_type, metadata) VALUES (?, ?, ?)");
+    const baseSec = Math.floor(Date.parse("2026-11-26T03:30:00Z") / 1000);
+    for (let i = 0; i < 6; i++) {
+      insGm.run(
+        i,
+        encodeGenMetaWithTiming({
+          uuid: `v331-step-${i}`,
+          model: "gemini-4-neon-xhigh",
+          inputTokens: 10_000 * (i + 1),
+          cacheReadTokens: 80_000,
+          outputTokens: 500,
+          ctxUsed: 90_000,
+          ctxLimit: 512_000,
+          ttftSec: i === 0 ? 8 : 2,
+          streamingSec: 5,
+        })
+      );
+      insStep.run(i, 15, encodeStep15Timestamp(1, baseSec + i * 180));
+    }
+    db.close();
+    writeTranscript(fx.brainDir, ideConvId, [
+      { step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", created_at: "2026-11-26T03:49:00Z", content: "<USER_REQUEST>IDE task in /Users/wulp/wulp-design/gemipulse</USER_REQUEST>" },
+      {
+        step_index: 1, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-11-26T03:50:00Z",
+        model: "claude-opus-5-5-high", input_tokens: 10_000, cache_read_tokens: 90_000, output_tokens: 1_000,
+        tool_calls: [{ name: "read_file", args: { Path: "/Users/wulp/wulp-design/gemipulse/README.md" } }],
+      },
+    ]);
+
+    const snapshot = loadTelemetrySnapshot({ antigravityDir: fx.antigravityDir, configDir: fx.configDir, timeZone: tz, nowMs });
+    const pools = computeQuotaPools(snapshot.allTurns, { configDir: fx.configDir, nowMs });
+    const opts = { snapshot, pools, timeZone: tz, nowMs };
+
+    // --- Session view: every KPI the drill-down renders must be non-zero, mirrored on data.session.
+    const sv = computeAnalytics({ view: "session", session: appConvId }, opts);
+    assert.equal(sv.view, "session");
+    const s = sv.session;
+    assert.equal(s.conversationId, appConvId);
+    assert.ok(s.contextUsed > 0, "contextUsed");
+    assert.equal(s.contextLimit, 512_000, "explicit gen_metadata limit wins over catalog window");
+    assert.ok(sv.stepDetails.length === 6 && sv.stepDetails.every((st) => st.limitTokens === 512_000 && st.usedTokens > 0),
+      "step drawer limit must match session limit (no 1.0M catalog fallback)");
+    assert.ok(s.contextPct > 0, "contextPct");
+    assert.ok(sv.kpi.totalTokens > 0 && sv.kpi.mainTurns === 6);
+    assert.ok(sv.kpi.cacheHitRate > 0 && sv.kpi.cacheReadTokens === 480_000);
+    assert.ok(sv.timing.activeTimeSec > 0 && sv.timing.decodeTps > 0);
+    assert.equal(sv.kpi.avgTtftSec, 3, "(8 + 2*5) / 6 = 3.00s");
+    assert.equal(s.totalTokens, sv.kpi.totalTokens);
+    assert.equal(s.mainTurns, sv.kpi.mainTurns);
+    assert.equal(s.subagentTurns, sv.kpi.subagentTurns);
+    assert.equal(s.cacheHitRate, sv.kpi.cacheHitRate);
+    assert.equal(s.cacheRate, sv.kpi.cacheHitRate);
+    assert.equal(s.cacheReadTokens, sv.kpi.cacheReadTokens);
+    assert.equal(s.activeTimeSec, sv.timing.activeTimeSec);
+    assert.equal(s.activeSec, sv.timing.activeTimeSec);
+    assert.equal(s.decodeTps, sv.timing.decodeTps);
+    assert.deepEqual(s.contextComposition, s.composition);
+    assert.ok(Array.isArray(sv.timeline) && sv.timeline.length === 6);
+    assert.equal(sv.stepDetailsTotal, 6);
+    assert.ok(["gemini", "claudeGpt"].includes(sv.activePoolId));
+    assert.equal(typeof sv.possibleAccountSwitchOrReset, "boolean");
+
+    // --- Overview: range-scoped avgTtftSec (not the single live session), activePoolId, stepDetailsTotal.
+    const ov = computeAnalytics({ view: "overview", range: "today" }, opts);
+    assert.equal(ov.kpi.avgTtftSec, 3);
+    assert.equal(ov.insights.timing.avgTtftSec, 3);
+    assert.equal(ov.stepDetailsTotal, ov.kpi.totalTurns);
+    const expectedPool = resolveModelInfo(ov.live.currentModel || "gemini-4-neon-xhigh").poolId === "claudeGpt" ? "claudeGpt" : "gemini";
+    assert.equal(ov.activePoolId, expectedPool);
+    assert.ok(ov.pools.some((p) => p.id === ov.activePoolId), "activePoolId matches a pools[].id");
+    assert.deepEqual(ov.insights.tokenBreakdown, ov.insights.tokenComposition);
+    assert.equal(ov.insights.heatmap8w.length, 56);
+    const split = ov.insights.agentSplit;
+    assert.ok(split && typeof split === "object", "insights.agentSplit present");
+
+    // IDE-only scope: TTFT 0 (transcript turn), tools/sessionCards/heatmap scoped to IDE.
+    const ovIde = computeAnalytics({ view: "overview", range: "today", clientSource: "ide" }, opts);
+    assert.equal(ovIde.kpi.avgTtftSec, 0);
+    assert.ok(ovIde.insights.tools.some((t) => t.name === "read_file"));
+    const subStep = ovIde.stepDetails.find((st) => st.convId === subConvId);
+    const rootStep = ovIde.stepDetails.find((st) => st.convId === ideConvId);
+    assert.ok(subStep && rootStep, "both root and subagent turns listed");
+    assert.equal(subStep.isSubagent, true);
+    assert.equal(subStep.rootConversationId, ideConvId);
+    assert.equal(subStep.agentName, "helper-agent");
+    assert.equal(rootStep.isSubagent, false);
+    assert.equal(ovIde.insights.sessionCards[0].subagentTurns ?? 1, 1);
+    assert.equal(ovIde.insights.sessionCards.length, 1);
+    assert.equal(ovIde.insights.sessionCards[0].conversationId, ideConvId);
+    assert.ok(ovIde.insights.sessionCards[0].workspace);
+    assert.ok("primaryModelDisplay" in ovIde.insights.sessionCards[0]);
+    const heatTok = (o) => o.insights.heatmap8w.reduce((acc, c) => acc + (c.totalTokens || 0), 0);
+    assert.ok(heatTok(ovIde) > 0 && heatTok(ovIde) < heatTok(ov), "heatmap8w respects clientSource scope");
+
+    const ovApp = computeAnalytics({ view: "overview", range: "today", clientSource: "app" }, opts);
+    assert.equal(ovApp.kpi.avgTtftSec, 3);
+    assert.ok(!ovApp.insights.tools.some((t) => t.name === "read_file"), "tools scoped away from IDE turns");
+    assert.equal(ovApp.insights.sessionCards.length, 1);
+    assert.equal(ovApp.insights.sessionCards[0].conversationId, appConvId);
+
+    // Pool scope: claudeGpt-only excludes all Gemini sqlite TTFT samples.
+    const ovClaude = computeAnalytics({ view: "overview", range: "today", pool: "claudeGpt" }, opts);
+    assert.equal(ovClaude.kpi.totalTurns, 1);
+    assert.equal(ovClaude.kpi.avgTtftSec, 0);
+
+    // Model view also carries range-scoped avgTtftSec + timing.
+    const mv = computeAnalytics({ view: "model", model: "gemini-4-neon-xhigh", range: "today" }, opts);
+    assert.equal(mv.kpi.avgTtftSec, 3);
+    assert.equal(mv.timing.avgTtftSec, 3);
+    assert.equal(mv.stepDetailsTotal, 7, "6 app turns + 1 IDE subagent turn on gemini-4-neon-xhigh");
+    assert.equal(mv.stepDetails.filter((st) => st.isSubagent).length, 1);
+  } finally {
+    fx.cleanup();
+    clearTelemetryCache();
+    resetAlertState();
+  }
+});
+
+test("v3.3.1: pet-store nested customPhrases { [packId]: { [state]: string[] } } persistence + legacy flat support", () => {
+  const fx = createTempFixture();
+  try {
+    const many = Array.from({ length: 30 }, (_, i) => `line-${i}`);
+    const saved = savePetSettings(
+      {
+        customPhrases: {
+          "gemini-neko-tan": { idle: ["  hi  ", "", "yo"], happy: "yay", junk: 5 },
+          "gemini-ichimaru": { idle: many },
+          idle: ["legacy flat"],
+          empty: { idle: [] },
+          bad: 42,
+        },
+      },
+      fx.configDir
+    );
+    const expected = {
+      "gemini-neko-tan": { idle: ["hi", "yo"], happy: ["yay"] },
+      "gemini-ichimaru": { idle: many.slice(0, 24) },
+      idle: ["legacy flat"],
+    };
+    assert.deepEqual(saved.customPhrases, expected);
+    assert.deepEqual(loadPetSettings(fx.configDir).customPhrases, expected, "round-trips through disk");
+
+    // Studio-style partial update for one pack keeps sibling packs intact.
+    const cur = loadPetSettings(fx.configDir).customPhrases;
+    savePetSettings(
+      { customPhrases: { ...cur, "gemini-neko-tan": { ...cur["gemini-neko-tan"], idle: ["new idle"] } } },
+      fx.configDir
+    );
+    const reloaded = loadPetSettings(fx.configDir).customPhrases;
+    assert.deepEqual(reloaded["gemini-neko-tan"], { idle: ["new idle"], happy: ["yay"] });
+    assert.deepEqual(reloaded["gemini-ichimaru"].idle.length, 24);
+    assert.deepEqual(DEFAULT_PET_SETTINGS.customPhrases ?? {}, {});
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test("v3.3.1: MCP HOST_ADAPT_CSS light-mode cascade fix, Markdown project tokens/cost, Brain titles from summaries DB", () => {
+  // 1. Host-adapt variables must be scoped to system mode so a user-forced light theme wins.
+  const html = buildDashboardHtml();
+  assert.ok(html.includes(':root[data-theme-mode="system"] {'), "host vars scoped to system mode");
+  assert.ok(html.includes(':root[data-theme-mode="system"][data-theme="light"]'), "system+light host vars");
+  assert.ok(!/(^|\n):root\s*\{\s*\n\s*--modal-bg:\s*var\(--color-background-primary/.test(html), "no unscoped :root host override");
+  assert.ok(html.includes("setAttribute('data-theme-mode'"), "bridge syncs data-theme-mode");
+  assert.ok(html.includes("attributeFilter: ['data-theme']"), "MutationObserver keeps data-theme-mode in sync");
+  assert.ok(!html.includes(".modal-header { cursor: default; }"), "stale .modal-header selector removed");
+  const css = fs.readFileSync(path.join(PROJECT_ROOT, "ui", "styles.css"), "utf8");
+  assert.ok(css.includes('html[data-theme="light"] {'), "light theme selector specificity (0,1,1)");
+  assert.ok(!/(^|\n)\[data-theme="light"\]\s*\{/.test(css), "no bare (0,1,0) light root block left to lose against :root");
+  const prebuilt = fs.readFileSync(path.join(PROJECT_ROOT, "plugin", "mcp", "dashboard.html"), "utf8");
+  assert.ok(prebuilt.includes(':root[data-theme-mode="system"] {'), "prebuilt dashboard.html rebuilt with cascade fix");
+  assert.ok(prebuilt.includes("version: '3.3.1'"), "prebuilt dashboard.html carries v3.3.1 appInfo");
+
+  // 2. Markdown export reads projectRankings tokens/costUsd (was always em-dash).
+  const md = buildMarkdownReport(
+    { projectRankings: [{ name: "ws-alpha", count: 3, tokens: 1_234_567, costUsd: 1.5 }] },
+    {}
+  );
+  const row = md.split("\n").find((l) => l.startsWith("| ws-alpha |"));
+  assert.ok(row, "workspace row rendered");
+  assert.ok(!row.includes("—"), `tokens/cost populated, got: ${row}`);
+
+  // 3. Brain diagnostics resolve titles from conversation_summaries.db (read-only) when no task.md.
+  const fx = createTempFixture();
+  try {
+    const sid = "ee555555-5555-4555-8555-555555555555";
+    createSummariesDb(fx.dbPath, [{ conversation_id: sid, title: "【桌面宠物】形象制作", last_modified_time: "2026-11-26 03:59:30+00:00" }]);
+    const logs = path.join(fx.brainDir, sid, ".system_generated", "logs");
+    fs.mkdirSync(logs, { recursive: true });
+    fs.writeFileSync(path.join(logs, "transcript.jsonl"), "x".repeat(2048), "utf8");
+    // Subagent with empty title -> "<agent_name> · <parent title>"
+    const sub = "ff666666-6666-4666-8666-666666666666";
+    const db2 = new DatabaseSync(fx.dbPath);
+    db2.prepare("INSERT INTO conversation_summaries (conversation_id, title, last_modified_time, agent_name, parent_conversation_id, last_user_input_time) VALUES (?, '', ?, ?, ?, ?)")
+      .run(sub, "2026-11-26 03:59:30+00:00", "opus-auditor", sid, "2026-11-26 03:59:30+00:00");
+    db2.close();
+    const subLogs = path.join(fx.brainDir, sub, ".system_generated", "logs");
+    fs.mkdirSync(subLogs, { recursive: true });
+    fs.writeFileSync(path.join(subLogs, "transcript.jsonl"), "y".repeat(1024), "utf8");
+    const before = fs.readdirSync(fx.brainDir).length;
+    const scan = scanBrainStorage({ brainDir: fx.brainDir, antigravityDir: fx.antigravityDir, thresholdBytes: 1 });
+    assert.equal(scan.ok, true);
+    assert.equal(scan.topSessions[0].title, "【桌面宠物】形象制作");
+    assert.ok(scan.topSessions.some((t) => t.title === "opus-auditor · 【桌面宠物】形象制作"), JSON.stringify(scan.topSessions.map((t) => t.title)));
+    assert.equal(fs.readdirSync(fx.brainDir).length, before, "scan is strictly read-only");
+    assert.ok(fs.existsSync(path.join(logs, "transcript.jsonl")));
+  } finally {
+    fx.cleanup();
   }
 });

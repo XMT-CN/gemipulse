@@ -183,9 +183,15 @@ function parseDurationTextMs(text) {
 
 function resolveResetAtIso(input, nowMs, defaultWindowMs) {
   if (input?.resetAt) {
-    const ms = typeof input.resetAt === "number" ? input.resetAt : Date.parse(input.resetAt);
+    let ms = typeof input.resetAt === "number" ? input.resetAt : Date.parse(input.resetAt);
     if (Number.isFinite(ms) && ms > 0) {
-      return new Date(ms).toISOString();
+      if (ms <= nowMs && Number.isFinite(defaultWindowMs) && defaultWindowMs > 0) {
+        const steps = Math.floor((nowMs - ms) / defaultWindowMs) + 1;
+        ms += steps * defaultWindowMs;
+      }
+      if (ms > nowMs) {
+        return new Date(ms).toISOString();
+      }
     }
   }
   if (typeof input?.resetInText === "string" && input.resetInText.trim()) {
@@ -640,12 +646,14 @@ function evaluateCalibratedWindow(
 
   let incrementalTokens = 0;
   let incrementalCostUsd = 0;
+  let turnsSinceAnchor = 0;
   if (!waitingForFirstTurn) {
     for (const t of poolTurns) {
       const inSpan = rolledOverFiveHour
         ? t.createdAtMs >= effectiveAnchorMs && t.createdAtMs <= nowMs
         : t.createdAtMs > effectiveAnchorMs && t.createdAtMs <= nowMs;
       if (inSpan) {
+        turnsSinceAnchor += 1;
         incrementalTokens += Math.max(0, Number(t.totalTokens) || 0);
         incrementalCostUsd += getTurnCostUsd(t, pricingTable);
       }
@@ -668,6 +676,8 @@ function evaluateCalibratedWindow(
     usedTokens: rolling.usedTokens,
     usedCostUsd: rolling.usedCostUsd,
     turns: rolling.turns,
+    turnsSinceAnchor,
+    anchoredAtRemainingPct: effectiveBaseRemaining,
     budgetTokens,
     budgetUsd: effectiveBudgetUsd,
     calibratedAt: new Date(effectiveAnchorMs).toISOString(),
@@ -1153,6 +1163,14 @@ export function evaluatePoolAlert(pool, prevState = {}, options = {}) {
   } else {
     const winCandidates = [pool?.fiveHour, pool?.weekly].filter(Boolean);
     for (const w of winCandidates) {
+      if (
+        pool?.sourceMode === "calibrated" &&
+        w.anchoredAtRemainingPct !== undefined &&
+        w.anchoredAtRemainingPct <= 1 &&
+        (w.turnsSinceAnchor ?? 0) === 0
+      ) {
+        continue;
+      }
       const candidateUsed =
         w.usedPct !== null && w.usedPct !== undefined
           ? Number(w.usedPct)
@@ -1333,6 +1351,70 @@ function attachWindowRunwaysAndTrust(poolObj, poolTurns, poolConfig, nowMs, pric
   };
 }
 
+function detectPossibleAccountSwitchOrReset(poolObj, poolTurns, poolConfig, nowMs, pricingTable) {
+  if (poolObj?.sourceMode !== "calibrated") return false;
+  const recentCutoffMs = nowMs - 15 * 60_000;
+  const windows = [
+    { winObj: poolObj.fiveHour, winCfg: poolConfig?.fiveHour },
+    { winObj: poolObj.weekly, winCfg: poolConfig?.weekly },
+  ];
+  for (const { winObj, winCfg } of windows) {
+    if (!winObj || winObj.waitingForFirstTurn) continue;
+    if (winObj.remainingPct === null || winObj.remainingPct === undefined || winObj.remainingPct > 1) {
+      continue;
+    }
+    const effAnchorMs = winObj.calibratedAt
+      ? Date.parse(winObj.calibratedAt)
+      : Date.parse(winCfg?.anchorAt || "");
+    if (!Number.isFinite(effAnchorMs)) continue;
+    const rawAnchorMs = winCfg?.anchorAt ? Date.parse(winCfg.anchorAt) : NaN;
+    const rolledOver = Number.isFinite(rawAnchorMs) && effAnchorMs > rawAnchorMs;
+    const baseRemaining = rolledOver ? 100 : clamp(winCfg?.remainingPct ?? 100, 0, 100);
+    const useTokens = winCfg?.deductBy === "tokens";
+    const budgetDenom = useTokens
+      ? Number(winObj.budgetTokens || winCfg?.budgetTokens || 0)
+      : Number(winObj.budgetUsd || winCfg?.budgetUsd || 0);
+
+    const cycleTurns = poolTurns
+      .filter((t) => {
+        const ts = Number(t?.createdAtMs);
+        return Number.isFinite(ts) && ts <= nowMs && (rolledOver ? ts >= effAnchorMs : ts > effAnchorMs);
+      })
+      .sort((a, b) => a.createdAtMs - b.createdAtMs);
+
+    if (cycleTurns.length === 0) continue;
+
+    if (baseRemaining <= 1) {
+      if (cycleTurns.some((t) => t.createdAtMs >= recentCutoffMs)) return true;
+      continue;
+    }
+
+    let runningPct = baseRemaining;
+    let hitOnePctAtMs = null;
+    let totalBurnPct = 0;
+    for (const t of cycleTurns) {
+      const deltaPct =
+        budgetDenom > 0
+          ? ((useTokens ? Math.max(0, Number(t.totalTokens) || 0) : getTurnCostUsd(t, pricingTable)) /
+              budgetDenom) *
+            100
+          : 0;
+      totalBurnPct += deltaPct;
+      if (hitOnePctAtMs !== null && t.createdAtMs >= recentCutoffMs && t.createdAtMs > hitOnePctAtMs) {
+        return true;
+      }
+      runningPct = clamp(runningPct - deltaPct, 0, 100);
+      if (hitOnePctAtMs === null && runningPct <= 1) {
+        hitOnePctAtMs = t.createdAtMs;
+      }
+    }
+    if (totalBurnPct > baseRemaining && cycleTurns.some((t) => t.createdAtMs >= recentCutoffMs)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Compute current quota status for every model pool using usage, calibrated, budget, or snapshot mode.
  */
@@ -1498,14 +1580,30 @@ export function computeQuotaPools(allTurns = [], options = {}) {
       );
     }
 
-    return attachWindowRunwaysAndTrust(poolResult, poolTurns, poolConfig, nowMs, pricingTable);
+    const withRunways = attachWindowRunwaysAndTrust(
+      poolResult,
+      poolTurns,
+      poolConfig,
+      nowMs,
+      pricingTable
+    );
+    return {
+      ...withRunways,
+      possibleAccountSwitchOrReset: detectPossibleAccountSwitchOrReset(
+        withRunways,
+        poolTurns,
+        poolConfig,
+        nowMs,
+        pricingTable
+      ),
+    };
   });
 }
 
-function measureSpanCostUsd(poolTurns, fromMs, toMs, pricingTable) {
+function measureSpanCostUsd(poolTurns, fromMs, toMs, pricingTable, inclusiveFrom = false) {
   let costUsd = 0;
   for (const t of poolTurns) {
-    if (t.createdAtMs > fromMs && t.createdAtMs <= toMs) {
+    if ((inclusiveFrom ? t.createdAtMs >= fromMs : t.createdAtMs > fromMs) && t.createdAtMs <= toMs) {
       costUsd += getTurnCostUsd(t, pricingTable);
     }
   }
@@ -1550,8 +1648,9 @@ function applyWindowCalibration(
     }
   }
 
-  // Two-point self-learning: refine budgetUsd when user recalibrates later in the same cycle.
+  // Two-point self-learning: refine budgetUsd when user recalibrates later in the same active cycle.
   if (
+    !learnCtx?.disableEmaLearn &&
     !hasUsd &&
     !hasTokens &&
     hasRem &&
@@ -1566,27 +1665,100 @@ function applyWindowCalibration(
     if (
       Number.isFinite(prevAnchorMs) &&
       Number.isFinite(prevResetMs) &&
-      anchorMs > prevAnchorMs &&
-      anchorMs < prevResetMs
+      anchorMs > prevAnchorMs
     ) {
-      const newRem = round1(clamp(Number(remCandidate), 0, 100));
-      const deltaPct = existingWin.remainingPct - newRem;
-      if (deltaPct >= 3) {
-        const deltaCostUsd = measureSpanCostUsd(
+      let effPrevAnchorMs = null;
+      let effPrevResetMs = null;
+      let effPrevRem = null;
+      let inclusiveFrom = false;
+
+      if (anchorMs < prevResetMs) {
+        effPrevAnchorMs = prevAnchorMs;
+        effPrevResetMs = prevResetMs;
+        effPrevRem = existingWin.remainingPct;
+      } else if (defaultWindowMs === FIVE_HOUR_MS) {
+        const rolled = rollForwardFiveHourWindow(
           learnCtx.poolTurns,
-          prevAnchorMs,
+          prevResetMs,
           anchorMs,
-          learnCtx.pricingTable
+          defaultWindowMs
         );
-        if (deltaCostUsd > 0) {
-          const tierBudget =
-            Number(learnCtx.tierBudgetUsd) > 0 ? Number(learnCtx.tierBudgetUsd) : existingWin.budgetUsd;
-          const observed = clamp(deltaCostUsd / (deltaPct / 100), tierBudget * 0.3, tierBudget * 3.0);
-          const prevBase =
-            existingWin.customBudgetUsd && existingWin.budgetUsd > 0 ? existingWin.budgetUsd : tierBudget;
-          next.budgetUsd = round1(prevBase * 0.5 + observed * 0.5);
-          next.customBudgetUsd = true;
-          next.deductBy = "usd";
+        if (!rolled.waitingForFirstTurn) {
+          effPrevAnchorMs = rolled.windowStartMs;
+          effPrevResetMs = rolled.resetMs;
+          effPrevRem = 100;
+          inclusiveFrom = true;
+        }
+      } else {
+        let cycleStartMs = prevResetMs;
+        let nextResetMs = prevResetMs + defaultWindowMs;
+        while (nextResetMs <= anchorMs) {
+          cycleStartMs = nextResetMs;
+          nextResetMs += defaultWindowMs;
+        }
+        effPrevAnchorMs = cycleStartMs;
+        effPrevResetMs = nextResetMs;
+        effPrevRem = 100;
+        inclusiveFrom = true;
+      }
+
+      if (
+        effPrevAnchorMs !== null &&
+        effPrevResetMs !== null &&
+        anchorMs >= effPrevAnchorMs &&
+        anchorMs < effPrevResetMs
+      ) {
+        const hasResetInput = Boolean(
+          inputWin?.resetAt ||
+          (typeof inputWin?.resetInText === "string" && inputWin.resetInText.trim()) ||
+          (inputWin?.resetIn !== undefined && inputWin?.resetIn !== null && inputWin?.resetIn !== "") ||
+          (Number.isFinite(Number(inputWin?.resetInMinutes)) &&
+            inputWin.resetInMinutes !== "" &&
+            inputWin.resetInMinutes !== null) ||
+          (inputWin?.resetInHours !== undefined &&
+            inputWin?.resetInHours !== null &&
+            inputWin?.resetInHours !== "") ||
+          (Number.isFinite(Number(inputWin?.resetInDays)) &&
+            inputWin.resetInDays !== "" &&
+            inputWin.resetInDays !== null)
+        );
+        let cycleAligned = true;
+        if (hasResetInput) {
+          const nextResetMs = Date.parse(resolveResetAtIso(inputWin, anchorMs, defaultWindowMs));
+          if (!Number.isFinite(nextResetMs) || Math.abs(nextResetMs - effPrevResetMs) > 20 * 60_000) {
+            cycleAligned = false;
+          }
+        }
+        const newRem = round1(clamp(Number(remCandidate), 0, 100));
+        if (cycleAligned && newRem < effPrevRem) {
+          const deltaPct = effPrevRem - newRem;
+          if (deltaPct >= 3) {
+            const deltaCostUsd = measureSpanCostUsd(
+              learnCtx.poolTurns,
+              effPrevAnchorMs,
+              anchorMs,
+              learnCtx.pricingTable,
+              inclusiveFrom
+            );
+            if (deltaCostUsd > 0) {
+              const tierBudget =
+                Number(learnCtx.tierBudgetUsd) > 0
+                  ? Number(learnCtx.tierBudgetUsd)
+                  : existingWin.budgetUsd;
+              const observed = clamp(
+                deltaCostUsd / (deltaPct / 100),
+                tierBudget * 0.3,
+                tierBudget * 3.0
+              );
+              const prevBase =
+                existingWin.customBudgetUsd && existingWin.budgetUsd > 0
+                  ? existingWin.budgetUsd
+                  : tierBudget;
+              next.budgetUsd = round1(prevBase * 0.5 + observed * 0.5);
+              next.customBudgetUsd = true;
+              next.deductBy = "usd";
+            }
+          }
         }
       }
     }
@@ -1732,6 +1904,33 @@ function applyPoolCalibration(poolId, existingPoolCfg, poolPayload, fallbackMode
   return poolCfg;
 }
 
+function createFreshSwitchedPoolConfig(poolId, planTier, nowMs) {
+  const defaults = DEFAULT_POOL_BUDGETS[poolId] || DEFAULT_POOL_BUDGETS.gemini;
+  const usdDefaults = getTierPoolBudgets(planTier, poolId);
+  const nowIso = new Date(nowMs).toISOString();
+  return {
+    mode: "calibrated",
+    fiveHour: {
+      budgetTokens: defaults.fiveHourBudgetTokens,
+      budgetUsd: usdDefaults.fiveHourBudgetUsd,
+      customBudgetUsd: false,
+      deductBy: "usd",
+      anchorAt: nowIso,
+      remainingPct: 100,
+      resetAt: new Date(nowMs + FIVE_HOUR_MS).toISOString(),
+    },
+    weekly: {
+      budgetTokens: defaults.weeklyBudgetTokens,
+      budgetUsd: usdDefaults.weeklyBudgetUsd,
+      customBudgetUsd: false,
+      deductBy: "usd",
+      anchorAt: nowIso,
+      remainingPct: 100,
+      resetAt: new Date(nowMs + WEEKLY_MS).toISOString(),
+    },
+  };
+}
+
 /**
  * Update and persist ~/.gemini/config/gemipulse/quota_config.json.
  */
@@ -1740,6 +1939,7 @@ export function calibrateQuota(payload = {}, options = {}) {
   ensureMigratedConfigDir(configDir);
   const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
   const config = loadQuotaConfig(configDir);
+  const isSwitchAccount = payload.switchAccount === true;
 
   const prevPlanTier = config.planTier;
   if (typeof payload.planTier === "string" && payload.planTier.trim()) {
@@ -1774,6 +1974,7 @@ export function calibrateQuota(payload = {}, options = {}) {
     planTier: config.planTier,
     poolTurns: turnsByPool ? turnsByPool[poolId] : null,
     pricingTable,
+    disableEmaLearn: isSwitchAccount,
   });
 
   let parsedOfficial = null;
@@ -1830,7 +2031,12 @@ export function calibrateQuota(payload = {}, options = {}) {
     payload.weeklyBudgetTokens !== undefined ||
     payload.weeklyBudgetUsd !== undefined;
 
-  if (payload.resetToDefault === true) {
+  if (isSwitchAccount) {
+    config.pools.gemini = createFreshSwitchedPoolConfig("gemini", config.planTier, nowMs);
+    config.pools.claudeGpt = createFreshSwitchedPoolConfig("claudeGpt", config.planTier, nowMs);
+  }
+
+  if (payload.resetToDefault === true && !isSwitchAccount) {
     const targetPoolId = payload.poolId;
     if (targetPoolId && config.pools[targetPoolId]) {
       config.pools[targetPoolId] = createDefaultPoolConfig(targetPoolId, config.planTier);

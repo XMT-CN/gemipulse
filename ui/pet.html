@@ -20,80 +20,89 @@
         </div>
       </header>
 
-      <div id="popoverLiveSummary" class="popover-live-summary">
-        <span id="popoverWorkspaceLabel" class="popover-ws gp-sensitive" title="当前工作区">--</span>
-        <span class="popover-live-metrics tabular">
-          <span id="popoverTodayLabel" class="gp-sensitive">$0.00 · 0</span>
-          <span class="popover-live-sep">·</span>
-          <span id="popoverTpsLabel" class="popover-tps">待机</span>
-        </span>
+      <div id="popoverScrollBody" class="popover-scroll-body">
+        <div id="popoverLiveSummary" class="popover-live-summary">
+          <span id="popoverWorkspaceLabel" class="popover-ws gp-sensitive" title="当前工作区">--</span>
+          <span class="popover-live-metrics tabular">
+            <span id="popoverTodayLabel" class="gp-sensitive">$0.00 · 0</span>
+            <span class="popover-live-sep">·</span>
+            <span id="popoverTpsLabel" class="popover-tps">待机</span>
+          </span>
+        </div>
+
+        <div id="popoverAlertBanner" class="popover-alert-banner hidden" role="status"></div>
+
+        <div id="accountSwitchBanner" class="account-switch-banner hidden" role="status">
+          <span class="account-switch-text">疑似已切换账号或已重置</span>
+        </div>
+
+        <div id="popoverPools" class="pool-list"></div>
+
+        <div id="quickCalBar" class="quick-cal-bar">
+          <div class="quick-cal-actions">
+            <button id="quickPasteCalBtn" class="btn-xs primary quick-paste-btn" type="button" title="读取剪贴板中的 View Usage 文本并一键校准">📋 粘贴 View Usage 校准</button>
+            <button id="switchAccountResetBtn" class="btn-xs quick-switch-btn hidden" type="button" title="重置为新账号 100% 满额起点">重置新账号(100%)</button>
+          </div>
+          <span id="quickPasteStatus" class="quick-paste-status"></span>
+        </div>
+
+        <!-- Unified 1-Screen 4-Row Quick-Calibration Form -->
+        <form id="calibrateDrawer" class="calibrate-drawer cal-drawer hidden">
+          <div class="cal-paste-wrap">
+            <textarea id="calPasteInput" class="cal-paste-input" rows="2" placeholder="在此粘贴 Antigravity View Usage 全文，松手自动识别并对齐官方额度..."></textarea>
+          </div>
+          <div class="cal-helper-row compact">
+            <span class="cal-helper-text">或手动微调官方剩余 % 与重置时间（如 3h 6m / 5d 12h）。</span>
+            <span id="calStaleBadge" class="stale-badge hidden">已超 12h</span>
+          </div>
+
+          <div class="cal-row">
+            <label class="cal-label" for="calPlanTierSelect">套餐参考</label>
+            <select id="calPlanTierSelect" class="cal-select">
+              <option value="ultra">Ultra (20x)</option>
+              <option value="pro">Pro</option>
+            </select>
+          </div>
+
+          <div class="cal-batch-grid">
+            <div class="cal-batch-head">
+              <span>额度池 / 窗口</span>
+              <span>剩余 %</span>
+              <span>重置时间</span>
+            </div>
+
+            <div class="cal-batch-row">
+              <span class="cal-batch-lbl">Gemini 5h</span>
+              <input id="calGem5hPct" class="cal-input tabular" type="number" min="0" max="100" step="0.1" value="100" aria-label="Gemini 5h 剩余百分比" />
+              <input id="calGem5hReset" class="cal-input tabular" type="text" placeholder="如 3h 6m" value="5h 0m" aria-label="Gemini 5h 重置时间" />
+            </div>
+
+            <div class="cal-batch-row">
+              <span class="cal-batch-lbl">Gemini 周</span>
+              <input id="calGem7dPct" class="cal-input tabular" type="number" min="0" max="100" step="0.1" value="100" aria-label="Gemini 周 剩余百分比" />
+              <input id="calGem7dReset" class="cal-input tabular" type="text" placeholder="如 5d 12h" value="7d 0h" aria-label="Gemini 周 重置时间" />
+            </div>
+
+            <div class="cal-batch-row">
+              <span class="cal-batch-lbl">Claude 5h</span>
+              <input id="calClaude5hPct" class="cal-input tabular" type="number" min="0" max="100" step="0.1" value="100" aria-label="Claude 5h 剩余百分比" />
+              <input id="calClaude5hReset" class="cal-input tabular" type="text" placeholder="如 2h 45m" value="5h 0m" aria-label="Claude 5h 重置时间" />
+            </div>
+
+            <div class="cal-batch-row">
+              <span class="cal-batch-lbl">Claude 周</span>
+              <input id="calClaude7dPct" class="cal-input tabular" type="number" min="0" max="100" step="0.1" value="100" aria-label="Claude 周 剩余百分比" />
+              <input id="calClaude7dReset" class="cal-input tabular" type="text" placeholder="如 5d 20h" value="7d 0h" aria-label="Claude 周 重置时间" />
+            </div>
+          </div>
+
+          <div class="cal-actions">
+            <span id="calStatus" class="cal-status"></span>
+            <button id="calResetBtn" class="btn-xs" type="button">恢复估算</button>
+            <button id="calSaveBtn" class="btn-xs primary" type="submit">对齐官方额度</button>
+          </div>
+        </form>
       </div>
-
-      <div id="popoverAlertBanner" class="popover-alert-banner hidden" role="status"></div>
-
-      <div id="popoverPools" class="pool-list"></div>
-
-      <div id="quickCalBar" class="quick-cal-bar">
-        <button id="quickPasteCalBtn" class="btn-xs primary quick-paste-btn" type="button" title="读取剪贴板中的 View Usage 文本并一键校准">📋 粘贴 View Usage 校准</button>
-        <span id="quickPasteStatus" class="quick-paste-status"></span>
-      </div>
-
-      <!-- Unified 1-Screen 4-Row Quick-Calibration Form -->
-      <form id="calibrateDrawer" class="calibrate-drawer cal-drawer hidden">
-        <div class="cal-paste-wrap">
-          <textarea id="calPasteInput" class="cal-paste-input" rows="2" placeholder="在此粘贴 Antigravity View Usage 全文，松手自动识别并对齐官方额度..."></textarea>
-        </div>
-        <div class="cal-helper-row compact">
-          <span class="cal-helper-text">或手动微调官方剩余 % 与重置时间（如 3h 6m / 5d 12h）。</span>
-          <span id="calStaleBadge" class="stale-badge hidden">已超 12h</span>
-        </div>
-
-        <div class="cal-row">
-          <label class="cal-label" for="calPlanTierSelect">套餐参考</label>
-          <select id="calPlanTierSelect" class="cal-select">
-            <option value="ultra">Ultra</option>
-            <option value="pro">Pro</option>
-          </select>
-        </div>
-
-        <div class="cal-batch-grid">
-          <div class="cal-batch-head">
-            <span>额度池 / 窗口</span>
-            <span>剩余 %</span>
-            <span>重置时间</span>
-          </div>
-
-          <div class="cal-batch-row">
-            <span class="cal-batch-lbl">Gemini 5h</span>
-            <input id="calGem5hPct" class="cal-input tabular" type="number" min="0" max="100" step="0.1" value="100" aria-label="Gemini 5h 剩余百分比" />
-            <input id="calGem5hReset" class="cal-input tabular" type="text" placeholder="如 3h 6m" value="5h 0m" aria-label="Gemini 5h 重置时间" />
-          </div>
-
-          <div class="cal-batch-row">
-            <span class="cal-batch-lbl">Gemini 周</span>
-            <input id="calGem7dPct" class="cal-input tabular" type="number" min="0" max="100" step="0.1" value="100" aria-label="Gemini 周 剩余百分比" />
-            <input id="calGem7dReset" class="cal-input tabular" type="text" placeholder="如 5d 12h" value="7d 0h" aria-label="Gemini 周 重置时间" />
-          </div>
-
-          <div class="cal-batch-row">
-            <span class="cal-batch-lbl">Claude 5h</span>
-            <input id="calClaude5hPct" class="cal-input tabular" type="number" min="0" max="100" step="0.1" value="100" aria-label="Claude 5h 剩余百分比" />
-            <input id="calClaude5hReset" class="cal-input tabular" type="text" placeholder="如 2h 45m" value="5h 0m" aria-label="Claude 5h 重置时间" />
-          </div>
-
-          <div class="cal-batch-row">
-            <span class="cal-batch-lbl">Claude 周</span>
-            <input id="calClaude7dPct" class="cal-input tabular" type="number" min="0" max="100" step="0.1" value="100" aria-label="Claude 周 剩余百分比" />
-            <input id="calClaude7dReset" class="cal-input tabular" type="text" placeholder="如 5d 20h" value="7d 0h" aria-label="Claude 周 重置时间" />
-          </div>
-        </div>
-
-        <div class="cal-actions">
-          <span id="calStatus" class="cal-status"></span>
-          <button id="calResetBtn" class="btn-xs" type="button">恢复估算</button>
-          <button id="calSaveBtn" class="btn-xs primary" type="submit">对齐官方额度</button>
-        </div>
-      </form>
 
       <div class="popover-footer-actions">
         <button id="openInsightsBtn" class="btn-xs primary" type="button">打开 GemiPulse</button>
