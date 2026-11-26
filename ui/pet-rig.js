@@ -186,7 +186,7 @@
   }
 
   // Edge-Peek & Edge-Aware Clamping state
-  let edgePeekSide = null; // 'left' | 'right' | 'bottom' | null
+  let edgePeekSide = null; // 'left' | 'right' | 'top' | 'bottom' | null
   let peekEnteredAt = 0;
   let peekHoverWakeTimer = null;
   let browserIdlePeekTimer = null;
@@ -219,7 +219,6 @@
   let lastPatImpulseAt = 0;
   let localPointerInside = false;
   let isStageHovered = false;
-  let singleClickPopoverTimer = null;
 
   // Hysteresis & Alerting state
   const hysteresisPctCache = new Map();
@@ -477,7 +476,8 @@
 
   function syncCuriousPeekState() {
     const pack = getActivePack();
-    const hasDedicatedPeek = edgePeekSide !== 'bottom' && hasPackPose(pack, 'peek');
+    const isVerticalPeek = edgePeekSide === 'bottom' || edgePeekSide === 'top';
+    const hasDedicatedPeek = !isVerticalPeek && hasPackPose(pack, 'peek');
     const curious = Boolean(edgePeekSide) && isCuriousTelemetryMood(liveMood);
     els.petStage.classList.toggle('is-curious-peek', curious);
     const sig = `${edgePeekSide || ''}|${curious ? 1 : 0}|${hasDedicatedPeek ? 1 : 0}`;
@@ -492,6 +492,8 @@
         document.body.style.setProperty('--browser-peek-nudge-x', hasDedicatedPeek ? '0px' : (curious ? '0px' : '-8px'));
       } else if (edgePeekSide === 'bottom') {
         document.body.style.setProperty('--browser-peek-nudge-y', curious ? '-8px' : '0px');
+      } else if (edgePeekSide === 'top') {
+        document.body.style.setProperty('--browser-peek-nudge-y', curious ? '8px' : '0px');
       }
     }
   }
@@ -499,9 +501,10 @@
   function applyEffectiveMood() {
     if (edgePeekSide && !isDraggingNative) {
       const pack = getActivePack();
-      const hasDedicatedPeek = edgePeekSide !== 'bottom' && hasPackPose(pack, 'peek');
+      const isVerticalPeek = edgePeekSide === 'bottom' || edgePeekSide === 'top';
+      const hasDedicatedPeek = !isVerticalPeek && hasPackPose(pack, 'peek');
       els.petStage.classList.toggle('is-fallback-peek', !hasDedicatedPeek);
-      const peekPose = edgePeekSide === 'bottom' ? 'idle' : 'peek';
+      const peekPose = isVerticalPeek ? 'idle' : 'peek';
       els.petStage.dataset.mood = isCuriousTelemetryMood(liveMood) ? liveMood : 'peek';
       activeSkinCtrl?.setState?.(peekPose);
       if (edgePeekSide === 'left') {
@@ -1075,6 +1078,15 @@
           y: Math.round(stageBox.top + 4),
           width: w,
           height: Math.max(48, Math.round(stageBox.height - 6)),
+        });
+      } else if (edgePeekSide === 'top') {
+        const h = Math.max(76, Math.round(stageBox.height * 0.6));
+        const insetLeft = Math.round(stageBox.width * 0.08);
+        rects.push({
+          x: Math.round(stageBox.left + insetLeft),
+          y: Math.round(stageBox.bottom - h),
+          width: Math.max(56, Math.round(stageBox.width - insetLeft * 2)),
+          height: h,
         });
       } else {
         const insetLeft = Math.round(stageBox.width * 0.08);
@@ -1986,7 +1998,7 @@
 
   function applyEdgePeekVisualState(side, phase = 'peeking') {
     clearPeekHoverWakeTimer();
-    const validSide = (side === 'left' || side === 'right' || side === 'bottom') ? side : null;
+    const validSide = (side === 'left' || side === 'right' || side === 'top' || side === 'bottom') ? side : null;
 
     if (validSide) {
       const wasPopoverOpen = popoverOpen;
@@ -2058,7 +2070,7 @@
   }
 
   function enterEdgePeek(side = 'right') {
-    const normSide = (side === 'left' || side === 'bottom' || side === 'right') ? side : 'right';
+    const normSide = (side === 'left' || side === 'top' || side === 'bottom' || side === 'right') ? side : 'right';
     if (popoverOpen) {
       popoverOpen = false;
       els.quotaPopover.classList.add('hidden');
@@ -2147,6 +2159,7 @@
     menu.className = 'browser-context-menu';
     const items = [
       { label: '打开 GemiPulse', fn: () => openModal({ subview: 'insights' }) },
+      { label: popoverOpen ? '收起实时额度小窗' : '查看实时额度小窗', fn: () => setPopoverOpen(!popoverOpen) },
       { label: '投喂香蕉星糖', fn: () => triggerFeedTreat() },
       {
         label: edgePeekSide ? '从屏幕边探出' : '躲进屏幕边探头',
@@ -2216,8 +2229,6 @@
   window.__agyNativeDrag = (phase, impactSpeed = 0) => {
     if (phase === 'start') {
       isDraggingNative = true;
-      clearTimeout(singleClickPopoverTimer);
-      singleClickPopoverTimer = null;
       clearNativeWalkWatchdog();
       walkDir = 0;
       els.petStage.classList.remove('is-walking');
@@ -2382,6 +2393,7 @@
   };
 
   window.__agyPetSetPopover = (open) => setPopoverOpen(Boolean(open));
+  window.__agyPetTogglePopover = () => setPopoverOpen(!popoverOpen);
   window.__agyPetCollapsePopover = () => {
     setPopoverOpen(false);
     hideSpeechBubble();
@@ -2744,7 +2756,7 @@
     resetIdlePeekTimer();
   });
 
-  // Click / Interactive Card Toggle / Edge-Peek Pop-Out / Multi-Poke (>=5 clicks within 2.2s -> Dizzy!) / Double-Click Modal Disambiguation
+  // Click / Edge-Peek Pop-Out / Multi-Poke (>=5 clicks within 2.2s -> Dizzy!) / Double-Click Modal Disambiguation
   els.petStage.addEventListener('click', (e) => {
     if (suppressNextClick) return;
     if (e.target.closest('#petTreatBtn')) return;
@@ -2757,10 +2769,6 @@
     noteUserInteraction();
 
     // Cancel pending 2-click modal toggle if user continues rapid-poking (3rd+ click)
-    if (e.detail >= 2) {
-      clearTimeout(singleClickPopoverTimer);
-      singleClickPopoverTimer = null;
-    }
     if (e.detail >= 3) {
       clearTimeout(dblClickTimer);
       dblClickTimer = null;
@@ -2774,8 +2782,6 @@
 
     if (pokeClickTimes.length >= 5) {
       pokeClickTimes.length = 0;
-      clearTimeout(singleClickPopoverTimer);
-      singleClickPopoverTimer = null;
       if (popoverOpen) setPopoverOpen(false);
       triggerDizzy();
       return;
@@ -2786,31 +2792,16 @@
       return;
     }
 
-    // Immediate snappy close when popover is already open (0ms, no poke lag)
-    if (popoverOpen && e.detail <= 1) {
-      clearTimeout(singleClickPopoverTimer);
-      singleClickPopoverTimer = null;
+    // Close popover if open so it doesn't cover the pet's poke reaction bubble, then poke!
+    if (popoverOpen) {
       setPopoverOpen(false);
-      return;
     }
-
-    triggerPoke(false);
-    if (e.detail <= 1) {
-      clearTimeout(singleClickPopoverTimer);
-      singleClickPopoverTimer = setTimeout(() => {
-        singleClickPopoverTimer = null;
-        if (!isDraggingNative && !edgePeekSide && interactionOverride !== 'dizzy') {
-          setPopoverOpen(!popoverOpen);
-        }
-      }, 210);
-    }
+    triggerPoke(true);
   });
 
   els.petStage.addEventListener('dblclick', (e) => {
     if (e.target.closest('#petTreatBtn')) return;
     e.preventDefault();
-    clearTimeout(singleClickPopoverTimer);
-    singleClickPopoverTimer = null;
     if (edgePeekSide) {
       exitEdgePeek('dblclick');
       return;
@@ -2821,7 +2812,7 @@
       if (interactionOverride === 'dizzy') return;
       hideSpeechBubble();
       toggleModal({ subview: 'insights' });
-    }, 150);
+    }, 180);
   });
 
   document.addEventListener('contextmenu', (e) => {

@@ -3055,7 +3055,7 @@ html[data-theme="light"] .step-anom-badge.purple {
 }
 
 .cal-grid-3 {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: minmax(198px, 1.45fr) minmax(0, 1fr) minmax(0, 1fr);
 }
 
 .cal-grid-4 {
@@ -3094,28 +3094,56 @@ html[data-theme="light"] .step-anom-badge.purple {
 }
 
 .cal-tier-seg {
-  display: grid;
-  grid-template-columns: repeat(2, 1fr);
+  display: inline-flex;
+  align-items: center;
   gap: 2px;
   padding: 2px;
-  border-radius: 6px;
+  border-radius: 8px;
   background: var(--surface-pill);
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--border-soft);
+  width: fit-content;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 
 .cal-tier-btn {
-  height: 20px;
+  flex: 1 0 auto;
+  height: 22px;
+  padding: 0 10px;
   border: none;
-  border-radius: 4px;
+  border-radius: 6px;
   background: transparent;
   color: var(--text-muted);
-  font-size: 0.9em;
+  font-size: 0.84em;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
   cursor: pointer;
+  transition: background 140ms ease, color 140ms ease, box-shadow 140ms ease;
+}
+
+.cal-tier-btn:hover:not(.active) {
+  color: var(--text-primary);
+  background: var(--surface-hover);
 }
 
 .cal-tier-btn.active {
   background: var(--indigo-fill);
   color: #ffffff;
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(79, 70, 229, 0.28);
+}
+
+.cal-field .cal-tier-seg {
+  width: 100%;
+  height: 26px;
+}
+
+.cal-field .cal-tier-btn {
+  flex: 1 1 0;
+  height: 20px;
+  padding: 0 7px;
+  font-size: 0.92em;
 }
 
 .cal-custom-toggle {
@@ -3459,12 +3487,24 @@ html[data-theme="light"] .acct-switch-banner {
 .switch-acct-controls {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   flex-wrap: wrap;
 }
 
 .compact-tier-seg {
-  min-width: 126px;
+  min-width: 0;
+  height: 28px;
+}
+
+.compact-tier-seg .cal-tier-btn {
+  height: 22px;
+  padding: 0 10px;
+}
+
+.switch-acct-btn {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 8px;
 }
 
 /* Tab 2 Compact Filter Bar (No 600px dead gap in Wide mode) */
@@ -4668,6 +4708,10 @@ body.is-edge-peeking[data-peek-side="bottom"] .control-bar:not(.pill-hidden) {
   transform: translate3d(var(--pill-shift-x, 0px), 48px, 0);
 }
 
+body.is-edge-peeking[data-peek-side="top"] .control-bar:not(.pill-hidden) {
+  transform: translate3d(var(--pill-shift-x, 0px), calc(158px * var(--pet-scale)), 0);
+}
+
 body.is-edge-peeking .pet-hd-spark,
 body.is-edge-peeking .pet-orbit-star,
 body.is-edge-peeking .pet-hd-halo,
@@ -4735,6 +4779,11 @@ body.is-edge-peeking[data-peek-side="bottom"] .pet-stage .pet-skin-host {
   transform: translateY(36%);
 }
 
+body.is-edge-peeking[data-peek-side="top"] .pet-stage .pet-skin-host {
+  transform-origin: 50% 50%;
+  transform: rotate(180deg);
+}
+
 /* Standalone Browser Preview Edge Docking (when not inside macOS NSPanel) */
 body.is-browser-edge-peeking .control-bar:not(.pill-hidden) {
   align-self: center;
@@ -4756,7 +4805,8 @@ body.is-browser-edge-peeking[data-peek-side="left"] .pet-stage {
   transform: translate3d(var(--browser-peek-nudge-x, -8px), 0, 0);
 }
 
-body.is-browser-edge-peeking[data-peek-side="bottom"] .pet-stage {
+body.is-browser-edge-peeking[data-peek-side="bottom"] .pet-stage,
+body.is-browser-edge-peeking[data-peek-side="top"] .pet-stage {
   transform: translate3d(0, var(--browser-peek-nudge-y, 0px), 0);
 }
 
@@ -4848,17 +4898,23 @@ body.is-browser-edge-peeking[data-peek-side="bottom"] .pet-stage {
 
 .pet-hd-halo {
   position: absolute;
-  left: 50%;
-  top: 50%;
+  inset: 0;
+  margin: auto;
   z-index: 0;
   width: 82%;
   height: 82%;
   border-radius: 50%;
   border: 1.5px dashed color-mix(in srgb, var(--pet-accent, #6366f1) 72%, transparent);
-  transform: translate(-50%, -50%) scale(0.92);
+  transform: scale(0.92);
+  transform-origin: 50% 50%;
   opacity: 0;
   pointer-events: none;
   transition: opacity 220ms ease, border-color 220ms ease, box-shadow 220ms ease;
+}
+
+.pet-hd-rig.is-img-loading .pet-hd-halo {
+  opacity: 0 !important;
+  animation: none !important;
 }
 
 /* 3D Orbiting Swarm Companion Stars (z-index: 1 behind character, 4 in front) */
@@ -5130,13 +5186,13 @@ body.is-browser-edge-peeking[data-peek-side="bottom"] .pet-stage {
 
 /* --- Non-Fighting AmbientFX Keyframes --- */
 @keyframes gpHaloSpin {
-  from { transform: translate(-50%, -50%) rotate(0deg); }
-  to { transform: translate(-50%, -50%) rotate(360deg); }
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
 }
 
 @keyframes gpBurnPulse {
-  0%, 100% { transform: translate(-50%, -50%) scale(0.92); opacity: 0.82; }
-  50% { transform: translate(-50%, -50%) scale(1.03); opacity: 1; }
+  0%, 100% { transform: scale(0.92); opacity: 0.82; }
+  50% { transform: scale(1.03); opacity: 1; }
 }
 
 @keyframes gpSparkFloat {
@@ -6329,11 +6385,11 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
             </div>
             <div class="switch-acct-controls">
               <div id="switchPlanTierSeg" class="cal-tier-seg compact-tier-seg" role="group" aria-label="新账号套餐">
-                <button class="cal-tier-btn active" type="button" data-tier="ultra">Ultra (20x)</button>
-                <button class="cal-tier-btn" type="button" data-tier="ultra5x">Ultra (5x)</button>
+                <button class="cal-tier-btn active" type="button" data-tier="ultra">Ultra 20x</button>
+                <button class="cal-tier-btn" type="button" data-tier="ultra5x">Ultra 5x</button>
                 <button class="cal-tier-btn" type="button" data-tier="pro">Pro</button>
               </div>
-              <button id="switchAccountBtn" class="btn-xs primary" type="button">切换账号 / 重置锚点</button>
+              <button id="switchAccountBtn" class="btn-xs primary switch-acct-btn" type="button">切换账号 / 重置锚点</button>
             </div>
           </div>
           <div id="switchAccountStatus" class="cal-status"></div>
@@ -6378,8 +6434,8 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
               <div class="cal-field">
                 <span>套餐档位</span>
                 <div id="mCalPlanTierSeg" class="cal-tier-seg" role="group" aria-label="套餐档位">
-                  <button class="cal-tier-btn active" type="button" data-tier="ultra">Ultra (20x)</button>
-                  <button class="cal-tier-btn" type="button" data-tier="ultra5x">Ultra (5x)</button>
+                  <button class="cal-tier-btn active" type="button" data-tier="ultra">Ultra 20x</button>
+                  <button class="cal-tier-btn" type="button" data-tier="ultra5x">Ultra 5x</button>
                   <button class="cal-tier-btn" type="button" data-tier="pro">Pro</button>
                 </div>
               </div>
@@ -9501,7 +9557,15 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     document.addEventListener('visibilitychange', onVisibilityOrSuspend);
     window.addEventListener('agy:suspend-change', onVisibilityOrSuspend);
 
+    rig.classList.add('is-img-loading');
+    const clearImgLoading = () => {
+      if (!destroyed) rig.classList.remove('is-img-loading');
+    };
+    img.onload = clearImgLoading;
     img.src = currentSrc;
+    if (img.complete && img.naturalWidth > 0) {
+      clearImgLoading();
+    }
     img.onerror = () => {
       const idleSrc = pickImageSrc(pack, 'idle');
       if (!triedFallbackIdle && idleSrc && idleSrc !== img.src) {
@@ -9510,6 +9574,7 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
         img.src = idleSrc;
         return;
       }
+      clearImgLoading();
       clearTimers();
       flipWrap.innerHTML = getGeminiStarFallbackSvg(pack?.accentColor);
     };

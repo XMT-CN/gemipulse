@@ -1074,7 +1074,15 @@
     document.addEventListener('visibilitychange', onVisibilityOrSuspend);
     window.addEventListener('agy:suspend-change', onVisibilityOrSuspend);
 
+    rig.classList.add('is-img-loading');
+    const clearImgLoading = () => {
+      if (!destroyed) rig.classList.remove('is-img-loading');
+    };
+    img.onload = clearImgLoading;
     img.src = currentSrc;
+    if (img.complete && img.naturalWidth > 0) {
+      clearImgLoading();
+    }
     img.onerror = () => {
       const idleSrc = pickImageSrc(pack, 'idle');
       if (!triedFallbackIdle && idleSrc && idleSrc !== img.src) {
@@ -1083,6 +1091,7 @@
         img.src = idleSrc;
         return;
       }
+      clearImgLoading();
       clearTimers();
       flipWrap.innerHTML = getGeminiStarFallbackSvg(pack?.accentColor);
     };

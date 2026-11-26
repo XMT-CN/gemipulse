@@ -861,6 +861,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
     private func buildSharedActionItems(into menu: NSMenu, includeConfigDir: Bool) {
         menu.addItem(makeMenuItem("打开 GemiPulse", action: #selector(handleOpenOverview)))
+        let popoverItem = makeMenuItem(
+            (petPanel?.isPopoverExpanded ?? false) ? "收起实时额度小窗" : "查看实时额度小窗",
+            action: #selector(handleTogglePopover)
+        )
+        popoverItem.state = (petPanel?.isPopoverExpanded ?? false) ? .on : .off
+        menu.addItem(popoverItem)
         menu.addItem(makeMenuItem("投喂香蕉星糖", action: #selector(handleFeedTreat)))
         let peekItem = makeMenuItem("躲进屏幕边探头", action: #selector(triggerEdgePeekNow))
         peekItem.state = (edgePeekSide != nil || isApproachingEdgePeek) ? .on : .off
@@ -1080,33 +1086,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         let spriteRect = currentSpriteScreenRect(forFrame: candidateFrame)
         let screen = preferredScreen(forPoint: NSPoint(x: spriteRect.midX, y: spriteRect.midY))
 
-        // Issue #4B: Drag-into-bezel immediate snap (when popover is closed)
+        // Issue #4B: Drag-into-bezel immediate snap for all 4 edges (left / right / top / bottom)
         if !petPanel.isPopoverExpanded, let sf = screen?.frame, let vf = screen?.visibleFrame {
             let pushLeft = sf.minX - spriteRect.minX
             let pushRight = spriteRect.maxX - sf.maxX
             let pushBottom = vf.minY - spriteRect.minY
+            let pushTop = spriteRect.maxY - vf.maxY
             let nearLeft = (spriteRect.midX - sf.minX) <= LayoutConst.bezelPeekCenterNearEdge && vx <= 60
             let nearRight = (sf.maxX - spriteRect.midX) <= LayoutConst.bezelPeekCenterNearEdge && vx >= -60
+            let nearTop = (vf.maxY - spriteRect.midY) <= LayoutConst.bezelPeekCenterNearEdge && vy >= -60
 
+            var candidates: [(side: String, score: CGFloat)] = []
             if pushLeft >= LayoutConst.bezelPeekDragThreshold || nearLeft {
-                if isPetLoaded {
-                    petWebView.evaluateJavaScript("window.__agyNativeDrag?.('end', 220)", completionHandler: nil)
-                }
-                enterEdgePeekImmediatelyOrSlide(side: "left", on: screen)
-                return
+                candidates.append(("left", max(pushLeft, LayoutConst.bezelPeekCenterNearEdge - (spriteRect.midX - sf.minX))))
             }
             if pushRight >= LayoutConst.bezelPeekDragThreshold || nearRight {
-                if isPetLoaded {
-                    petWebView.evaluateJavaScript("window.__agyNativeDrag?.('end', 220)", completionHandler: nil)
-                }
-                enterEdgePeekImmediatelyOrSlide(side: "right", on: screen)
-                return
+                candidates.append(("right", max(pushRight, LayoutConst.bezelPeekCenterNearEdge - (sf.maxX - spriteRect.midX))))
             }
             if pushBottom >= LayoutConst.bezelPeekDragThreshold && vy <= 40 {
+                candidates.append(("bottom", pushBottom))
+            }
+            if (pushTop >= LayoutConst.bezelPeekDragThreshold || nearTop) && vy >= -40 {
+                candidates.append(("top", max(pushTop, LayoutConst.bezelPeekCenterNearEdge - (vf.maxY - spriteRect.midY))))
+            }
+
+            if let best = candidates.max(by: { $0.score < $1.score }) {
                 if isPetLoaded {
                     petWebView.evaluateJavaScript("window.__agyNativeDrag?.('end', 220)", completionHandler: nil)
                 }
-                enterEdgePeekImmediatelyOrSlide(side: "bottom", on: screen)
+                enterEdgePeekImmediatelyOrSlide(side: best.side, on: screen)
                 return
             }
         }
@@ -1333,7 +1341,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         let leftBound = allowBezelPush > 0 ? (sf.minX - sp.minX - allowBezelPush) : (vf.minX - sp.minX)
         let rightBound = allowBezelPush > 0 ? (sf.maxX - sp.maxX + allowBezelPush) : (vf.maxX - sp.maxX)
         let bottomBound = vf.minY - sp.minY - allowBezelPush
-        let topBound = max(bottomBound, vf.maxY - sp.maxY)
+        let topBound = max(bottomBound, vf.maxY - sp.maxY + allowBezelPush)
 
         result.origin.x = min(max(result.origin.x, leftBound), max(leftBound, rightBound))
         result.origin.y = min(max(result.origin.y, bottomBound), topBound)
@@ -2059,9 +2067,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         }
         let spriteRect = currentSpriteScreenRect()
         let screen = preferredScreen(forPoint: NSPoint(x: spriteRect.midX, y: spriteRect.midY))
-        let sf = screen?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let nearestSide = (spriteRect.midX - sf.minX <= sf.maxX - spriteRect.midX) ? "left" : "right"
+        let nearestSide = nearestPeekSide(for: spriteRect, on: screen)
         startApproachAndEnterEdgePeek(side: nearestSide)
+    }
+
+    private func nearestPeekSide(for spriteRect: NSRect, on screen: NSScreen?) -> String {
+        let sf = screen?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let vf = screen?.visibleFrame ?? sf
+        let distances: [(side: String, dist: CGFloat)] = [
+            ("left", max(0, spriteRect.minX - sf.minX)),
+            ("right", max(0, sf.maxX - spriteRect.maxX)),
+            ("bottom", max(0, spriteRect.minY - vf.minY)),
+            ("top", max(0, vf.maxY - spriteRect.maxY)),
+        ]
+        return distances.min(by: { $0.dist < $1.dist })?.side ?? "right"
     }
 
     private func flushInsideScreenOrigin(for side: String, size: NSSize, on screen: NSScreen, inset: CGFloat = 0) -> NSPoint {
@@ -2082,6 +2101,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             let maxX = max(minX, vf.maxX - sp.maxX - 8)
             out.x = min(max(out.x, minX), maxX)
             out.y = vf.minY - sp.minY + inset
+        case "top":
+            let minX = vf.minX - sp.minX + 8
+            let maxX = max(minX, vf.maxX - sp.maxX - 8)
+            out.x = min(max(out.x, minX), maxX)
+            out.y = vf.maxY - sp.maxY - inset
         default:
             break
         }
@@ -2128,6 +2152,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             let maxX = max(minX, vf.maxX - sp.maxX - 12.0)
             let clampedX = min(max(petPanel.frame.origin.x, minX), maxX)
             return NSPoint(x: round(clampedX), y: round(vf.minY - 4.0 + curiousNudge))
+
+        case "top":
+            let minX = vf.minX - sp.minX + 12.0
+            let maxX = max(minX, vf.maxX - sp.maxX - 12.0)
+            let clampedX = min(max(petPanel.frame.origin.x, minX), maxX)
+            let stageH = 158.0 * s
+            let headBottomInPanel = max(0.0, stageH - sp.maxY)
+            let visiblePts = 68.0 * s + curiousNudge
+            return NSPoint(x: round(clampedX), y: round(vf.maxY - visiblePts - headBottomInPanel))
 
         default:
             return petPanel.frame.origin
@@ -2186,7 +2219,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     }
 
     private func enterEdgePeekImmediatelyOrSlide(side: String, on maybeScreen: NSScreen?) {
-        let normSide = ["left", "right", "bottom"].contains(side) ? side : "right"
+        let normSide = ["left", "right", "top", "bottom"].contains(side) ? side : "right"
         stopRoamTimers()
         stopThrowPhysics(notifyLanded: false)
         edgePeekIdleTimer?.invalidate()
@@ -2213,7 +2246,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     }
 
     private func startApproachAndEnterEdgePeek(side: String) {
-        let normSide = ["left", "right", "bottom"].contains(side) ? side : "right"
+        let normSide = ["left", "right", "top", "bottom"].contains(side) ? side : "right"
         guard !shouldSuspendPetActivity else { return }
         collapsePetPopoverAtomically()
         stopRoamTimers()
@@ -2227,8 +2260,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         let spriteRect = currentSpriteScreenRect()
         guard let screen = preferredScreen(forPoint: NSPoint(x: spriteRect.midX, y: spriteRect.midY)) else { return }
 
-        if normSide == "bottom" {
-            enterEdgePeekImmediatelyOrSlide(side: "bottom", on: screen)
+        if normSide == "bottom" || normSide == "top" {
+            enterEdgePeekImmediatelyOrSlide(side: normSide, on: screen)
             return
         }
 
@@ -2395,8 +2428,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         }
         let spriteRect = currentSpriteScreenRect()
         let screen = preferredScreen(forPoint: NSPoint(x: spriteRect.midX, y: spriteRect.midY))
-        let sf = screen?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let side = (spriteRect.midX - sf.minX <= sf.maxX - spriteRect.midX) ? "left" : "right"
+        let side = nearestPeekSide(for: spriteRect, on: screen)
         startApproachAndEnterEdgePeek(side: side)
     }
 
@@ -2796,6 +2828,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
     @objc private func handleOpenOverview() {
         openModal(view: "overview", model: nil, subview: "insights")
+    }
+
+    @objc private func handleTogglePopover() {
+        if edgePeekSide != nil || isApproachingEdgePeek {
+            exitEdgePeek(animated: false)
+        }
+        if !petPanel.isVisible {
+            petPanel.orderFrontRegardless()
+            isPetPanelOccluded = false
+            syncActivitySuspensionState()
+        }
+        if isPetLoaded {
+            petWebView.evaluateJavaScript("window.__agyPetTogglePopover?.()", completionHandler: nil)
+        }
     }
 
     @objc private func handleFeedTreat() {
