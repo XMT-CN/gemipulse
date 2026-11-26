@@ -37,7 +37,7 @@ gemipulse/
 ├── ui/          # GemiPulse 面板/浮窗界面、Pet Studio、十字准星交互图表与弹簧物理动画引擎
 ├── macos/       # Swift AppKit + WebKit 单文件悬浮窗源码与 build-helper.sh
 ├── plugin/      # Antigravity Sidecar (sidecars/gemipulse/)、内嵌 bin/gemipulse-pet、MCP App 与 Skill
-├── pets/        # 内置 Gemini 酱宠物包 (gemini-neko-tan, gemini-ichimaru)
+├── pets/        # 内置 Gemini 酱宠物包 (gemini-neko-tan, gemini-ichimaru, gemini-neko-pixel, gemini-ichimaru-pixel)
 ├── scripts/     # install.sh, uninstall.sh, launch-pet.sh
 ├── docs/        # CUSTOM_PETS.md (Pet Pack 多姿态规范)
 ├── examples/    # 开箱即用的自定义宠物包示例

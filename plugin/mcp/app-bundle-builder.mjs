@@ -33,8 +33,10 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
 `;
 
 const FALLBACK_PACK_META = [
-  { id: "gemini-neko-tan", name: "双子猫娘 · 胖次狐Q版", accentColor: "#8b5cf6", description: "胖次狐系蓝紫粉渐变异瞳双子猫娘 Q 版伴侣，配四芒星发饰、蓬松猫尾与 Nano Banana 香蕉画笔调色盘", builtin: true },
-  { id: "gemini-ichimaru", name: "星瞳呆毛 · Ichimaru Q版", accentColor: "#38bdf8", description: "日推爆款 Ichimaru 系银白短发双呆毛星瞳 Q 版伴侣，左眼巨型四芒星随状态闪耀变色，配谷歌四色十字星项链、红黑条纹发卡与全 18 姿态零跳变动作包。", builtin: true },
+  { id: "gemini-neko-tan", name: "双子猫娘 · 胖次狐Q版", accentColor: "#8b5cf6", description: "胖次狐系蓝紫粉渐变异瞳双子猫娘 Q 版伴侣，配四芒星发饰、蓬松猫尾与 Nano Banana 香蕉画笔调色盘", builtin: true, pixelated: false },
+  { id: "gemini-ichimaru", name: "星瞳呆毛 · Ichimaru Q版", accentColor: "#38bdf8", description: "日推爆款 Ichimaru 系银白短发双呆毛星瞳 Q 版伴侣，左眼巨型四芒星随状态闪耀变色，配谷歌四色十字星项链、红黑条纹发卡与全 18 姿态零跳变动作包。", builtin: true, pixelated: false },
+  { id: "gemini-neko-pixel", name: "像素猫娘 · 胖次狐像素版", accentColor: "#a855f7", description: "胖次狐系双子猫娘 32-bit 复古点阵像素风伴侣：蓝紫粉渐变异瞳猫娘化身锐利网格像素精灵，支持原生 nearest-neighbor 清晰渲染与全 18 姿态零跳变动作包。", builtin: true, pixelated: true },
+  { id: "gemini-ichimaru-pixel", name: "像素星瞳 · Ichimaru 像素版", accentColor: "#0ea5e9", description: "致敬 Ichimaru (@iiiichimarU_03) 经典星瞳呆毛设定的 32-bit 复古像素版桌面伴侣：银白短发双悬浮呆毛、巨型四角星异瞳与四色星项链精确落格，原生锐利像素渲染。", builtin: true, pixelated: true },
 ];
 
 function buildEmbeddedPetsData(petsDir = PETS_DIR) {
@@ -72,6 +74,7 @@ function buildEmbeddedPetsData(petsDir = PETS_DIR) {
       id: manifest?.id || meta.id,
       name: manifest?.name || meta.name,
       type: manifest?.type || "states",
+      pixelated: Boolean(manifest?.pixelated ?? meta.pixelated),
       builtin: meta.builtin ?? fs.existsSync(builtinPackDir),
       accentColor: manifest?.accentColor || meta.accentColor,
       description: manifest?.description || meta.description,

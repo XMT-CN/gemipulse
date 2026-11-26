@@ -51,6 +51,24 @@
       accentColor: '#38bdf8',
       description: '日推爆款 Ichimaru 系银白短发双呆毛星瞳 Q 版伴侣，左眼巨型四芒星随状态闪耀变色，配谷歌四色十字星项链、红黑条纹发卡与全 18 姿态零跳变动作包。',
     },
+    {
+      id: 'gemini-neko-pixel',
+      name: '像素猫娘 · 胖次狐像素版',
+      type: 'states',
+      pixelated: true,
+      builtin: true,
+      accentColor: '#a855f7',
+      description: '胖次狐系双子猫娘 32-bit 复古点阵像素风伴侣：蓝紫粉渐变异瞳猫娘化身锐利网格像素精灵，支持原生 nearest-neighbor 清晰渲染与全 18 姿态零跳变动作包。',
+    },
+    {
+      id: 'gemini-ichimaru-pixel',
+      name: '像素星瞳 · Ichimaru 像素版',
+      type: 'states',
+      pixelated: true,
+      builtin: true,
+      accentColor: '#0ea5e9',
+      description: '致敬 Ichimaru (@iiiichimarU_03) 经典星瞳呆毛设定的 32-bit 复古像素版桌面伴侣：银白短发双悬浮呆毛、巨型四角星异瞳与四色星项链精确落格，原生锐利像素渲染。',
+    },
   ];
   const DEFAULTS = {
     activePetId: 'gemini-neko-tan',
@@ -121,6 +139,7 @@
       const img = h('img', 'skin-preview-img');
       img.src = pet.previewUrl;
       img.alt = pet.name || pet.id;
+      if (pet.pixelated) img.style.imageRendering = 'pixelated';
       img.onerror = () => {
         box.textContent = '';
         box.appendChild(makeFallbackSvg(pet.accentColor));
@@ -250,7 +269,8 @@
       const preview = h('div', 'skin-preview');
       renderPreviewInto(preview, pet);
       const top = h('div', 'skin-card-top');
-      top.append(h('span', 'skin-name', pet.name || pet.id), h('span', 'skin-type-badge', TYPE_LABELS[pet.type] || '自定义'));
+      const typeBadge = pet.pixelated ? '像素多状态' : (TYPE_LABELS[pet.type] || '自定义');
+      top.append(h('span', 'skin-name', pet.name || pet.id), h('span', 'skin-type-badge', typeBadge));
       const desc = h('div', 'skin-desc', pet.description || (pet.author ? `作者: ${pet.author}` : '自定义星灵'));
       const actions = h('div', 'skin-actions');
       const useBtn = Object.assign(

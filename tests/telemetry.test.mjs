@@ -2203,10 +2203,19 @@ test("MCP server get_pet_studio and save_pet_settings support read-write desktop
     const sc1 = studio1.result?.structuredContent;
     assert.equal(sc1.ok, true);
     assert.equal(sc1.mcpSandbox, undefined);
-    assert.ok(Array.isArray(sc1.pets) && sc1.pets.length === 2);
+    assert.ok(Array.isArray(sc1.pets) && sc1.pets.length === 4);
     const petIds = sc1.pets.map((p) => p.id).sort();
-    assert.deepEqual(petIds, ["gemini-ichimaru", "gemini-neko-tan"]);
+    assert.deepEqual(petIds, [
+      "gemini-ichimaru",
+      "gemini-ichimaru-pixel",
+      "gemini-neko-pixel",
+      "gemini-neko-tan",
+    ]);
     assert.ok(sc1.pets.every((p) => p.builtin === true));
+    assert.equal(sc1.pets.find((p) => p.id === "gemini-neko-pixel")?.pixelated, true);
+    assert.equal(sc1.pets.find((p) => p.id === "gemini-ichimaru-pixel")?.pixelated, true);
+    assert.equal(sc1.pets.find((p) => p.id === "gemini-neko-tan")?.pixelated, false);
+    assert.equal(sc1.pets.find((p) => p.id === "gemini-ichimaru")?.pixelated, false);
     assert.equal(sc1.settings.desktopPetEnabled, true);
 
     const saveFalse = await rpc(3, "tools/call", {
@@ -2303,22 +2312,35 @@ test("v3.2: zero legacy brand strings and version 3.2.0 across metadata, skills,
   const ichimaruPet = JSON.parse(
     fs.readFileSync(path.join(PROJECT_ROOT, "pets", "gemini-ichimaru", "pet.json"), "utf8")
   );
+  const nekoPixelPet = JSON.parse(
+    fs.readFileSync(path.join(PROJECT_ROOT, "pets", "gemini-neko-pixel", "pet.json"), "utf8")
+  );
+  const ichimaruPixelPet = JSON.parse(
+    fs.readFileSync(path.join(PROJECT_ROOT, "pets", "gemini-ichimaru-pixel", "pet.json"), "utf8")
+  );
 
   assert.equal(pkg.version, "3.3.0");
   assert.equal(pluginJson.version, "3.3.0");
   assert.equal(pluginJson.displayName, "GemiPulse");
   assert.equal(sidecarJson.display_name, "GemiPulse");
   assert.equal(sidecarJson.ui_config.views[0].title, "GemiPulse");
-  assert.equal(starPet.version, "3.2.0");
-  assert.equal(Object.keys(starPet.poses || {}).length, 18);
-  assert.equal(starPet.frameScaleNormalized, true);
-  assert.equal(ichimaruPet.version, "3.2.0");
-  assert.equal(Object.keys(ichimaruPet.poses || {}).length, 18);
-  assert.equal(ichimaruPet.frameScaleNormalized, true);
+  for (const [pet, expectPixel] of [
+    [starPet, false],
+    [ichimaruPet, false],
+    [nekoPixelPet, true],
+    [ichimaruPixelPet, true],
+  ]) {
+    assert.equal(pet.version, "3.2.0");
+    assert.equal(Object.keys(pet.poses || {}).length, 18);
+    assert.equal(pet.frameScaleNormalized, true);
+    assert.equal(Boolean(pet.pixelated), expectPixel);
+  }
 
   const tmpCfg = fs.mkdtempSync(path.join(os.tmpdir(), "gemipulse-builtin-del-"));
   try {
     assert.throws(() => deleteUserPetPack("gemini-ichimaru", { configDir: tmpCfg }), /built-in/i);
+    assert.throws(() => deleteUserPetPack("gemini-neko-pixel", { configDir: tmpCfg }), /built-in/i);
+    assert.throws(() => deleteUserPetPack("gemini-ichimaru-pixel", { configDir: tmpCfg }), /built-in/i);
   } finally {
     fs.rmSync(tmpCfg, { recursive: true, force: true });
   }
@@ -2331,6 +2353,8 @@ test("v3.2: zero legacy brand strings and version 3.2.0 across metadata, skills,
     "plugin/skills/gemipulse/SKILL.md",
     "pets/gemini-neko-tan/pet.json",
     "pets/gemini-ichimaru/pet.json",
+    "pets/gemini-neko-pixel/pet.json",
+    "pets/gemini-ichimaru-pixel/pet.json",
     "README.md",
     "README.zh-CN.md",
   ];

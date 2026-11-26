@@ -137,6 +137,7 @@ function readPackDescriptor(packDir, packId, builtin) {
     name: typeof raw.name === "string" && raw.name.trim() ? raw.name.trim() : packId,
     nameEn: typeof raw.nameEn === "string" && raw.nameEn.trim() ? raw.nameEn.trim() : packId,
     type: typeof raw.type === "string" ? raw.type : builtin ? "states" : "single",
+    pixelated: Boolean(raw.pixelated),
     builtin: Boolean(builtin),
     author: typeof raw.author === "string" ? raw.author : builtin ? "GemiPulse" : "custom",
     version: typeof raw.version === "string" ? raw.version : "1.0.0",
