@@ -4,7 +4,7 @@ import { DEFAULT_CONFIG_DIR, ensureMigratedConfigDir } from "./config-dir.mjs";
 
 export { DEFAULT_CONFIG_DIR };
 
-export const PRICING_VERSION = "3.3.0";
+export const PRICING_VERSION = "3.4.1";
 
 export const PRICING_DISCLAIMER =
   "本地用量 × 公开 API 参考价 · 并非 Antigravity 官方账单或额度";
@@ -12,8 +12,10 @@ export const PRICING_DISCLAIMER =
 export const LONG_CONTEXT_THRESHOLD_TOKENS = 200_000;
 
 export const DEFAULT_PRICING_TABLE = Object.freeze({
-  "gemini-4-hydrogen-tiered-high": Object.freeze({ input: 4.0, output: 24.0, cacheRead: 0.4 }),
-  "gemini-4-hydrogen-tiered-medium": Object.freeze({ input: 3.0, output: 18.0, cacheRead: 0.3 }),
+  // Antigravity routes Model: "flash" / teamwork subagents to gemini-4-hydrogen-tiered-high.
+  // Empirically solved across consecutive -9% weekly spans (32% vs 73% tiered mix): k = 0.254 => 0.5x hydrogen ($1/$6/$0.10).
+  "gemini-4-hydrogen-tiered-high": Object.freeze({ input: 1.0, output: 6.0, cacheRead: 0.1 }),
+  "gemini-4-hydrogen-tiered-medium": Object.freeze({ input: 0.75, output: 4.5, cacheRead: 0.075 }),
   "gemini-4-hydrogen": Object.freeze({ input: 2.0, output: 12.0, cacheRead: 0.2 }),
   "gemini-4-neon": Object.freeze({ input: 2.5, output: 15.0, cacheRead: 0.25 }),
   "gemini-4-carbon": Object.freeze({ input: 6.25, output: 50.0, cacheRead: 0.625 }),

@@ -28,7 +28,7 @@
     },
     ultra5x: {
       label: 'Ultra 5x',
-      gemini: { fiveHour: 200, weekly: 800 },
+      gemini: { fiveHour: 155, weekly: 680 },
       claudeGpt: { fiveHour: 17, weekly: 35 },
     },
     pro: {

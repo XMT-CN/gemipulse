@@ -31,9 +31,10 @@ export const PLAN_TIER_USD_PRESETS = Object.freeze({
     gemini: Object.freeze({ fiveHourBudgetUsd: 600, weeklyBudgetUsd: 2000 }),
     claudeGpt: Object.freeze({ fiveHourBudgetUsd: 50, weeklyBudgetUsd: 100 }),
   }),
-  // Ultra (5x): empirically calibrated from 5x 9-checkpoint spans (scaled for $5/$25/$0.50 Opus pricing)
+  // Ultra (5x): empirically calibrated across 6 ground-truth spans with $1/$6/$0.10 tiered-high & $5/$25/$0.50 Opus pricing
+  // (Gemini: $60.89 -> -9% wk, $60.59 -> -9% wk => $680 wk; $13.10 -> -8% 5h, $5.14 -> -4% 5h => $155 5h)
   ultra5x: Object.freeze({
-    gemini: Object.freeze({ fiveHourBudgetUsd: 200, weeklyBudgetUsd: 800 }),
+    gemini: Object.freeze({ fiveHourBudgetUsd: 155, weeklyBudgetUsd: 680 }),
     claudeGpt: Object.freeze({ fiveHourBudgetUsd: 17, weeklyBudgetUsd: 35 }),
   }),
   pro: Object.freeze({
@@ -630,6 +631,7 @@ function evaluateCalibratedWindow(
   let effectiveBaseRemaining = clamp(winConfig.remainingPct, 0, 100);
   let effectiveResetMs = rawResetMs;
   let rolledOverFiveHour = false;
+  let rolledOverWeekly = false;
   let waitingForFirstTurn = false;
 
   // Auto-reset whenever the calibrated resetAt boundary has passed.
@@ -648,6 +650,7 @@ function evaluateCalibratedWindow(
         cycleStartMs = nextResetMs;
         nextResetMs += windowMs;
       }
+      rolledOverWeekly = true;
       effectiveAnchorMs = cycleStartMs;
       effectiveBaseRemaining = 100;
       effectiveResetMs = nextResetMs;
@@ -658,8 +661,9 @@ function evaluateCalibratedWindow(
   let incrementalCostUsd = 0;
   let turnsSinceAnchor = 0;
   if (!waitingForFirstTurn) {
+    const inclusiveStart = rolledOverFiveHour || rolledOverWeekly;
     for (const t of poolTurns) {
-      const inSpan = rolledOverFiveHour
+      const inSpan = inclusiveStart
         ? t.createdAtMs >= effectiveAnchorMs && t.createdAtMs <= nowMs
         : t.createdAtMs > effectiveAnchorMs && t.createdAtMs <= nowMs;
       if (inSpan) {
@@ -2038,20 +2042,19 @@ export function calibrateQuota(payload = {}, options = {}) {
   const config = loadQuotaConfig(configDir);
   const isSwitchAccount = payload.switchAccount === true;
 
-  const prevPlanTier = config.planTier;
   if (typeof payload.planTier === "string" && payload.planTier.trim()) {
     config.planTier = normalizePlanTier(payload.planTier);
   }
-  if (config.planTier !== prevPlanTier) {
-    for (const poolId of ["gemini", "claudeGpt"]) {
-      const tierBudgets = getTierPoolBudgets(config.planTier, poolId);
-      const poolCfg = config.pools[poolId];
-      if (!poolCfg.fiveHour.customBudgetUsd) {
-        poolCfg.fiveHour.budgetUsd = tierBudgets.fiveHourBudgetUsd;
-      }
-      if (!poolCfg.weekly.customBudgetUsd) {
-        poolCfg.weekly.budgetUsd = tierBudgets.weeklyBudgetUsd;
-      }
+  // Always keep non-custom pool budgets synced to the active tier's current defaults
+  // so legacy on-disk defaults (e.g. 200/800 or 52/105) refresh cleanly even on same-tier saves.
+  for (const poolId of ["gemini", "claudeGpt"]) {
+    const tierBudgets = getTierPoolBudgets(config.planTier, poolId);
+    const poolCfg = config.pools[poolId];
+    if (!poolCfg.fiveHour.customBudgetUsd) {
+      poolCfg.fiveHour.budgetUsd = tierBudgets.fiveHourBudgetUsd;
+    }
+    if (!poolCfg.weekly.customBudgetUsd) {
+      poolCfg.weekly.budgetUsd = tierBudgets.weeklyBudgetUsd;
     }
   }
 
