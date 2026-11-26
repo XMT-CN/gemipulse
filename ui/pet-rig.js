@@ -49,6 +49,7 @@
     showPill: false,
     compactPill: false,
     roamEnabled: false,
+    roamScope: 'fullscreen',
     edgePeekEnabled: true,
     edgePeekIdleSec: 35,
     restReminderEnabled: true,
@@ -62,6 +63,10 @@
     '偷偷躲在屏幕边瞄你写代码喵～✦',
     '嘘…只露个小脑袋应该没人发现吧？',
     '探个小耳朵出来透透气～碰碰我就出来陪你哦！',
+  ];
+
+  const TOP_PULL_FALLBACK_PHRASES = [
+    '呀！倒过来了…快扶正呀 >///<',
   ];
 
   const PAT_FALLBACK_PHRASES = [
@@ -162,6 +167,7 @@
   let livePetMeta = { mood: 'idle', activeSubagents: 0, tokPerSec: 0, isToolBurst: false };
   let isDraggingNative = false;
   let walkDir = 0;
+  let nativeWalkZeroMoveTicks = 0;
   let nativeWalkWatchdogTimer = null;
   let peekLayoutFollowupTimer = null;
 
@@ -177,16 +183,23 @@
     if (!isNative) return;
     nativeWalkWatchdogTimer = setTimeout(() => {
       nativeWalkWatchdogTimer = null;
-      if (walkDir !== 0) {
+      nativeWalkZeroMoveTicks = 0;
+      if (walkDir !== 0 || els.petStage.classList.contains('is-walking')) {
         walkDir = 0;
         els.petStage.classList.remove('is-walking');
+        activeSkinCtrl?.stepWalk?.(0, 0, 0, 0);
         applyEffectiveMood();
       }
-    }, 280);
+    }, 200);
   }
 
   // Edge-Peek & Edge-Aware Clamping state
   let edgePeekSide = null; // 'left' | 'right' | 'top' | 'bottom' | null
+  let lastEdgePeekSide = null;
+  let topPullHoldTimer = null;
+  let topPullFlipTimer = null;
+  let topPullActiveUntil = 0;
+  let roamActionHopTimer = null;
   let peekEnteredAt = 0;
   let peekHoverWakeTimer = null;
   let browserIdlePeekTimer = null;
@@ -196,6 +209,8 @@
   let currentVisRight = 0;
   let cachedIdleAlphaRatios = null;
   let cachedPeekAlphaRatios = null;
+  let cachedPeekBottomAlphaRatios = null;
+  let cachedPeekTopAlphaRatios = null;
 
   // Interactive override state ('poke' | 'pat' | 'dizzy' | 'treat' | 'landing' | null)
   let interactionOverride = null;
@@ -461,13 +476,69 @@
     );
   }
 
+  function clearTopPullTimers() {
+    if (topPullHoldTimer) {
+      clearTimeout(topPullHoldTimer);
+      topPullHoldTimer = null;
+    }
+    if (topPullFlipTimer) {
+      clearTimeout(topPullFlipTimer);
+      topPullFlipTimer = null;
+    }
+    topPullActiveUntil = 0;
+    document.body.classList.remove('is-top-pull', 'is-top-pull-recovering');
+  }
+
   function clearInteractionOverride() {
     clearTimeout(interactionTimer);
     interactionTimer = null;
+    if (topPullHoldTimer || topPullFlipTimer || topPullActiveUntil > 0 || document.body.classList.contains('is-top-pull')) {
+      clearTopPullTimers();
+    }
     interactionOverride = null;
     els.petStage.classList.remove('is-poked', 'is-patting');
+    if (!roamActionHopTimer) {
+      els.petStage.classList.remove('is-hop');
+    }
     activeSkinCtrl?.setRosyBlush?.(false);
     activeSkinCtrl?.setDizzy?.(false);
+  }
+
+  function triggerTopPullSequence() {
+    const pack = getActivePack();
+    if (!hasPackPose(pack, 'top_pull')) return false;
+    if (interactionOverride === 'top_pull' && performance.now() < topPullActiveUntil) {
+      return true;
+    }
+    clearInteractionOverride();
+    clearTopPullTimers();
+    interactionOverride = 'top_pull';
+    topPullActiveUntil = performance.now() + 1250 + 240;
+    document.body.classList.add('is-top-pull');
+    document.body.classList.remove('is-top-pull-recovering');
+    els.petStage.dataset.mood = 'top_pull';
+    activeSkinCtrl?.setFlip?.(false, false);
+    activeSkinCtrl?.setState?.('top_pull');
+    activeSkinCtrl?.setRosyBlush?.(true);
+    activeSkinCtrl?.impulse?.({ s: -0.06, sv: -0.35, yv: 28 });
+
+    const line = pickPackPhrase('top_pull', TOP_PULL_FALLBACK_PHRASES);
+    if (line) showSpeechBubble(line, 2400, { allowWhileDragging: true });
+
+    topPullHoldTimer = setTimeout(() => {
+      topPullHoldTimer = null;
+      if (interactionOverride !== 'top_pull') return;
+      document.body.classList.add('is-top-pull-recovering');
+      topPullFlipTimer = setTimeout(() => {
+        topPullFlipTimer = null;
+        if (interactionOverride !== 'top_pull') return;
+        clearTopPullTimers();
+        clearInteractionOverride();
+        applyEffectiveMood();
+        activeSkinCtrl?.impulse?.({ s: 0.1, sv: 0.65, yv: -40 });
+      }, 240);
+    }, 1250);
+    return true;
   }
 
   function isCuriousTelemetryMood(mood) {
@@ -476,20 +547,27 @@
 
   function syncCuriousPeekState() {
     const pack = getActivePack();
-    const isVerticalPeek = edgePeekSide === 'bottom' || edgePeekSide === 'top';
-    const hasDedicatedPeek = !isVerticalPeek && hasPackPose(pack, 'peek');
+    const hasDedicatedSidePeek = hasPackPose(pack, 'peek');
+    const hasDedicatedBottomPeek = hasPackPose(pack, 'peek_bottom');
+    const hasDedicatedTopPeek = hasPackPose(pack, 'peek_top');
     const curious = Boolean(edgePeekSide) && isCuriousTelemetryMood(liveMood);
     els.petStage.classList.toggle('is-curious-peek', curious);
-    const sig = `${edgePeekSide || ''}|${curious ? 1 : 0}|${hasDedicatedPeek ? 1 : 0}`;
+    const sig = `${edgePeekSide || ''}|${curious ? 1 : 0}|${hasDedicatedSidePeek ? 1 : 0}|${hasDedicatedBottomPeek ? 1 : 0}|${hasDedicatedTopPeek ? 1 : 0}`;
     if (sig !== lastCuriousPeekSent) {
       lastCuriousPeekSent = sig;
-      postBridge({ action: 'setCuriousPeek', curious, hasDedicatedPeek });
+      postBridge({
+        action: 'setCuriousPeek',
+        curious,
+        hasDedicatedPeek: hasDedicatedSidePeek,
+        hasDedicatedBottomPeek,
+        hasDedicatedTopPeek,
+      });
     }
     if (!isNative && edgePeekSide) {
       if (edgePeekSide === 'right') {
-        document.body.style.setProperty('--browser-peek-nudge-x', hasDedicatedPeek ? '0px' : (curious ? '0px' : '8px'));
+        document.body.style.setProperty('--browser-peek-nudge-x', hasDedicatedSidePeek ? '0px' : (curious ? '0px' : '8px'));
       } else if (edgePeekSide === 'left') {
-        document.body.style.setProperty('--browser-peek-nudge-x', hasDedicatedPeek ? '0px' : (curious ? '0px' : '-8px'));
+        document.body.style.setProperty('--browser-peek-nudge-x', hasDedicatedSidePeek ? '0px' : (curious ? '0px' : '-8px'));
       } else if (edgePeekSide === 'bottom') {
         document.body.style.setProperty('--browser-peek-nudge-y', curious ? '-8px' : '0px');
       } else if (edgePeekSide === 'top') {
@@ -501,11 +579,25 @@
   function applyEffectiveMood() {
     if (edgePeekSide && !isDraggingNative) {
       const pack = getActivePack();
-      const isVerticalPeek = edgePeekSide === 'bottom' || edgePeekSide === 'top';
-      const hasDedicatedPeek = !isVerticalPeek && hasPackPose(pack, 'peek');
+      const hasDedicatedSidePeek = (edgePeekSide === 'left' || edgePeekSide === 'right') && hasPackPose(pack, 'peek');
+      const hasDedicatedBottomPeek = edgePeekSide === 'bottom' && hasPackPose(pack, 'peek_bottom');
+      const hasDedicatedTopPeek = edgePeekSide === 'top' && hasPackPose(pack, 'peek_top');
+      const hasDedicatedPeek = hasDedicatedSidePeek || hasDedicatedBottomPeek || hasDedicatedTopPeek;
+
+      document.body.classList.toggle('has-dedicated-bottom-peek', hasDedicatedBottomPeek);
+      document.body.classList.toggle('has-dedicated-top-peek', hasDedicatedTopPeek);
       els.petStage.classList.toggle('is-fallback-peek', !hasDedicatedPeek);
-      const peekPose = isVerticalPeek ? 'idle' : 'peek';
-      els.petStage.dataset.mood = isCuriousTelemetryMood(liveMood) ? liveMood : 'peek';
+
+      let peekPose = 'idle';
+      if (edgePeekSide === 'bottom') {
+        peekPose = hasDedicatedBottomPeek ? 'peek_bottom' : 'idle';
+      } else if (edgePeekSide === 'top') {
+        peekPose = hasDedicatedTopPeek ? 'peek_top' : 'idle';
+      } else {
+        peekPose = hasDedicatedSidePeek ? 'peek' : 'idle';
+      }
+
+      els.petStage.dataset.mood = isCuriousTelemetryMood(liveMood) ? liveMood : peekPose;
       activeSkinCtrl?.setState?.(peekPose);
       if (edgePeekSide === 'left') {
         activeSkinCtrl?.setFlip?.(true, false);
@@ -519,6 +611,7 @@
       syncCuriousPeekState();
       return;
     }
+    if (interactionOverride === 'top_pull') return;
     if (interactionOverride && !isDraggingNative) return;
     let mood = liveMood;
     if (isDraggingNative) mood = 'drag';
@@ -534,6 +627,8 @@
   function refreshPackAlphaBounds() {
     cachedIdleAlphaRatios = null;
     cachedPeekAlphaRatios = null;
+    cachedPeekBottomAlphaRatios = null;
+    cachedPeekTopAlphaRatios = null;
     const ctrl = activeSkinCtrl;
     if (!ctrl || typeof ctrl.measureAlphaBounds !== 'function') return;
     ctrl.measureAlphaBounds('idle').then((ratios) => {
@@ -545,6 +640,20 @@
       ctrl.measureAlphaBounds('peek').then((ratios) => {
         if (ctrl !== activeSkinCtrl || !ratios) return;
         cachedPeekAlphaRatios = ratios;
+        measureAndReportLayout(false);
+      });
+    }
+    if (ctrl.hasPose?.('peek_bottom')) {
+      ctrl.measureAlphaBounds('peek_bottom').then((ratios) => {
+        if (ctrl !== activeSkinCtrl || !ratios) return;
+        cachedPeekBottomAlphaRatios = ratios;
+        measureAndReportLayout(false);
+      });
+    }
+    if (ctrl.hasPose?.('peek_top')) {
+      ctrl.measureAlphaBounds('peek_top').then((ratios) => {
+        if (ctrl !== activeSkinCtrl || !ratios) return;
+        cachedPeekTopAlphaRatios = ratios;
         measureAndReportLayout(false);
       });
     }
@@ -882,8 +991,9 @@
     }
   }
 
-  function showSpeechBubble(text, durationMs = 3400) {
-    if (petSettings.showSpeechBubble === false || isDraggingNative || popoverOpen || edgePeekSide) return;
+  function showSpeechBubble(text, durationMs = 3400, opts = {}) {
+    const allowDrag = Boolean(opts.allowWhileDragging || interactionOverride === 'top_pull');
+    if (petSettings.showSpeechBubble === false || (isDraggingNative && !allowDrag) || popoverOpen || edgePeekSide) return;
     const msg = String(text || '').trim();
     if (!msg) return;
     clearTimeout(bubbleTimer);
@@ -998,6 +1108,17 @@
     return '';
   }
 
+  function pickPeekPhrase(side) {
+    const pack = getActivePack();
+    const peekFallback =
+      Array.isArray(pack?.phrases?.peek) && pack.phrases.peek.length
+        ? pack.phrases.peek
+        : PEEK_FALLBACK_PHRASES;
+    if (side === 'bottom') return pickPackPhrase('peek_bottom', peekFallback);
+    if (side === 'top') return pickPackPhrase('peek_top', peekFallback);
+    return pickPackPhrase('peek', PEEK_FALLBACK_PHRASES);
+  }
+
   function computeUnshiftedSpriteBounds() {
     const vw = Math.max(200, window.innerWidth || 340);
     const vh = Math.max(180, window.innerHeight || 250);
@@ -1009,6 +1130,9 @@
 
     const pack = getActivePack();
     const hasDedicatedPeek = hasPackPose(pack, 'peek');
+    const hasDedicatedBottomPeek = hasPackPose(pack, 'peek_bottom');
+    const hasDedicatedTopPeek = hasPackPose(pack, 'peek_top');
+    const stackBox = els.petStack.getBoundingClientRect();
     const visualEl = activeSkinCtrl?.getVisualElement?.();
     let imgW = Math.min(stageW, 156 * (stageW / 184));
     let imgH = Math.min(stageH, 156 * (stageH / 158));
@@ -1028,19 +1152,32 @@
     const bodyTop = centeredImgTop + imgH * idleRatios.top;
     const bodyBottom = centeredImgTop + imgH * idleRatios.bottom;
 
+    const peekBottomBezelY = hasDedicatedBottomPeek
+      ? Math.round(stageBox.bottom || vh)
+      : null;
+    const peekTopBezelY = hasDedicatedTopPeek
+      ? Math.round(edgePeekSide === 'top' ? (Number.isFinite(stageBox.top) ? stageBox.top : 0) : Math.max(0, stackBox.top || 6))
+      : null;
+
     let peekBounds = null;
-    if (hasDedicatedPeek) {
+    if (hasDedicatedPeek || hasDedicatedBottomPeek || hasDedicatedTopPeek) {
       const peekImgW = Math.min(stageW, 132 * (stageW / 184));
       const peekRatios = cachedPeekAlphaRatios || { left: 0.54, right: 1.0, top: 0.18, bottom: 0.89 };
       // Right-edge peek aligns img flush to right edge of .pet-stage; left-edge aligns img flush to left edge with scaleX(-1)
       const rightImgLeft = unshiftedStageLeft + stageW - peekImgW;
       const leftImgLeft = unshiftedStageLeft;
       peekBounds = {
-        rightEdgeBezelX: Math.round(rightImgLeft + peekImgW * peekRatios.right),
-        rightEdgeHeadLeftX: Math.round(rightImgLeft + peekImgW * peekRatios.left),
-        leftEdgeBezelX: Math.round(leftImgLeft + peekImgW * (1 - peekRatios.right)),
-        leftEdgeHeadRightX: Math.round(leftImgLeft + peekImgW * (1 - peekRatios.left)),
-        visibleHeadWidth: Math.max(44, Math.round(peekImgW * (peekRatios.right - peekRatios.left))),
+        ...(hasDedicatedPeek ? {
+          rightEdgeBezelX: Math.round(rightImgLeft + peekImgW * peekRatios.right),
+          rightEdgeHeadLeftX: Math.round(rightImgLeft + peekImgW * peekRatios.left),
+          leftEdgeBezelX: Math.round(leftImgLeft + peekImgW * (1 - peekRatios.right)),
+          leftEdgeHeadRightX: Math.round(leftImgLeft + peekImgW * (1 - peekRatios.left)),
+          visibleHeadWidth: Math.max(44, Math.round(peekImgW * (peekRatios.right - peekRatios.left))),
+        } : {}),
+        hasDedicatedBottomPeek,
+        peekBottomBezelY,
+        hasDedicatedTopPeek,
+        peekTopBezelY,
       };
     }
 
@@ -1055,6 +1192,10 @@
       stageBottom: Math.round(vh),
       stageBottomOffset: Math.max(0, Math.round(vh - stageBox.bottom)),
       hasDedicatedPeek,
+      hasDedicatedBottomPeek,
+      peekBottomBezelY,
+      hasDedicatedTopPeek,
+      peekTopBezelY,
       peekBounds,
     };
   }
@@ -1099,11 +1240,12 @@
           height: Math.max(48, Math.round(stageBox.height - 6)),
         });
       } else if (edgePeekSide === 'top') {
-        const h = Math.max(76, Math.round(stageBox.height * 0.6));
+        const h = Math.max(76, Math.round(stageBox.height * 0.68));
         const insetLeft = Math.round(stageBox.width * 0.08);
+        const dedicatedTop = document.body.classList.contains('has-dedicated-top-peek');
         rects.push({
           x: Math.round(stageBox.left + insetLeft),
-          y: Math.round(stageBox.bottom - h),
+          y: Math.round(dedicatedTop ? stageBox.top : (stageBox.bottom - h)),
           width: Math.max(56, Math.round(stageBox.width - insetLeft * 2)),
           height: h,
         });
@@ -1201,6 +1343,10 @@
           dragRects,
           noDragRects,
           spriteBounds,
+          hasDedicatedBottomPeek: spriteBounds.hasDedicatedBottomPeek,
+          peekBottomBezelY: spriteBounds.peekBottomBezelY,
+          hasDedicatedTopPeek: spriteBounds.hasDedicatedTopPeek,
+          peekTopBezelY: spriteBounds.peekTopBezelY,
           viewportWidth: window.innerWidth,
           viewportHeight: window.innerHeight,
         });
@@ -1212,6 +1358,10 @@
           dragRects,
           noDragRects,
           spriteBounds,
+          hasDedicatedBottomPeek: spriteBounds.hasDedicatedBottomPeek,
+          peekBottomBezelY: spriteBounds.peekBottomBezelY,
+          hasDedicatedTopPeek: spriteBounds.hasDedicatedTopPeek,
+          peekTopBezelY: spriteBounds.peekTopBezelY,
           viewportWidth: window.innerWidth,
           viewportHeight: window.innerHeight,
         });
@@ -1639,7 +1789,7 @@
   // --- Rich Interactions: Poke, Multi-Poke Dizzy, Head-Pat, and Banana-Star Candy Treat ---
 
   function triggerPoke(withBubble = true) {
-    if (interactionOverride === 'dizzy' || interactionOverride === 'treat') return;
+    if (interactionOverride === 'dizzy' || interactionOverride === 'treat' || interactionOverride === 'top_pull') return;
 
     const pack = getActivePack();
     const candidatePoses = ['happy', 'wave', 'cheer', 'stretch'].filter((k) => hasPackPose(pack, k));
@@ -1698,7 +1848,7 @@
   }
 
   function triggerHeadPat() {
-    if (isDraggingNative || interactionOverride === 'dizzy' || interactionOverride === 'treat') return;
+    if (isDraggingNative || interactionOverride === 'dizzy' || interactionOverride === 'treat' || interactionOverride === 'top_pull') return;
 
     const now = performance.now();
     const wasAlreadyPatting = interactionOverride === 'pat';
@@ -2024,14 +2174,16 @@
     postBridge({ action: 'petActivity' });
   }
 
-  function applyEdgePeekVisualState(side, phase = 'peeking') {
+  function applyEdgePeekVisualState(side, phase = 'peeking', explicitPrevSide = '') {
     clearPeekHoverWakeTimer();
     const validSide = (side === 'left' || side === 'right' || side === 'top' || side === 'bottom') ? side : null;
 
     if (validSide) {
       const wasPopoverOpen = popoverOpen;
       edgePeekSide = validSide;
+      lastEdgePeekSide = validSide;
       peekEnteredAt = performance.now();
+      clearTopPullTimers();
       clearInteractionOverride();
       hideSpeechBubble();
       if (wasPopoverOpen) {
@@ -2057,14 +2209,22 @@
       return;
     }
 
-    const prevSide = edgePeekSide;
+    const prevSide = (typeof explicitPrevSide === 'string' && explicitPrevSide) || edgePeekSide || lastEdgePeekSide;
     edgePeekSide = null;
-    document.body.classList.remove('is-edge-peeking', 'is-browser-edge-peeking');
+    lastEdgePeekSide = null;
+    document.body.classList.remove(
+      'is-edge-peeking',
+      'is-browser-edge-peeking',
+      'has-dedicated-bottom-peek',
+      'has-dedicated-top-peek'
+    );
     delete document.body.dataset.peekSide;
     els.petStage.classList.remove('is-edge-peeking', 'is-fallback-peek', 'is-curious-peek');
     delete els.petStage.dataset.peekSide;
 
-    if (phase === 'popout' && prevSide) {
+    if (prevSide === 'top' && phase !== 'instant' && triggerTopPullSequence()) {
+      // Dedicated top_pull shy/flustered hold + flip recovery handles visual state cleanly
+    } else if (phase === 'popout' && prevSide) {
       activeSkinCtrl?.setFlip?.(false, false);
       clearInteractionOverride();
       interactionOverride = 'popout';
@@ -2074,7 +2234,7 @@
       activeSkinCtrl?.impulse?.({ s: 0.15, sv: 0.95, yv: -165 });
       activeSkinCtrl?.burstParticles?.('stars', 4);
 
-      const wakeLine = pickPackPhrase('peek', PEEK_FALLBACK_PHRASES);
+      const wakeLine = pickPeekPhrase(prevSide);
       if (wakeLine) showSpeechBubble(wakeLine, 2600);
 
       interactionTimer = setTimeout(() => {
@@ -2142,9 +2302,10 @@
       if (!dragging && Math.hypot(e.screenX - startX, e.screenY - startY) >= 5) {
         dragging = true;
         document.body.classList.add('is-window-dragging');
-        if (edgePeekSide) applyEdgePeekVisualState(null, 'drag');
+        const prevPeekSide = edgePeekSide || '';
+        if (edgePeekSide) applyEdgePeekVisualState(null, 'drag', prevPeekSide);
         try { targetEl.setPointerCapture(pointerId); } catch {}
-        if (!isNative && options.isPet) window.__agyNativeDrag('start');
+        if (!isNative && options.isPet) window.__agyNativeDrag('start', prevPeekSide);
       }
       if (dragging) {
         const now = performance.now();
@@ -2254,28 +2415,39 @@
   }, true);
 
   // Fix M3 + Issue #2: Proportional landing squash-and-rebound spring while keeping #quotaPopover open on drag!
-  window.__agyNativeDrag = (phase, impactSpeed = 0) => {
+  window.__agyNativeDrag = (phase, secondArg = 0) => {
     if (phase === 'start') {
+      const prevSideArg = typeof secondArg === 'string' && secondArg ? secondArg : '';
+      const detachSide = prevSideArg || edgePeekSide || lastEdgePeekSide;
       isDraggingNative = true;
       clearNativeWalkWatchdog();
+      nativeWalkZeroMoveTicks = 0;
       walkDir = 0;
       els.petStage.classList.remove('is-walking');
       suppressNextClick = true;
       clearTimeout(suppressClickTimer);
       clearTimeout(dblClickTimer);
-      clearInteractionOverride();
       if (edgePeekSide) {
-        applyEdgePeekVisualState(null, 'drag');
+        applyEdgePeekVisualState(null, 'drag', detachSide);
+      } else if (detachSide === 'top') {
+        lastEdgePeekSide = null;
+        triggerTopPullSequence();
       }
       document.body.classList.add('is-window-dragging');
       els.petStage.classList.add('is-dragging');
-      hideSpeechBubble();
       updateHoverHud();
-      applyEffectiveMood();
-      activeSkinCtrl?.impulse?.({ s: 0.08, yv: -35 });
+
+      const keepingTopPull = interactionOverride === 'top_pull' && performance.now() < topPullActiveUntil;
+      if (!keepingTopPull) {
+        clearInteractionOverride();
+        hideSpeechBubble();
+        applyEffectiveMood();
+        activeSkinCtrl?.impulse?.({ s: 0.08, yv: -35 });
+      }
     } else if (phase === 'end') {
       isDraggingNative = false;
       clearNativeWalkWatchdog();
+      nativeWalkZeroMoveTicks = 0;
       walkDir = 0;
       els.petStage.classList.remove('is-walking');
       armClickSuppression(220);
@@ -2286,8 +2458,9 @@
       noteUserInteraction();
 
       if (edgePeekSide) return;
+      if (interactionOverride === 'top_pull' && performance.now() < topPullActiveUntil) return;
 
-      const speed = Math.max(0, Number(impactSpeed) || 280);
+      const speed = Math.max(0, Number(secondArg) || 280);
       const normImpact = popoverOpen ? 0.24 : clamp(speed / 1100, 0.28, 1.0);
 
       clearInteractionOverride();
@@ -2333,8 +2506,8 @@
     }
   };
 
-  window.__agySetEdgePeekState = (sideOrNull, phase = 'peeking') => {
-    applyEdgePeekVisualState(sideOrNull, phase);
+  window.__agySetEdgePeekState = (sideOrNull, phase = 'peeking', prevSide = '') => {
+    applyEdgePeekVisualState(sideOrNull, phase, prevSide);
   };
 
   window.__agyEnterEdgePeek = (side = 'right') => {
@@ -2359,34 +2532,119 @@
     activeSkinCtrl?.burstParticles?.('dust', 3);
   };
 
-  // Velocity-coupled ground displacement walk step (Zero Moonwalking!)
-  window.__agyNativeStep = (dx, vx, dir) => {
+  // Velocity-coupled 2D displacement walk step (Zero Moonwalking & Zero Border Walk-in-Place!)
+  window.__agyNativeStep = (dx, vx, dir, dy = 0) => {
+    const numDx = Number(dx) || 0;
+    const numDy = Number(dy) || 0;
+    const numVx = Number(vx) || 0;
     const d = Number(dir) || 0;
+    const moved = Math.hypot(numDx, numDy);
     const prevDir = walkDir;
-    walkDir = d;
-    els.petStage.classList.toggle('is-walking', d !== 0);
+
     if (d === 0) {
+      nativeWalkZeroMoveTicks = 0;
+      walkDir = 0;
+      els.petStage.classList.remove('is-walking');
       clearNativeWalkWatchdog();
-    } else if (isNative && Math.abs(Number(dx) || 0) > 0.02) {
-      armNativeWalkWatchdog();
+      activeSkinCtrl?.stepWalk?.(0, 0, 0, 0);
+      if (prevDir !== 0) {
+        applyEffectiveMood();
+      }
+      return;
     }
-    if ((prevDir === 0) !== (d === 0)) {
+
+    if (moved < 0.05) {
+      nativeWalkZeroMoveTicks += 1;
+      if (nativeWalkZeroMoveTicks >= 2) {
+        walkDir = 0;
+        els.petStage.classList.remove('is-walking');
+        clearNativeWalkWatchdog();
+        activeSkinCtrl?.stepWalk?.(0, 0, 0, 0);
+        if (prevDir !== 0) {
+          applyEffectiveMood();
+        }
+        return;
+      }
+      if (els.petStage.classList.contains('is-walking')) {
+        armNativeWalkWatchdog();
+      }
+      activeSkinCtrl?.stepWalk?.(0, 0, d, 0);
+      return;
+    }
+
+    nativeWalkZeroMoveTicks = 0;
+    if (interactionOverride === 'roam_action') {
+      clearInteractionOverride();
+    }
+    walkDir = d;
+    els.petStage.classList.add('is-walking');
+    armNativeWalkWatchdog();
+    if (prevDir === 0) {
       applyEffectiveMood();
     }
-    activeSkinCtrl?.stepWalk?.(dx, vx, d);
+    activeSkinCtrl?.stepWalk?.(numDx, numVx, d, numDy);
   };
 
   window.__agyNativeWalk = (dir) => {
     const d = Number(dir) || 0;
+    nativeWalkZeroMoveTicks = 0;
     walkDir = d;
     els.petStage.classList.toggle('is-walking', d !== 0);
     if (d === 0) {
       clearNativeWalkWatchdog();
+      activeSkinCtrl?.stepWalk?.(0, 0, 0, 0);
     } else {
-      if (isNative) armNativeWalkWatchdog();
+      armNativeWalkWatchdog();
       activeSkinCtrl?.setFlip?.(d < 0, true);
     }
     applyEffectiveMood();
+  };
+
+  window.__agyNativeRoamAction = (action) => {
+    const act = String(action || '').trim().toLowerCase();
+    const durations = {
+      hop: 700,
+      look: 2000,
+      yawn: 2300,
+      sit: 2600,
+      stretch: 1900,
+      wave: 1500,
+    };
+    if (!durations[act]) return;
+    if (isDraggingNative || edgePeekSide || popoverOpen || window.__agyIsSuspended) return;
+    if (interactionOverride && interactionOverride !== 'roam_action') return;
+    if (['thinking', 'working', 'tool', 'swarm', 'high_burn'].includes(liveMood)) return;
+
+    if (act === 'hop') {
+      clearTimeout(roamActionHopTimer);
+      els.petStage.classList.remove('is-hop');
+      void els.petStage.offsetWidth;
+      els.petStage.classList.add('is-hop');
+      activeSkinCtrl?.impulse?.({ s: 0.14, sv: 0.9, yv: -135 });
+      roamActionHopTimer = setTimeout(() => {
+        roamActionHopTimer = null;
+        els.petStage.classList.remove('is-hop');
+      }, 650);
+    }
+
+    if (walkDir !== 0 && act === 'hop') {
+      return;
+    }
+
+    clearInteractionOverride();
+    interactionOverride = 'roam_action';
+    if (act === 'hop') els.petStage.classList.add('is-hop');
+    els.petStage.dataset.mood = act;
+    activeSkinCtrl?.setState?.(act);
+    if (act !== 'hop') {
+      activeSkinCtrl?.impulse?.({ s: -0.05, sv: -0.35 });
+    }
+    interactionTimer = setTimeout(() => {
+      if (interactionOverride === 'roam_action') {
+        clearInteractionOverride();
+        applyEffectiveMood();
+      }
+    }, durations[act]);
   };
 
   window.__agyNativeCursor = (nx, ny, near) => {

@@ -246,6 +246,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private var jsPeekRightBezelX: CGFloat?
     private var jsPeekLeftBezelX: CGFloat?
     private var jsPeekVisibleHeadWidth: CGFloat?
+    private var hasDedicatedBottomPeekSprite = false
+    private var jsPeekBottomBezelY: CGFloat?
+    private var hasDedicatedTopPeekSprite = false
+    private var jsPeekTopBezelY: CGFloat?
     private var jsViewportWidth: CGFloat = 0
     private var jsViewportHeight: CGFloat = 0
     private var jsStageBottomOffset: CGFloat = 0
@@ -269,9 +273,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     ]
     private var alwaysOnTop = true
     private var roamEnabled = false
+    private var roamScope: String = "fullscreen"
     private var roamTimer: Timer?
     private var roamResumeTimer: Timer?
     private var roamDirection: CGFloat = 1.0
+    private var roamFacingDir: Int = 1
+    private var roamStartOrigin: NSPoint = .zero
+    private var roamTargetOrigin: NSPoint = .zero
+    private var roamCruiseSpeed: CGFloat = 62.0
     private var roamLegDuration: TimeInterval = 4.0
     private var roamLegElapsed: TimeInterval = 0
     private var roamLastTickTime: TimeInterval = 0
@@ -878,6 +887,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         return submenu
     }
 
+    private func buildRoamScopeSubmenu() -> NSMenu {
+        let submenu = NSMenu()
+        let options: [(scope: String, title: String)] = [
+            ("fullscreen", "全屏自由漫步"),
+            ("bottom", "仅底部巡逻")
+        ]
+        for opt in options {
+            let item = NSMenuItem(title: opt.title, action: #selector(handleSelectRoamScope(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = opt.scope
+            item.state = (roamScope == opt.scope) ? .on : .off
+            submenu.addItem(item)
+        }
+        return submenu
+    }
+
     private func buildSharedActionItems(into menu: NSMenu, includeConfigDir: Bool) {
         menu.addItem(makeMenuItem("打开 GemiPulse", action: #selector(handleOpenOverview)))
         let popoverItem = makeMenuItem(
@@ -913,6 +938,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         let roamItem = makeMenuItem("桌面漫步", action: #selector(handleToggleRoam))
         roamItem.state = roamEnabled ? .on : .off
         menu.addItem(roamItem)
+
+        let roamScopeItem = NSMenuItem(title: "漫步范围", action: nil, keyEquivalent: "")
+        roamScopeItem.submenu = buildRoamScopeSubmenu()
+        menu.addItem(roamScopeItem)
 
         let topItem = makeMenuItem("窗口置顶", action: #selector(handleToggleAlwaysOnTop))
         topItem.state = alwaysOnTop ? .on : .off
@@ -1009,17 +1038,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         }
         petPanel.onDragPhaseChanged = { [weak self] phase in
             guard let self else { return }
+            let prevSide: String?
             if phase == "start" {
+                prevSide = self.edgePeekSide
                 self.pauseRoamForSuspension()
-                if self.edgePeekSide != nil {
-                    self.detachFromEdgePeekForDrag()
+                if prevSide != nil {
+                    self.detachFromEdgePeekForDrag(prevSide: prevSide)
                 }
                 self.notifyStepStop()
+            } else {
+                prevSide = nil
             }
             self.updatePetPanelClickThrough()
             guard self.isPetLoaded else { return }
             if phase == "start" {
-                self.petWebView.evaluateJavaScript("window.__agyNativeDrag?.('start')", completionHandler: nil)
+                let prevArg = prevSide ?? ""
+                self.petWebView.evaluateJavaScript("window.__agyNativeDrag?.('start', '\(prevArg)')", completionHandler: nil)
             } else if phase == "end" {
                 self.petWebView.evaluateJavaScript("window.__agyNativeDrag?.('end', 260)", completionHandler: nil)
             }
@@ -1231,7 +1265,75 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             return
         }
 
-        // Integrate gravity + air resistance
+        let minX = vf.minX - spriteInPanel.minX
+        let maxX = max(minX, vf.maxX - spriteInPanel.maxX)
+        let floorY = vf.minY - spriteInPanel.minY
+        let ceilY = max(floorY, vf.maxY - spriteInPanel.maxY)
+
+        if roamScope == "fullscreen" {
+            // Smooth 2D friction deceleration inside visibleFrame (no forced floor drop),
+            // while preserving edge-docking when thrown right onto any of the 4 screen edges.
+            let friction = CGFloat(pow(0.925, Double(dt * 60.0)))
+            throwVelocity.dx *= friction
+            throwVelocity.dy *= friction
+
+            var nextX = frame.origin.x + throwVelocity.dx * dt
+            var nextY = frame.origin.y + throwVelocity.dy * dt
+            let speed = hypot(throwVelocity.dx, throwVelocity.dy)
+            peakThrowImpactSpeed = max(peakThrowImpactSpeed, speed)
+
+            var hitSide: String?
+            if nextX <= minX {
+                nextX = minX
+                if throwVelocity.dx < 0 { hitSide = "left" }
+            } else if nextX >= maxX {
+                nextX = maxX
+                if throwVelocity.dx > 0 { hitSide = "right" }
+            }
+            if nextY <= floorY {
+                nextY = floorY
+                if hitSide == nil && throwVelocity.dy < 0 { hitSide = "bottom" }
+            } else if nextY >= ceilY {
+                nextY = ceilY
+                if hitSide == nil && throwVelocity.dy > 0 { hitSide = "top" }
+            }
+
+            if let side = hitSide {
+                if edgePeekEnabled && speed >= 90.0 && speed <= 820.0 {
+                    frame.origin = NSPoint(x: nextX, y: nextY)
+                    petPanel.setFrameOrigin(frame.origin)
+                    syncWebViewEdgeLayout()
+                    stopThrowPhysics(notifyLanded: true, impactSpeed: speed)
+                    enterEdgePeekImmediatelyOrSlide(side: side, on: screen)
+                    return
+                }
+                if side == "left" || side == "right" {
+                    throwVelocity.dx = (side == "left" ? abs(throwVelocity.dx) : -abs(throwVelocity.dx)) * 0.45
+                } else {
+                    throwVelocity.dy = (side == "bottom" ? abs(throwVelocity.dy) : -abs(throwVelocity.dy)) * 0.45
+                }
+            }
+
+            if hypot(throwVelocity.dx, throwVelocity.dy) < 18.0 {
+                frame.origin = NSPoint(x: min(max(nextX, minX), maxX), y: min(max(nextY, floorY), ceilY))
+                petPanel.setFrameOrigin(frame.origin)
+                syncWebViewEdgeLayout()
+                stopThrowPhysics(notifyLanded: true, impactSpeed: peakThrowImpactSpeed)
+                scheduleEdgePeekIdleTimer()
+                return
+            }
+
+            frame.origin = NSPoint(x: min(max(nextX, minX), maxX), y: min(max(nextY, floorY), ceilY))
+            petPanel.setFrameOrigin(frame.origin)
+            syncWebViewEdgeLayout()
+            if isPetLoaded {
+                let script = String(format: "window.__agyNativeDragMove?.(%.1f, %.1f)", Double(throwVelocity.dx), Double(throwVelocity.dy))
+                petWebView.evaluateJavaScript(script, completionHandler: nil)
+            }
+            return
+        }
+
+        // Bottom-patrol mode: integrate gravity + air resistance
         throwVelocity.dy += LayoutConst.gravity * dt
         let dragFactorX = CGFloat(pow(0.986, Double(dt * 60.0)))
         let dragFactorY = CGFloat(pow(0.994, Double(dt * 60.0)))
@@ -1240,11 +1342,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
         var nextX = frame.origin.x + throwVelocity.dx * dt
         var nextY = frame.origin.y + throwVelocity.dy * dt
-
-        let minX = vf.minX - spriteInPanel.minX
-        let maxX = max(minX, vf.maxX - spriteInPanel.maxX)
-        let floorY = vf.minY - spriteInPanel.minY
-        let ceilY = max(floorY, vf.maxY - spriteInPanel.maxY)
 
         // Ceiling bounce
         if nextY >= ceilY {
@@ -1266,8 +1363,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 syncWebViewEdgeLayout()
                 if isPetLoaded {
                     let inwardDir = hitLeft ? 1 : -1
-                    petWebView.evaluateJavaScript("window.__agyNativeStep?.(0, 0, \(inwardDir))", completionHandler: nil)
-                    petWebView.evaluateJavaScript("window.__agyNativeStep?.(0, 0, 0)", completionHandler: nil)
+                    petWebView.evaluateJavaScript("window.__agyNativeFlip?.(\(inwardDir < 0 ? "true" : "false"))", completionHandler: nil)
                 }
                 stopThrowPhysics(notifyLanded: true, impactSpeed: wallImpact)
                 scheduleEdgePeekIdleTimer()
@@ -1733,14 +1829,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             jsSpriteBounds = NSRect(x: x, y: y, width: w, height: h)
             jsStageBottomOffset = max(0, CGFloat((sb["stageBottomOffset"] as? NSNumber)?.doubleValue ?? 0))
             hasDedicatedPeekSprite = (sb["hasDedicatedPeek"] as? Bool) ?? false
-            if let pb = sb["peekBounds"] as? [String: Any] {
+            let pb = sb["peekBounds"] as? [String: Any]
+            hasDedicatedBottomPeekSprite = (sb["hasDedicatedBottomPeek"] as? Bool)
+                ?? (pb?["hasDedicatedBottomPeek"] as? Bool)
+                ?? (payload["hasDedicatedBottomPeek"] as? Bool)
+                ?? false
+            hasDedicatedTopPeekSprite = (sb["hasDedicatedTopPeek"] as? Bool)
+                ?? (pb?["hasDedicatedTopPeek"] as? Bool)
+                ?? (payload["hasDedicatedTopPeek"] as? Bool)
+                ?? false
+            if let pb {
                 jsPeekRightBezelX = (pb["rightEdgeBezelX"] as? NSNumber).map { CGFloat($0.doubleValue) }
                 jsPeekLeftBezelX = (pb["leftEdgeBezelX"] as? NSNumber).map { CGFloat($0.doubleValue) }
                 jsPeekVisibleHeadWidth = (pb["visibleHeadWidth"] as? NSNumber).map { CGFloat($0.doubleValue) }
+                jsPeekBottomBezelY = ((pb["peekBottomBezelY"] ?? pb["bottomEdgeBezelY"]) as? NSNumber).map { CGFloat($0.doubleValue) }
+                jsPeekTopBezelY = ((pb["peekTopBezelY"] ?? pb["topEdgeBezelY"]) as? NSNumber).map { CGFloat($0.doubleValue) }
             } else {
                 jsPeekRightBezelX = nil
                 jsPeekLeftBezelX = nil
                 jsPeekVisibleHeadWidth = nil
+                jsPeekBottomBezelY = nil
+                jsPeekTopBezelY = nil
+            }
+            if jsPeekBottomBezelY == nil,
+               let bottomY = ((sb["peekBottomBezelY"] ?? payload["peekBottomBezelY"]) as? NSNumber) {
+                jsPeekBottomBezelY = CGFloat(bottomY.doubleValue)
+            }
+            if jsPeekTopBezelY == nil,
+               let topY = ((sb["peekTopBezelY"] ?? payload["peekTopBezelY"]) as? NSNumber) {
+                jsPeekTopBezelY = CGFloat(topY.doubleValue)
             }
         }
     }
@@ -1798,16 +1915,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
         case "setCuriousPeek":
             let nextCurious = (payload["curious"] as? Bool) ?? false
-            if let dedicated = payload["hasDedicatedPeek"] as? Bool {
+            var dedicatedChanged = false
+            if let dedicated = payload["hasDedicatedPeek"] as? Bool, dedicated != hasDedicatedPeekSprite {
                 hasDedicatedPeekSprite = dedicated
+                dedicatedChanged = true
             }
-            if nextCurious != isCuriousPeek {
+            if let dedicatedBottom = payload["hasDedicatedBottomPeek"] as? Bool, dedicatedBottom != hasDedicatedBottomPeekSprite {
+                hasDedicatedBottomPeekSprite = dedicatedBottom
+                dedicatedChanged = true
+            }
+            if let dedicatedTop = payload["hasDedicatedTopPeek"] as? Bool, dedicatedTop != hasDedicatedTopPeekSprite {
+                hasDedicatedTopPeekSprite = dedicatedTop
+                dedicatedChanged = true
+            }
+            let curiousChanged = (nextCurious != isCuriousPeek)
+            if curiousChanged {
                 isCuriousPeek = nextCurious
-                if let side = edgePeekSide, edgePeekAnimTimer == nil,
-                   let screen = preferredScreen(forPoint: NSPoint(x: petPanel.frame.midX, y: petPanel.frame.midY)) {
-                    let nextOrigin = peekTargetOrigin(for: side, size: petPanel.frame.size, on: screen)
-                    animatePanelOrigin(to: nextOrigin, duration: 0.22, overshoot: 0.0, completion: nil)
-                }
+            }
+            if (curiousChanged || dedicatedChanged),
+               let side = edgePeekSide, edgePeekAnimTimer == nil,
+               let screen = preferredScreen(forPoint: NSPoint(x: petPanel.frame.midX, y: petPanel.frame.midY)) {
+                let nextOrigin = peekTargetOrigin(for: side, size: petPanel.frame.size, on: screen)
+                animatePanelOrigin(to: nextOrigin, duration: 0.22, overshoot: 0.0, completion: nil)
             }
 
         case "enterEdgePeek":
@@ -1843,6 +1972,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         case "setRoam":
             let enabled = (payload["value"] as? Bool) ?? (payload["roamEnabled"] as? Bool) ?? false
             setRoamEnabled(enabled, exitEdgePeekIfActive: enabled)
+
+        case "setRoamScope":
+            let rawScope = (payload["value"] as? String) ?? (payload["roamScope"] as? String) ?? "fullscreen"
+            setRoamScope(rawScope)
 
         case "dragMove":
             let dx = CGFloat((payload["deltaX"] as? NSNumber)?.doubleValue ?? 0)
@@ -2018,6 +2151,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         if let roam = settings["roamEnabled"] as? Bool {
             setRoamEnabled(roam)
         }
+        if let rawScope = settings["roamScope"] as? String {
+            setRoamScope(rawScope)
+        }
         if let blur = settings["privacyBlur"] as? Bool {
             privacyBlur = blur
         }
@@ -2178,12 +2314,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             let minX = vf.minX - sp.minX + 12.0
             let maxX = max(minX, vf.maxX - sp.maxX - 12.0)
             let clampedX = min(max(petPanel.frame.origin.x, minX), maxX)
+            if hasDedicatedBottomPeekSprite {
+                let vh = jsViewportHeight > 0 ? jsViewportHeight : size.height
+                let bottomEdgeInPanel = jsPeekBottomBezelY.map { vh - $0 } ?? jsStageBottomOffset
+                let verticalCuriousNudge: CGFloat = isCuriousPeek ? 10.0 : 0.0
+                return NSPoint(x: round(clampedX), y: round(vf.minY - bottomEdgeInPanel + verticalCuriousNudge))
+            }
             return NSPoint(x: round(clampedX), y: round(vf.minY - 4.0 + curiousNudge))
 
         case "top":
             let minX = vf.minX - sp.minX + 12.0
             let maxX = max(minX, vf.maxX - sp.maxX - 12.0)
             let clampedX = min(max(petPanel.frame.origin.x, minX), maxX)
+            if hasDedicatedTopPeekSprite {
+                let vh = jsViewportHeight > 0 ? jsViewportHeight : size.height
+                let topEdgeInPanel = jsPeekTopBezelY.map { vh - $0 } ?? sp.maxY
+                let verticalCuriousNudge: CGFloat = isCuriousPeek ? 10.0 : 0.0
+                return NSPoint(x: round(clampedX), y: round(vf.maxY - topEdgeInPanel - verticalCuriousNudge))
+            }
             let stageH = 158.0 * s
             let headBottomInPanel = jsStageBottomOffset + max(0.0, stageH - sp.maxY)
             let visiblePts = 68.0 * s + curiousNudge
@@ -2354,8 +2502,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         let dt = CGFloat(min(0.04, max(0.004, now - edgePeekLastTickTime)))
         edgePeekLastTickTime = now
 
-        let curOrigin = petPanel.frame.origin
-        let rem = abs(borderOrigin.x - curOrigin.x)
+        let oldOrigin = petPanel.frame.origin
+        let rem = abs(borderOrigin.x - oldOrigin.x)
         let decel = min(1.0, max(0.32, rem / 36.0))
         let desiredSpeed = cruiseSpeed * decel
         let blend = CGFloat(1.0 - exp(-12.0 * Double(dt)))
@@ -2363,31 +2511,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
         let stepMag = min(rem, edgePeekApproachSpeed * dt)
         let dx = dir * stepMag
-        let nextX = curOrigin.x + dx
-        let nextY = curOrigin.y + (borderOrigin.y - curOrigin.y) * CGFloat(1.0 - exp(-6.0 * Double(dt)))
+        let nextX = oldOrigin.x + dx
+        let nextY = oldOrigin.y + (borderOrigin.y - oldOrigin.y) * CGFloat(1.0 - exp(-6.0 * Double(dt)))
         petPanel.setFrameOrigin(NSPoint(x: nextX, y: nextY))
 
-        let actualOriginX = petPanel.frame.origin.x
-        let actualDx = actualOriginX - curOrigin.x
-        let actualMoved = min(abs(nextX - curOrigin.x), abs(actualDx))
-        if actualMoved < 0.08 {
+        let newOrigin = petPanel.frame.origin
+        let actualDx = newOrigin.x - oldOrigin.x
+        let actualDy = newOrigin.y - oldOrigin.y
+        let actualDist = hypot(actualDx, actualDy)
+        if actualDist <= 0.05 {
             edgePeekStallTicks += 1
         } else {
             edgePeekStallTicks = 0
         }
 
         if isPetLoaded {
-            if abs(actualDx) > 0.001 || abs(edgePeekApproachSpeed) > 0.01 {
+            if actualDist > 0.05 {
                 isNativeWalkActiveInJS = true
+                let actualVx = CGFloat(dirInt) * (actualDist / dt)
+                let script = String(
+                    format: "window.__agyNativeStep?.(%.3f, %.2f, %d, %.3f)",
+                    Double(actualDx),
+                    Double(actualVx),
+                    dirInt,
+                    Double(actualDy)
+                )
+                petWebView.evaluateJavaScript(script, completionHandler: nil)
+            } else {
+                petWebView.evaluateJavaScript("window.__agyNativeStep?.(0, 0, 0, 0)", completionHandler: nil)
             }
-            let vx = dir * edgePeekApproachSpeed
-            let script = String(format: "window.__agyNativeStep?.(%.3f, %.2f, %d)", Double(actualDx), Double(vx), dirInt)
-            petWebView.evaluateJavaScript(script, completionHandler: nil)
         }
 
-        if abs(borderOrigin.x - actualOriginX) <= 2.5
+        if abs(borderOrigin.x - newOrigin.x) <= 2.5
             || (now - edgePeekApproachStartTime) > 3.2
-            || edgePeekStallTicks >= 4 {
+            || edgePeekStallTicks >= 6 {
             edgePeekAnimTimer?.invalidate()
             edgePeekAnimTimer = nil
             isApproachingEdgePeek = false
@@ -2398,7 +2555,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         }
     }
 
-    private func detachFromEdgePeekForDrag() {
+    private func detachFromEdgePeekForDrag(prevSide: String? = nil) {
+        let capturedPrevSide = prevSide ?? edgePeekSide
         edgePeekAnimTimer?.invalidate()
         edgePeekAnimTimer = nil
         edgePeekIdleTimer?.invalidate()
@@ -2407,7 +2565,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         edgePeekSide = nil
         refreshTrayMenu()
         if isPetLoaded {
-            petWebView.evaluateJavaScript("window.__agySetEdgePeekState?.(null, 'drag')", completionHandler: nil)
+            let prevArg = capturedPrevSide ?? ""
+            petWebView.evaluateJavaScript("window.__agySetEdgePeekState?.(null, 'drag', '\(prevArg)')", completionHandler: nil)
         }
     }
 
@@ -2428,7 +2587,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
         if isPetLoaded {
             let phase = animated ? "popout" : "instant"
-            petWebView.evaluateJavaScript("window.__agySetEdgePeekState?.(null, '\(phase)')", completionHandler: nil)
+            petWebView.evaluateJavaScript("window.__agySetEdgePeekState?.(null, '\(phase)', '\(side)')", completionHandler: nil)
         }
 
         guard let screen = preferredScreen(forPoint: NSPoint(x: petPanel.frame.midX, y: petPanel.frame.midY)) else {
@@ -2504,16 +2663,99 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         refreshTrayMenu()
     }
 
+    private func setRoamScope(_ rawScope: String) {
+        let nextScope = (rawScope == "bottom") ? "bottom" : "fullscreen"
+        let changed = (roamScope != nextScope)
+        roamScope = nextScope
+        refreshTrayMenu()
+        if changed && roamEnabled && roamTimer != nil {
+            scheduleNextRoamLeg(afterDelay: 0.25, triggerPauseAction: false)
+        }
+    }
+
     private func resumeRoamIfEligible(afterDelay delaySec: TimeInterval = 1.2) {
         guard canStartOrResumeRoam else { return }
         guard roamTimer == nil, roamResumeTimer == nil else { return }
         guard !isPointerHoveringPet else { return }
-        scheduleNextRoamLeg(afterDelay: delaySec)
+        scheduleNextRoamLeg(afterDelay: delaySec, triggerPauseAction: false)
     }
 
     private func smoothStep01(_ x: Double) -> CGFloat {
         let t = max(0.0, min(1.0, x))
         return CGFloat(t * t * (3.0 - 2.0 * t))
+    }
+
+    private func pickFullscreenRoamTarget(
+        from start: NSPoint,
+        safeMinX: CGFloat,
+        safeMaxX: CGFloat,
+        safeMinY: CGFloat,
+        safeMaxY: CGFloat
+    ) -> NSPoint {
+        let spanX = max(0, safeMaxX - safeMinX)
+        let spanY = max(0, safeMaxY - safeMinY)
+        let clampPt: (CGFloat, CGFloat) -> NSPoint = { x, y in
+            NSPoint(
+                x: min(max(x, safeMinX), safeMaxX),
+                y: min(max(y, safeMinY), safeMaxY)
+            )
+        }
+
+        var best = clampPt(start.x, start.y)
+        var bestScore: CGFloat = -1.0
+
+        for _ in 0..<10 {
+            let styleRoll = Double.random(in: 0..<1)
+            let candidate: NSPoint
+            if styleRoll < 0.20 {
+                // Occasional floor walk
+                let dist = CGFloat.random(in: 180.0...520.0)
+                let dir: CGFloat
+                if start.x <= safeMinX + 40.0 { dir = 1.0 }
+                else if start.x >= safeMaxX - 40.0 { dir = -1.0 }
+                else { dir = Bool.random() ? 1.0 : -1.0 }
+                let floorJitter = CGFloat.random(in: 0...min(24.0, spanY))
+                candidate = clampPt(start.x + dir * dist, safeMinY + floorJitter)
+            } else if styleRoll < 0.45 {
+                // Horizontal glide at current altitude (±32pt)
+                let dist = CGFloat.random(in: 180.0...540.0)
+                let dir: CGFloat
+                if start.x <= safeMinX + 40.0 { dir = 1.0 }
+                else if start.x >= safeMaxX - 40.0 { dir = -1.0 }
+                else { dir = Bool.random() ? 1.0 : -1.0 }
+                let dy = CGFloat.random(in: -32.0...32.0)
+                candidate = clampPt(start.x + dir * dist, start.y + dy)
+            } else {
+                // Diagonal cruise / mid-screen exploration
+                let angle = CGFloat.random(in: 0...(2.0 * .pi))
+                let dist = CGFloat.random(in: 180.0...560.0)
+                var tx = start.x + cos(angle) * dist
+                var ty = start.y + sin(angle) * dist
+                if tx < safeMinX || tx > safeMaxX {
+                    tx = start.x - cos(angle) * dist
+                }
+                if ty < safeMinY || ty > safeMaxY {
+                    ty = start.y - sin(angle) * dist
+                }
+                candidate = clampPt(tx, ty)
+            }
+
+            let d = hypot(candidate.x - start.x, candidate.y - start.y)
+            let inSweetSpot = (d >= 180.0 && d <= 560.0)
+            let score = inSweetSpot ? (1000.0 + d) : d
+            if score > bestScore {
+                bestScore = score
+                best = candidate
+            }
+            if inSweetSpot { break }
+        }
+
+        if hypot(best.x - start.x, best.y - start.y) < 40.0 && (spanX > 40.0 || spanY > 40.0) {
+            let farX = (start.x - safeMinX) > (safeMaxX - start.x) ? safeMinX : safeMaxX
+            let farY = (start.y - safeMinY) > (safeMaxY - start.y) ? safeMinY : safeMaxY
+            best = clampPt(farX, farY)
+        }
+        return best
     }
 
     private func startRoamLeg() {
@@ -2528,20 +2770,62 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         let frame = petPanel.frame
         let sp = unshiftedSpriteRectInPanel(forSize: frame.size)
         let screen = preferredScreen(forPoint: NSPoint(x: frame.midX, y: frame.minY + sp.midY))
-        if let vf = screen?.visibleFrame {
-            let minX = vf.minX - sp.minX
-            let maxX = max(minX, vf.maxX - sp.maxX)
-            if frame.origin.x <= minX + 18.0 {
-                roamDirection = 1.0
-            } else if frame.origin.x >= maxX - 18.0 {
-                roamDirection = -1.0
-            } else {
-                roamDirection = Bool.random() ? 1.0 : -1.0
+        roamStartOrigin = frame.origin
+
+        if roamScope == "fullscreen", let vf = screen?.visibleFrame {
+            let safeMinX = vf.minX - sp.minX + 14.0
+            let safeMaxX = max(safeMinX, vf.maxX - sp.maxX - 14.0)
+            let safeMinY = vf.minY - sp.minY + 6.0
+            let safeMaxY = max(safeMinY, vf.maxY - sp.maxY - 18.0)
+
+            let target = pickFullscreenRoamTarget(
+                from: frame.origin,
+                safeMinX: safeMinX,
+                safeMaxX: safeMaxX,
+                safeMinY: safeMinY,
+                safeMaxY: safeMaxY
+            )
+            roamTargetOrigin = target
+            let legDx = target.x - frame.origin.x
+            let legDy = target.y - frame.origin.y
+            let totalDist = hypot(legDx, legDy)
+            if totalDist < 12.0 {
+                scheduleNextRoamLeg(afterDelay: 2.5, triggerPauseAction: false)
+                return
+            }
+
+            if abs(legDx) >= 8.0 {
+                roamFacingDir = legDx >= 0 ? 1 : -1
+            }
+            roamDirection = CGFloat(roamFacingDir)
+            roamCruiseSpeed = CGFloat.random(in: 52.0...74.0)
+            roamLegDuration = max(1.6, Double(totalDist / roamCruiseSpeed) + 0.65)
+
+            if legDy > 40.0 && isPetLoaded {
+                petWebView.evaluateJavaScript("window.__agyNativeRoamAction?.('hop')", completionHandler: nil)
             }
         } else {
-            roamDirection = Bool.random() ? 1.0 : -1.0
+            if let vf = screen?.visibleFrame {
+                let minX = vf.minX - sp.minX
+                let maxX = max(minX, vf.maxX - sp.maxX)
+                let minY = vf.minY - sp.minY
+                if frame.origin.x <= minX + 18.0 {
+                    roamDirection = 1.0
+                } else if frame.origin.x >= maxX - 18.0 {
+                    roamDirection = -1.0
+                } else {
+                    roamDirection = Bool.random() ? 1.0 : -1.0
+                }
+                roamFacingDir = roamDirection >= 0 ? 1 : -1
+                roamTargetOrigin = NSPoint(x: roamDirection > 0 ? maxX : minX, y: minY)
+            } else {
+                roamDirection = Bool.random() ? 1.0 : -1.0
+                roamFacingDir = roamDirection >= 0 ? 1 : -1
+            }
+            roamCruiseSpeed = 62.0
+            roamLegDuration = Double.random(in: 3.1...6.4)
         }
-        roamLegDuration = Double.random(in: 3.1...6.4)
+
         roamLegElapsed = 0
         roamCurrentSpeed = 0
         roamStallTicks = 0
@@ -2554,15 +2838,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         }
     }
 
-    private func scheduleNextRoamLeg(afterDelay delaySec: TimeInterval? = nil) {
+    private func scheduleNextRoamLeg(afterDelay delaySec: TimeInterval? = nil, triggerPauseAction: Bool = false) {
         roamTimer?.invalidate()
         roamTimer = nil
         roamCurrentSpeed = 0
         notifyStepStop()
 
+        if triggerPauseAction && isPetLoaded && !isPointerHoveringPet && !shouldSuspendPetActivity && edgePeekSide == nil {
+            if Double.random(in: 0..<1) < 0.55 {
+                let actions = ["look", "hop", "yawn", "sit", "stretch", "wave"]
+                if let picked = actions.randomElement() {
+                    petWebView.evaluateJavaScript("window.__agyNativeRoamAction?.('\(picked)')", completionHandler: nil)
+                }
+            }
+        }
+
         guard canStartOrResumeRoam else { return }
         roamResumeTimer?.invalidate()
-        let pauseSec = delaySec ?? Double.random(in: 2.6...5.2)
+        let pauseSec = delaySec ?? Double.random(in: 2.2...5.5)
         // One-shot pause timer: 0 CPU wakeups while standing still between walks!
         roamResumeTimer = Timer.scheduledTimer(withTimeInterval: pauseSec, repeats: false) { [weak self] _ in
             Task { @MainActor in
@@ -2589,7 +2882,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         lastWalkNotifiedDir = 0
         isNativeWalkActiveInJS = false
         if needsReset && isPetLoaded {
-            petWebView.evaluateJavaScript("window.__agyNativeStep?.(0, 0, 0); window.__agyNativeWalk?.(0);", completionHandler: nil)
+            petWebView.evaluateJavaScript("window.__agyNativeStep?.(0, 0, 0, 0); window.__agyNativeWalk?.(0);", completionHandler: nil)
         }
     }
 
@@ -2613,8 +2906,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         }
         let pointerHoveringPet = isPointerHoveringPet
 
-        let maxCruiseSpeed: CGFloat = 62.0
+        var frame = petPanel.frame
+        let oldOrigin = frame.origin
+        let sp = unshiftedSpriteRectInPanel(forSize: frame.size)
+        let screen = preferredScreen(forPoint: NSPoint(x: frame.midX, y: frame.minY + sp.midY))
+        guard let vf = screen?.visibleFrame else { return }
+
+        let minX = vf.minX - sp.minX
+        let maxX = max(minX, vf.maxX - sp.maxX)
+        let minY = vf.minY - sp.minY
+        let maxY = max(minY, vf.maxY - sp.maxY)
+
+        if maxX - minX < 4.0 {
+            roamStallTicks = 0
+            savePetOrigin()
+            scheduleNextRoamLeg(triggerPauseAction: false)
+            return
+        }
+
         let rampDuration: TimeInterval = 0.35
+        let isFullscreen = (roamScope == "fullscreen")
+        let remX = roamTargetOrigin.x - oldOrigin.x
+        let remY = roamTargetOrigin.y - oldOrigin.y
+        let remDist = hypot(remX, remY)
 
         let targetSpeed: CGFloat
         if pointerHoveringPet {
@@ -2624,8 +2938,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             roamLegElapsed += dt
             let remaining = max(0.0, roamLegDuration - roamLegElapsed)
             let accelEase = smoothStep01(roamLegElapsed / rampDuration)
-            let decelEase = smoothStep01(remaining / rampDuration)
-            targetSpeed = maxCruiseSpeed * min(accelEase, decelEase)
+            let timeDecelEase = smoothStep01(remaining / rampDuration)
+            if isFullscreen {
+                let distDecelEase = max(0.18, smoothStep01(Double(remDist) / 48.0))
+                targetSpeed = roamCruiseSpeed * min(accelEase, min(distDecelEase, timeDecelEase))
+            } else {
+                targetSpeed = roamCruiseSpeed * min(accelEase, timeDecelEase)
+            }
         }
 
         let blend = CGFloat(1.0 - exp(-14.0 * dt))
@@ -2639,90 +2958,125 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             return
         }
 
-        if !pointerHoveringPet && roamLegElapsed >= roamLegDuration && roamCurrentSpeed < 1.2 {
-            roamStallTicks = 0
-            savePetOrigin()
-            scheduleNextRoamLeg()
-            return
+        if !pointerHoveringPet {
+            if isFullscreen && remDist <= 4.0 {
+                roamStallTicks = 0
+                savePetOrigin()
+                scheduleNextRoamLeg(triggerPauseAction: true)
+                return
+            }
+            if roamLegElapsed >= roamLegDuration && roamCurrentSpeed < 1.2 {
+                roamStallTicks = 0
+                savePetOrigin()
+                scheduleNextRoamLeg(triggerPauseAction: true)
+                return
+            }
         }
 
-        var frame = petPanel.frame
-        let prevOriginX = frame.origin.x
-        let sp = unshiftedSpriteRectInPanel(forSize: frame.size)
-        let screen = preferredScreen(forPoint: NSPoint(x: frame.midX, y: frame.minY + sp.midY))
-        guard let vf = screen?.visibleFrame else { return }
+        let desiredX: CGFloat
+        let desiredY: CGFloat
+        var hitBoundary = false
 
-        let minX = vf.minX - sp.minX
-        let maxX = max(minX, vf.maxX - sp.maxX)
-        let minY = vf.minY - sp.minY
-        let maxY = max(minY, vf.maxY - sp.maxY)
+        if isFullscreen {
+            if remDist <= 0.001 {
+                roamStallTicks = 0
+                savePetOrigin()
+                scheduleNextRoamLeg(triggerPauseAction: true)
+                return
+            }
+            let ux = remX / remDist
+            let uy = remY / remDist
+            let stepMag = min(remDist, roamCurrentSpeed * CGFloat(dt))
+            desiredX = oldOrigin.x + ux * stepMag
+            desiredY = oldOrigin.y + uy * stepMag
 
-        if maxX - minX < 4.0 {
-            roamStallTicks = 0
-            savePetOrigin()
-            scheduleNextRoamLeg()
-            return
+            let clampedX = min(max(desiredX, minX), maxX)
+            let clampedY = min(max(desiredY, minY), maxY)
+            if (ux < -0.01 && desiredX <= minX)
+                || (ux > 0.01 && desiredX >= maxX)
+                || (uy < -0.01 && desiredY <= minY)
+                || (uy > 0.01 && desiredY >= maxY) {
+                hitBoundary = true
+                frame.origin = NSPoint(x: clampedX, y: clampedY)
+            } else {
+                frame.origin = NSPoint(x: clampedX, y: clampedY)
+            }
+        } else {
+            let vx = roamDirection * roamCurrentSpeed
+            let dx = vx * CGFloat(dt)
+            desiredX = oldOrigin.x + dx
+            let targetY = minY
+            let rawNextY = abs(oldOrigin.y - targetY) > 1.5
+                ? oldOrigin.y + (targetY - oldOrigin.y) * CGFloat(1.0 - exp(-8.0 * dt))
+                : targetY
+            desiredY = min(max(rawNextY, minY), maxY)
+
+            if (roamDirection < 0 && desiredX <= minX) || (roamDirection > 0 && desiredX >= maxX) {
+                hitBoundary = true
+                frame.origin = NSPoint(x: roamDirection < 0 ? minX : maxX, y: desiredY)
+            } else {
+                frame.origin = NSPoint(x: desiredX, y: desiredY)
+            }
         }
 
-        let vx = roamDirection * roamCurrentSpeed
-        let dx = vx * CGFloat(dt)
-        let nextX = frame.origin.x + dx
-
-        let targetY = minY
-        let rawNextY = abs(frame.origin.y - targetY) > 1.5
-            ? frame.origin.y + (targetY - frame.origin.y) * CGFloat(1.0 - exp(-8.0 * dt))
-            : targetY
-        let nextY = min(max(rawNextY, minY), maxY)
-
-        if (roamDirection < 0 && nextX <= minX) || (roamDirection > 0 && nextX >= maxX) {
-            let clampedX = roamDirection < 0 ? minX : maxX
-            frame.origin = NSPoint(x: clampedX, y: nextY)
+        if hitBoundary {
             petPanel.setFrameOrigin(frame.origin)
             roamStallTicks = 0
             savePetOrigin()
             syncWebViewEdgeLayout()
-            scheduleNextRoamLeg()
+            notifyStepStop()
+            scheduleNextRoamLeg(triggerPauseAction: true)
             return
         }
 
-        frame.origin = NSPoint(x: nextX, y: nextY)
+        let desiredDist = hypot(frame.origin.x - oldOrigin.x, frame.origin.y - oldOrigin.y)
         petPanel.setFrameOrigin(frame.origin)
         syncWebViewEdgeLayout()
 
-        let actualDx = petPanel.frame.origin.x - prevOriginX
-        if !pointerHoveringPet && roamLegElapsed > rampDuration && targetSpeed >= 12.0 && roamCurrentSpeed >= 8.0 {
-            if abs(actualDx) < 0.08 {
-                roamStallTicks += 1
-                if roamStallTicks >= 4 {
-                    roamStallTicks = 0
-                    savePetOrigin()
-                    scheduleNextRoamLeg()
-                    return
-                }
-            } else {
+        let newOrigin = petPanel.frame.origin
+        let actualDx = newOrigin.x - oldOrigin.x
+        let actualDy = newOrigin.y - oldOrigin.y
+        let actualDist = hypot(actualDx, actualDy)
+
+        let commandedAndBlocked = (desiredDist >= 0.12 && actualDist < 0.08)
+        let cruisingAndStalled = (roamLegElapsed > rampDuration
+            && (!isFullscreen || remDist > 8.0)
+            && (roamLegDuration - roamLegElapsed) > rampDuration
+            && actualDist < 0.08)
+        if !pointerHoveringPet && (commandedAndBlocked || cruisingAndStalled) {
+            roamStallTicks += 1
+            if roamStallTicks >= 3 {
                 roamStallTicks = 0
+                savePetOrigin()
+                notifyStepStop()
+                scheduleNextRoamLeg(triggerPauseAction: false)
+                return
             }
         } else {
             roamStallTicks = 0
         }
 
-        let dirInt = roamDirection >= 0 ? 1 : -1
+        let dirInt = isFullscreen ? roamFacingDir : (roamDirection >= 0 ? 1 : -1)
         if isPetLoaded {
-            if dirInt != lastWalkNotifiedDir {
-                lastWalkNotifiedDir = dirInt
+            if actualDist > 0.05 {
+                if dirInt != lastWalkNotifiedDir {
+                    lastWalkNotifiedDir = dirInt
+                    isNativeWalkActiveInJS = true
+                    petWebView.evaluateJavaScript("window.__agyNativeWalk?.(\(dirInt))", completionHandler: nil)
+                }
                 isNativeWalkActiveInJS = true
-                petWebView.evaluateJavaScript("window.__agyNativeWalk?.(\(dirInt))", completionHandler: nil)
+                let actualVx = CGFloat(dirInt) * (actualDist / CGFloat(dt))
+                let stepScript = String(
+                    format: "window.__agyNativeStep?.(%.3f, %.2f, %d, %.3f)",
+                    Double(actualDx),
+                    Double(actualVx),
+                    dirInt,
+                    Double(actualDy)
+                )
+                petWebView.evaluateJavaScript(stepScript, completionHandler: nil)
+            } else if isNativeWalkActiveInJS || lastWalkNotifiedDir != 0 {
+                petWebView.evaluateJavaScript("window.__agyNativeStep?.(0, 0, 0, 0)", completionHandler: nil)
             }
-            if abs(actualDx) > 0.001 || abs(vx) > 0.01 {
-                isNativeWalkActiveInJS = true
-            }
-            let stepScript = String(
-                format: "window.__agyNativeStep?.(%.3f, %.2f, %d)",
-                Double(actualDx),
-                Double(vx),
-                dirInt
-            )
-            petWebView.evaluateJavaScript(stepScript, completionHandler: nil)
         }
     }
 
@@ -2983,6 +3337,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         let next = !roamEnabled
         setRoamEnabled(next, exitEdgePeekIfActive: next)
         postPetSettingsUpdate(["roamEnabled": next])
+    }
+
+    @objc private func handleSelectRoamScope(_ sender: NSMenuItem) {
+        guard let scope = sender.representedObject as? String,
+              ["fullscreen", "bottom"].contains(scope) else {
+            return
+        }
+        setRoamScope(scope)
+        postPetSettingsUpdate(["roamScope": scope])
     }
 
     @objc private func handleTogglePrivacyBlur() {

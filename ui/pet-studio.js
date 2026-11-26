@@ -9,7 +9,19 @@
     ['happy', '开心 (happy)'],
     ['drag', '拖拽 (drag)'],
     ['sleep', '睡眠 (sleep)'],
-    ['peek', '探头 (peek)'],
+    ['peek', '侧边探头 (peek)'],
+    ['peek_bottom', '底部探头 (peek_bottom)'],
+    ['peek_bottom_blink', '底部眨眼 (peek_bottom_blink)'],
+    ['peek_top', '顶部探头 (peek_top)'],
+    ['peek_top_blink', '顶部眨眼 (peek_top_blink)'],
+    ['top_pull', '顶部拉出 (top_pull)'],
+    ['hop', '跳跃 (hop)'],
+    ['yawn', '打哈欠 (yawn)'],
+    ['look', '张望 (look)'],
+  ];
+  const ROAM_SCOPE_OPTIONS = [
+    ['fullscreen', '全屏自由漫步'],
+    ['bottom', '仅底部巡逻'],
   ];
   const TOGGLE_ITEMS = [
     ['desktopPetEnabled', '桌面悬浮星灵'],
@@ -81,6 +93,7 @@
     showPill: false,
     compactPill: false,
     roamEnabled: false,
+    roamScope: 'fullscreen',
     edgePeekEnabled: true,
     edgePeekIdleSec: 35,
     restReminderEnabled: true,
@@ -335,6 +348,13 @@
       chk.checked = DEFAULT_TRUE_TOGGLES.has(key) ? s[key] !== false : Boolean(s[key]);
     }
 
+    // 6b. Roam scope segmented switcher
+    const curRoamScope = s.roamScope === 'bottom' ? 'bottom' : 'fullscreen';
+    for (const btn of rootEl.querySelectorAll('.roam-scope-btn')) {
+      btn.classList.toggle('active', btn.dataset.roamScope === curRoamScope);
+      btn.disabled = state.mcpSandbox;
+    }
+
     // 7. Custom phrases textarea (NEVER overwrite while user is typing!)
     if (controlsRefs.phraseLbl) {
       controlsRefs.phraseLbl.textContent = `自定义闲置台词 (${activeId} · 每行一条)`;
@@ -538,6 +558,28 @@
       toggles.appendChild(wrap);
     }
 
+    // Roam scope segmented control
+    const currentRoamScope = state.settings.roamScope === 'bottom' ? 'bottom' : 'fullscreen';
+    const roamScopeRow = h('div', 'studio-theme-row');
+    roamScopeRow.appendChild(h('span', 'studio-field-lbl', '漫步范围'));
+    const roamScopeSeg = h('div', 'theme-switcher');
+    for (const [scope, label] of ROAM_SCOPE_OPTIONS) {
+      const btn = Object.assign(
+        h('button', `theme-switch-btn roam-scope-btn${currentRoamScope === scope ? ' active' : ''}`, label),
+        { type: 'button', disabled: state.mcpSandbox }
+      );
+      btn.dataset.roamScope = scope;
+      btn.addEventListener('click', () => {
+        state.settings.roamScope = scope;
+        for (const sibling of roamScopeSeg.querySelectorAll('.roam-scope-btn')) {
+          sibling.classList.toggle('active', sibling.dataset.roamScope === scope);
+        }
+        queueSaveSettings({ roamScope: scope }, true);
+      });
+      roamScopeSeg.appendChild(btn);
+    }
+    roamScopeRow.appendChild(roamScopeSeg);
+
     // Custom phrases (reads current activePetId dynamically so switching skin updates smoothly!)
     const activeId = state.settings.activePetId || 'gemini-neko-tan';
     const phraseLbl = h('span', 'studio-field-lbl', `自定义闲置台词 (${activeId} · 每行一条)`);
@@ -573,7 +615,7 @@
       phraseTa: ta,
     };
 
-    body.append(themeRow, scaleBox, opBox, alertBox, toggles, phraseBox);
+    body.append(themeRow, scaleBox, opBox, alertBox, toggles, roamScopeRow, phraseBox);
     card.append(head, body);
     return card;
   }

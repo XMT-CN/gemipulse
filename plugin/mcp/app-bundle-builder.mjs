@@ -441,6 +441,7 @@ function createMcpBridgeShim(embeddedPetsData) {
             showPill: false,
             compactPill: false,
             roamEnabled: false,
+            roamScope: 'fullscreen',
             alwaysOnTop: true,
             themeMode: 'system',
             customPhrases: {}

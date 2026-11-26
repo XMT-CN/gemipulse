@@ -2346,8 +2346,9 @@ test("v3.2: zero legacy brand strings and version 3.2.0 across metadata, skills,
     [nekoPixelPet, true],
     [ichimaruPixelPet, true],
   ]) {
-    assert.equal(pet.version, "3.2.0");
-    assert.equal(Object.keys(pet.poses || {}).length, 18);
+    assert.equal(pet.version, "3.4.0");
+    assert.equal(Object.keys(pet.poses || {}).length, 26);
+    assert.equal(Object.keys(pet.assets || {}).length, 27);
     assert.equal(pet.frameScaleNormalized, true);
     assert.equal(Boolean(pet.pixelated), expectPixel);
   }
@@ -4441,7 +4442,7 @@ test("v3.3.1: sidecar main.mjs registers all v3.3.1 routes, forwards pool/client
   assert.ok(src.includes("'brain-stats.mjs'"), "sidecar WATCHED_CODE_FILES must watch brain-stats.mjs");
 });
 
-test("v3.3.1: all 4 builtin pet packs have valid pet.json, pixelated flag, and 18 complete 384x384 RGBA PNG poses", () => {
+test("v3.4.0: all 4 builtin pet packs have valid pet.json, pixelated flag, and 26 complete 384x384 RGBA PNG poses (27 assets)", () => {
   const EXPECTED_PACKS = [
     { id: "gemini-neko-tan", pixelated: false },
     { id: "gemini-ichimaru", pixelated: false },
@@ -4467,6 +4468,14 @@ test("v3.3.1: all 4 builtin pet packs have valid pet.json, pixelated flag, and 1
     "sleep",
     "peek",
     "peek_blink",
+    "hop",
+    "yawn",
+    "look",
+    "peek_bottom",
+    "peek_bottom_blink",
+    "peek_top",
+    "peek_top_blink",
+    "top_pull",
   ];
   const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
@@ -4482,6 +4491,7 @@ test("v3.3.1: all 4 builtin pet packs have valid pet.json, pixelated flag, and 1
       const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
       assert.equal(manifest.id, spec.id, `${spec.id} manifest id`);
       assert.equal(manifest.type, "states", `${spec.id} manifest type`);
+      assert.equal(manifest.version, "3.4.0", `${spec.id} manifest version`);
       assert.equal(Boolean(manifest.pixelated), spec.pixelated, `${spec.id} manifest pixelated flag`);
 
       const listedPack = listedById.get(spec.id);
@@ -4489,6 +4499,12 @@ test("v3.3.1: all 4 builtin pet packs have valid pet.json, pixelated flag, and 1
       assert.equal(listedPack.builtin, true, `${spec.id} must be builtin`);
       assert.equal(listedPack.pixelated, spec.pixelated, `listPets() ${spec.id} pixelated flag`);
       assert.ok(manifest.assets?.working, `${spec.id} must map assets.working`);
+      assert.equal(Object.keys(manifest.poses || {}).length, 26, `${spec.id} must have 26 poses`);
+      assert.equal(Object.keys(manifest.assets || {}).length, 27, `${spec.id} must have 27 assets`);
+      assert.equal(Object.keys(listedPack.assetUrls || {}).length, 27, `${spec.id} listPets() assetUrls count`);
+      assert.ok(Array.isArray(manifest.phrases?.top_pull) && manifest.phrases.top_pull.length >= 2, `${spec.id} must have top_pull phrases`);
+      assert.ok(Array.isArray(manifest.phrases?.peek_bottom) && manifest.phrases.peek_bottom.length >= 2, `${spec.id} must have peek_bottom phrases`);
+      assert.ok(Array.isArray(manifest.phrases?.peek_top) && manifest.phrases.peek_top.length >= 2, `${spec.id} must have peek_top phrases`);
 
       for (const pose of REQUIRED_POSES) {
         const poseFile = manifest.poses?.[pose];
@@ -4595,8 +4611,8 @@ test("v3.3.1: UI/CSS/JS skin switching, ultra5x calibration, 4-edge peek, and Sw
 
   // 4. macos/GemiPulseOverlay.swift roam guards
   assert.ok(
-    swiftSrc.includes("roamLegElapsed > rampDuration") && swiftSrc.includes("roamCurrentSpeed >= 8.0"),
-    "Swift stepRoam must gate roamStallTicks past acceleration ramp"
+    swiftSrc.includes("actualDist < 0.08") && swiftSrc.includes("roamStallTicks >= 3"),
+    "Swift stepRoam must detect 2D stalls (actualDist < 0.08) and halt after 3 stalled ticks"
   );
   assert.ok(
     /private func scheduleEdgePeekIdleTimer\(\)[\s\S]*?!roamEnabled/.test(swiftSrc),
@@ -4950,6 +4966,53 @@ test("v3.3.1+: Claude Opus 5.5 pricing/quota calibration, pool isolation, stepMo
     assert.equal(anClaudePool.insights.sessionCards[0].contextUsed, 260_000);
     assert.equal(anClaudePool.insights.sessionCards[0].contextLimit, 840_000);
     assert.equal(anClaudePool.insights.sessionCards[0].drillConversationId, claudeSubId);
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test("v3.4.0: roamScope defaults & normalization, dedicated bottom/top peek, top_pull, and 2D walk-in-place guards", () => {
+  const fx = createTempFixture();
+  try {
+    // 1. pet-store.mjs roamScope default & normalization
+    assert.equal(DEFAULT_PET_SETTINGS.roamScope, "fullscreen");
+    const def = loadPetSettings(fx.configDir);
+    assert.equal(def.roamScope, "fullscreen");
+
+    const bottomSaved = savePetSettings({ roamScope: "bottom" }, fx.configDir);
+    assert.equal(bottomSaved.roamScope, "bottom");
+    assert.equal(loadPetSettings(fx.configDir).roamScope, "bottom");
+
+    const upperSaved = savePetSettings({ roamScope: "  FULLSCREEN  " }, fx.configDir);
+    assert.equal(upperSaved.roamScope, "fullscreen");
+    assert.equal(loadPetSettings(fx.configDir).roamScope, "fullscreen");
+
+    const invalidSaved = savePetSettings({ roamScope: "everywhere-invalid" }, fx.configDir);
+    assert.equal(invalidSaved.roamScope, "fullscreen");
+    assert.equal(loadPetSettings(fx.configDir).roamScope, "fullscreen");
+
+    // 2. UI/Rig/Skin/CSS contract guards
+    const studioJs = fs.readFileSync(path.join(PROJECT_ROOT, "ui", "pet-studio.js"), "utf8");
+    const skinsJs = fs.readFileSync(path.join(PROJECT_ROOT, "ui", "pet-skins.js"), "utf8");
+    const rigJs = fs.readFileSync(path.join(PROJECT_ROOT, "ui", "pet-rig.js"), "utf8");
+    const petCss = fs.readFileSync(path.join(PROJECT_ROOT, "ui", "pet.css"), "utf8");
+
+    assert.ok(studioJs.includes("roamScope") && studioJs.includes("全屏自由漫步") && studioJs.includes("仅底部巡逻"));
+    for (const key of ["peek_bottom", "peek_bottom_blink", "peek_top", "peek_top_blink", "top_pull", "hop", "yawn", "look"]) {
+      assert.ok(studioJs.includes(`'${key}'`), `pet-studio.js STATE_KEYS must include ${key}`);
+      assert.ok(skinsJs.includes(`case '${key}':`), `pet-skins.js getFallbackChain must include ${key}`);
+    }
+    assert.ok(rigJs.includes("window.__agyNativeRoamAction ="), "pet-rig.js must expose __agyNativeRoamAction");
+    assert.ok(rigJs.includes("Math.hypot(numDx, numDy)"), "pet-rig.js __agyNativeStep must compute 2D displacement");
+    assert.ok(rigJs.includes("has-dedicated-bottom-peek") && rigJs.includes("has-dedicated-top-peek"));
+    assert.ok(rigJs.includes("peekBottomBezelY") && rigJs.includes("peekTopBezelY"));
+    assert.ok(rigJs.includes("is-top-pull") && rigJs.includes("1250") && rigJs.includes("240"));
+    assert.ok(
+      petCss.includes('body.is-edge-peeking[data-peek-side="bottom"]:not(.has-dedicated-bottom-peek)') &&
+        petCss.includes('body.is-edge-peeking[data-peek-side="top"]:not(.has-dedicated-top-peek)') &&
+        petCss.includes(".is-hop") &&
+        petCss.includes(".is-top-pull")
+    );
   } finally {
     fx.cleanup();
   }

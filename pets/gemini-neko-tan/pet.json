@@ -5,7 +5,7 @@
   "type": "states",
   "author": "ZipZipPipe & CrossPet (CC BY-NC-SA 4.0) · GemiPulse",
   "license": "CC BY-NC-SA 4.0",
-  "version": "3.2.0",
+  "version": "3.4.0",
   "frameScaleNormalized": true,
   "scale": 1.0,
   "accentColor": "#8b5cf6",
@@ -28,7 +28,15 @@
     "drag": "drag.png",
     "sleep": "sleep.png",
     "peek": "peek.png",
-    "peek_blink": "peek_blink.png"
+    "peek_blink": "peek_blink.png",
+    "hop": "hop.png",
+    "yawn": "yawn.png",
+    "look": "look.png",
+    "peek_bottom": "peek_bottom.png",
+    "peek_bottom_blink": "peek_bottom_blink.png",
+    "peek_top": "peek_top.png",
+    "peek_top_blink": "peek_top_blink.png",
+    "top_pull": "top_pull.png"
   },
   "assets": {
     "idle": "idle.png",
@@ -49,7 +57,15 @@
     "drag": "drag.png",
     "sleep": "sleep.png",
     "peek": "peek.png",
-    "peek_blink": "peek_blink.png"
+    "peek_blink": "peek_blink.png",
+    "hop": "hop.png",
+    "yawn": "yawn.png",
+    "look": "look.png",
+    "peek_bottom": "peek_bottom.png",
+    "peek_bottom_blink": "peek_bottom_blink.png",
+    "peek_top": "peek_top.png",
+    "peek_top_blink": "peek_top_blink.png",
+    "top_pull": "top_pull.png"
   },
   "phrases": {
     "idle": [
@@ -132,6 +148,19 @@
       "嘘…本喵藏好啦，应该没人发现我露了耳朵吧？",
       "探个小脑袋出来透透气～摸摸我就出来陪你哦！",
       "小爪子扒紧屏幕边暗中观察…你的思路超清晰喵 ✦"
+    ],
+    "top_pull": [
+      "呀！裙子翻下来了…别看啦 >///<",
+      "呜哇倒过来了！快按住裙摆…笨蛋！",
+      "等、等一下！重力太不友好了啦 >///<"
+    ],
+    "peek_bottom": [
+      "偷偷冒个头看看你在写什么～",
+      "喵？我就在底边暗中观察哦～"
+    ],
+    "peek_top": [
+      "倒挂着看屏幕风景还挺不错嘛～",
+      "喵呜，上面空气真好，不许突然拽我哦！"
     ]
   }
 }

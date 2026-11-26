@@ -103,6 +103,22 @@
         return ['peek', 'idle'];
       case 'peek_blink':
         return ['peek_blink', 'peek', 'idle2', 'idle'];
+      case 'peek_bottom':
+        return ['peek_bottom', 'peek', 'idle'];
+      case 'peek_bottom_blink':
+        return ['peek_bottom_blink', 'peek_bottom', 'peek_blink', 'idle2', 'idle'];
+      case 'peek_top':
+        return ['peek_top', 'peek', 'idle'];
+      case 'peek_top_blink':
+        return ['peek_top_blink', 'peek_top', 'peek_blink', 'idle2', 'idle'];
+      case 'top_pull':
+        return ['top_pull', 'drag', 'dizzy', 'idle'];
+      case 'hop':
+        return ['hop', 'cheer', 'happy', 'idle'];
+      case 'yawn':
+        return ['yawn', 'stretch', 'sleep', 'idle'];
+      case 'look':
+        return ['look', 'thinking', 'wave', 'idle'];
       case 'sleep':
         return ['sleep', 'sit', 'idle'];
       default:
@@ -370,13 +386,17 @@
 
       // Organic breathing & mood cadence (thinking breath scales smoothly with tokPerSec!)
       const isDragging = currentMood === 'drag';
-      const isPeeking = currentMood === 'peek';
+      const isPeeking =
+        currentMood === 'peek' ||
+        currentMood === 'peek_bottom' ||
+        currentMood === 'peek_top';
       const isWalking = currentMood === 'walk' && Math.abs(walkVx) > 1.5;
       const isBouncyJoy =
         currentMood === 'happy' ||
         currentMood === 'cheer' ||
         currentMood === 'done' ||
-        currentMood === 'wave';
+        currentMood === 'wave' ||
+        currentMood === 'hop';
 
       const breathFreq =
         currentMood === 'sleep' ? 1.15 :
@@ -632,16 +652,27 @@
         }
         ensureRunning();
       },
-      stepWalk(dx, vx, dir) {
+      stepWalk(dx, vx, dir, dy = 0) {
         lastNativeStepMs = performance.now();
         const d = Number(dir) || 0;
+        const numDx = Number(dx) || 0;
+        const numDy = Number(dy) || 0;
+        const moved = Math.hypot(numDx, numDy);
         if (d !== 0) {
           setFlipInternal(d, true);
         }
-        const absDx = Math.abs(Number(dx) || 0);
-        walkDistPx += absDx;
-        walkVx = Number(vx) || 0;
-        if (onWalkStepIndex && d !== 0) {
+        if (d === 0 || moved < 0.05) {
+          walkVx = 0;
+          ensureRunning();
+          return;
+        }
+        walkDistPx += moved;
+        const rawVx = Number(vx) || 0;
+        const impliedSpeed = moved * 60;
+        const speedMag = Math.max(Math.abs(rawVx), impliedSpeed);
+        const speedSign = rawVx !== 0 ? Math.sign(rawVx) : (d < 0 ? -1 : 1);
+        walkVx = speedSign * speedMag;
+        if (onWalkStepIndex) {
           onWalkStepIndex(Math.floor(walkDistPx / 14) % 4);
         }
         ensureRunning();
@@ -920,6 +951,9 @@
         'pet-hd-act-stretch',
         'pet-hd-act-thinking',
         'pet-hd-act-wave',
+        'pet-hd-act-hop',
+        'pet-hd-act-yawn',
+        'pet-hd-act-look',
       );
       if (actName) rig.classList.add(`pet-hd-act-${actName}`);
     }
@@ -964,6 +998,38 @@
       }, delay);
     }
 
+    function isPeekState(st) {
+      return st === 'peek' || st === 'peek_bottom' || st === 'peek_top';
+    }
+
+    function getPeekPosePair(st) {
+      if (st === 'peek_bottom') {
+        const hasDedicated = hasPose(pack, 'peek_bottom');
+        return {
+          openPose: hasDedicated ? 'peek_bottom' : (hasPose(pack, 'peek') ? 'peek' : 'idle'),
+          blinkPose: hasDedicated
+            ? (hasPose(pack, 'peek_bottom_blink') ? 'peek_bottom_blink' : null)
+            : (hasPose(pack, 'idle2') ? 'idle2' : null),
+        };
+      }
+      if (st === 'peek_top') {
+        const hasDedicated = hasPose(pack, 'peek_top');
+        return {
+          openPose: hasDedicated ? 'peek_top' : (hasPose(pack, 'peek') ? 'peek' : 'idle'),
+          blinkPose: hasDedicated
+            ? (hasPose(pack, 'peek_top_blink') ? 'peek_top_blink' : null)
+            : (hasPose(pack, 'idle2') ? 'idle2' : null),
+        };
+      }
+      const hasPeekPose = hasPose(pack, 'peek');
+      return {
+        openPose: hasPeekPose ? 'peek' : 'idle',
+        blinkPose: hasPeekPose
+          ? (hasPose(pack, 'peek_blink') ? 'peek_blink' : null)
+          : (hasPose(pack, 'idle2') ? 'idle2' : null),
+      };
+    }
+
     function scheduleIdleMicroAction() {
       if (destroyed || engine.isPaused() || currentState !== 'idle') return;
       const candidates = [];
@@ -971,6 +1037,9 @@
       if (hasPose(pack, 'stretch')) candidates.push({ pose: 'stretch', act: 'stretch', ms: 2100 });
       if (hasPose(pack, 'thinking')) candidates.push({ pose: 'thinking', act: 'thinking', ms: 2400 });
       if (hasPose(pack, 'wave')) candidates.push({ pose: 'wave', act: 'wave', ms: 1800 });
+      if (hasPose(pack, 'hop')) candidates.push({ pose: 'hop', act: 'hop', ms: 1350, impulse: { s: 0.12, sv: 0.85, yv: -120 } });
+      if (hasPose(pack, 'yawn')) candidates.push({ pose: 'yawn', act: 'yawn', ms: 2600 });
+      if (hasPose(pack, 'look')) candidates.push({ pose: 'look', act: 'look', ms: 2200 });
       // Subtle ±3deg curious head tilt + soft perk-up instead of scaleX(-1) flip (preserves hairclip/heterochromia side!)
       candidates.push({ pose: null, tiltDeg: (Math.random() < 0.5 ? -3.0 : 3.0), ms: 1700 });
 
@@ -985,7 +1054,7 @@
           engine.setIdleGlanceTilt(pick.tiltDeg);
           engine.impulse({ s: 0.035, yv: -22 });
         } else {
-          engine.impulse({ s: -0.05, sv: -0.35 });
+          engine.impulse(pick.impulse || { s: -0.05, sv: -0.35 });
           swapSrc(pickImageSrc(pack, pick.pose));
           setActionClass(pick.act);
         }
@@ -1005,19 +1074,16 @@
     }
 
     function schedulePeekBlink() {
-      if (destroyed || engine.isPaused() || currentState !== 'peek') return;
-      const hasPeekPose = hasPose(pack, 'peek');
-      const openPose = hasPeekPose ? 'peek' : 'idle';
-      const blinkPose = hasPeekPose
-        ? (hasPose(pack, 'peek_blink') ? 'peek_blink' : null)
-        : (hasPose(pack, 'idle2') ? 'idle2' : null);
+      if (destroyed || engine.isPaused() || !isPeekState(currentState)) return;
+      const targetState = currentState;
+      const { openPose, blinkPose } = getPeekPosePair(targetState);
       if (!blinkPose) return;
       const delay = 2800 + Math.floor(Math.random() * 2400);
       blinkTimer = setTimeout(() => {
-        if (destroyed || engine.isPaused() || currentState !== 'peek') return;
+        if (destroyed || engine.isPaused() || currentState !== targetState) return;
         swapSrc(pickImageSrc(pack, blinkPose));
         blinkRevertTimer = setTimeout(() => {
-          if (destroyed || engine.isPaused() || currentState !== 'peek') return;
+          if (destroyed || engine.isPaused() || currentState !== targetState) return;
           swapSrc(pickImageSrc(pack, openPose));
           schedulePeekBlink();
         }, 170);
@@ -1025,15 +1091,16 @@
     }
 
     function schedulePeekMicroBob() {
-      if (destroyed || engine.isPaused() || currentState !== 'peek') return;
+      if (destroyed || engine.isPaused() || !isPeekState(currentState)) return;
+      const targetState = currentState;
       const delay = 4400 + Math.floor(Math.random() * 3200);
       microTimer = setTimeout(() => {
-        if (destroyed || engine.isPaused() || currentState !== 'peek') return;
+        if (destroyed || engine.isPaused() || currentState !== targetState) return;
         const tilt = (Math.random() < 0.5 ? -2.2 : 2.2);
         engine.setIdleGlanceTilt(tilt);
-        engine.impulse({ s: 0.032, yv: -18 });
+        engine.impulse({ s: 0.032, yv: targetState === 'peek_top' ? 14 : -18 });
         microRevertTimer = setTimeout(() => {
-          if (destroyed || currentState !== 'peek') return;
+          if (destroyed || currentState !== targetState) return;
           engine.setIdleGlanceTilt(0);
           if (!engine.isPaused()) schedulePeekMicroBob();
         }, 1250);
@@ -1050,9 +1117,9 @@
           scheduleIdleBlink();
           scheduleIdleMicroAction();
         }
-      } else if (currentState === 'peek') {
-        const basePose = hasPose(pack, 'peek') ? 'peek' : 'idle';
-        swapSrc(pickImageSrc(pack, basePose));
+      } else if (isPeekState(currentState)) {
+        const { openPose } = getPeekPosePair(currentState);
+        swapSrc(pickImageSrc(pack, openPose));
         if (!engine.isPaused()) {
           schedulePeekBlink();
           schedulePeekMicroBob();
@@ -1073,9 +1140,10 @@
         swapSrc(pickImageSrc(pack, 'idle'));
         scheduleIdleBlink();
         scheduleIdleMicroAction();
-      } else if (currentState === 'peek') {
+      } else if (isPeekState(currentState)) {
         clearTimers();
-        swapSrc(pickImageSrc(pack, hasPose(pack, 'peek') ? 'peek' : 'idle'));
+        const { openPose } = getPeekPosePair(currentState);
+        swapSrc(pickImageSrc(pack, openPose));
         schedulePeekBlink();
         schedulePeekMicroBob();
       }
@@ -1139,8 +1207,8 @@
         engine.setMood(currentState, true);
         startStateLoop();
       },
-      stepWalk(dx, vx, dir) {
-        engine.stepWalk(dx, vx, dir);
+      stepWalk(dx, vx, dir, dy = 0) {
+        engine.stepWalk(dx, vx, dir, dy);
       },
       setFlip: engine.setFlip,
       impulse: engine.impulse,

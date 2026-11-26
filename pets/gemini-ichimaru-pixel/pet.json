@@ -6,7 +6,7 @@
   "pixelated": true,
   "author": "Ichimaru (@iiiichimarU_03) · GemiPulse Pixel",
   "license": "Personal / Non-Commercial Fan Art Attribution",
-  "version": "3.2.0",
+  "version": "3.4.0",
   "frameScaleNormalized": true,
   "scale": 1.0,
   "accentColor": "#0ea5e9",
@@ -29,7 +29,15 @@
     "drag": "drag.png",
     "sleep": "sleep.png",
     "peek": "peek.png",
-    "peek_blink": "peek_blink.png"
+    "peek_blink": "peek_blink.png",
+    "hop": "hop.png",
+    "yawn": "yawn.png",
+    "look": "look.png",
+    "peek_bottom": "peek_bottom.png",
+    "peek_bottom_blink": "peek_bottom_blink.png",
+    "peek_top": "peek_top.png",
+    "peek_top_blink": "peek_top_blink.png",
+    "top_pull": "top_pull.png"
   },
   "assets": {
     "idle": "idle.png",
@@ -50,7 +58,15 @@
     "drag": "drag.png",
     "sleep": "sleep.png",
     "peek": "peek.png",
-    "peek_blink": "peek_blink.png"
+    "peek_blink": "peek_blink.png",
+    "hop": "hop.png",
+    "yawn": "yawn.png",
+    "look": "look.png",
+    "peek_bottom": "peek_bottom.png",
+    "peek_bottom_blink": "peek_bottom_blink.png",
+    "peek_top": "peek_top.png",
+    "peek_top_blink": "peek_top_blink.png",
+    "top_pull": "top_pull.png"
   },
   "phrases": {
     "idle": [
@@ -133,6 +149,19 @@
       "探出半只星瞳暗中围观……刚才那处边界条件写得挺稳。",
       "藏在窗口边缘后面呢。……不过水滴呆毛好像露馅了。",
       "悄悄扒着边框确认进度……嗯，节奏很好，继续。"
+    ],
+    "top_pull": [
+      "呜哇！衣摆和头发全倒过来了…别看啦！",
+      "重心倒转警告！快、快把我扶正 >_<",
+      "嘶…倒挂太久星瞳都要转晕啦！"
+    ],
+    "peek_bottom": [
+      "底边雷达就位，星瞳持续扫描中～",
+      "悄悄从下面探个头，有新任务吗？"
+    ],
+    "peek_top": [
+      "倒悬观测模式启动，视角很独特哦。",
+      "别突然往下拽，衣摆会翻过来的…"
     ]
   }
 }

@@ -33,6 +33,7 @@ const LEGACY_CUSTOM_CANDIDATES = Object.freeze([
 ]);
 
 export const THEME_MODES = Object.freeze(["system", "light", "dark"]);
+export const ROAM_SCOPES = Object.freeze(["fullscreen", "bottom"]);
 export const LEGACY_REMOVED_BUILTIN_IDS = Object.freeze(
   new Set(["neko-maid", "pixel-cat", "orb-spirit", "gemini-star", "gemini-neko", "gemini-witch"])
 );
@@ -51,6 +52,7 @@ export const DEFAULT_PET_SETTINGS = Object.freeze({
   showPill: false,
   compactPill: false,
   roamEnabled: false,
+  roamScope: "fullscreen",
   edgePeekEnabled: true,
   edgePeekIdleSec: 35,
   restReminderEnabled: true,
@@ -293,6 +295,8 @@ function normalizeSettings(raw, configDir = DEFAULT_CONFIG_DIR) {
   }
   const rawTheme = typeof s.themeMode === "string" ? s.themeMode.trim().toLowerCase() : "";
   const themeMode = THEME_MODES.includes(rawTheme) ? rawTheme : DEFAULT_PET_SETTINGS.themeMode;
+  const rawRoamScope = typeof s.roamScope === "string" ? s.roamScope.trim().toLowerCase() : "";
+  const roamScope = ROAM_SCOPES.includes(rawRoamScope) ? rawRoamScope : DEFAULT_PET_SETTINGS.roamScope;
   const idleSecNum = Number(s.edgePeekIdleSec);
   const edgePeekIdleSec =
     Number.isFinite(idleSecNum) && idleSecNum > 0
@@ -337,6 +341,7 @@ function normalizeSettings(raw, configDir = DEFAULT_CONFIG_DIR) {
       typeof s.compactPill === "boolean" ? s.compactPill : DEFAULT_PET_SETTINGS.compactPill,
     roamEnabled:
       typeof s.roamEnabled === "boolean" ? s.roamEnabled : DEFAULT_PET_SETTINGS.roamEnabled,
+    roamScope,
     edgePeekEnabled:
       typeof s.edgePeekEnabled === "boolean"
         ? s.edgePeekEnabled
