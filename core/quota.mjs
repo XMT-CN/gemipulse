@@ -26,7 +26,7 @@ export const DEFAULT_PLAN_TIER = "ultra";
 
 export const PLAN_TIER_USD_PRESETS = Object.freeze({
   ultra: Object.freeze({
-    gemini: Object.freeze({ fiveHourBudgetUsd: 196, weeklyBudgetUsd: 800 }),
+    gemini: Object.freeze({ fiveHourBudgetUsd: 204, weeklyBudgetUsd: 800 }),
     claudeGpt: Object.freeze({ fiveHourBudgetUsd: 52, weeklyBudgetUsd: 105 }),
   }),
   pro: Object.freeze({
@@ -37,7 +37,7 @@ export const PLAN_TIER_USD_PRESETS = Object.freeze({
 
 export const DEFAULT_POOL_USD_BUDGETS = PLAN_TIER_USD_PRESETS.ultra;
 
-const LEGACY_DEFAULT_USD_BUDGETS = new Set([35, 260, 25, 180, 200, 780]);
+const LEGACY_DEFAULT_USD_BUDGETS = new Set([35, 260, 25, 180, 196, 200, 780]);
 
 export function normalizePlanTier(rawTier) {
   if (typeof rawTier !== "string") return DEFAULT_PLAN_TIER;
@@ -521,8 +521,9 @@ function evaluateRollingBudgetWindow(poolTurns, winConfig, windowMs, windowLabel
 }
 
 /**
- * Advance an expired 5h quota window on fixed 5-hour epochs from expiredResetMs.
- * If no turn has occurred in the current epoch, the pool stays at 100% (waitingForFirstTurn: true).
+ * Advance an expired 5h quota window by anchoring each new 5h cycle to the
+ * earliest pool turn timestamp >= the previous cycle's expiration.
+ * If no turn has occurred since expiration, the pool stays at 100% waiting for the first turn.
  */
 export function rollForwardFiveHourWindow(
   poolTurns,
@@ -530,32 +531,36 @@ export function rollForwardFiveHourWindow(
   nowMs,
   windowMs = FIVE_HOUR_MS
 ) {
-  if (!Number.isFinite(expiredResetMs) || !Number.isFinite(nowMs) || nowMs < expiredResetMs) {
-    return {
-      waitingForFirstTurn: false,
-      windowStartMs: expiredResetMs - windowMs,
-      resetMs: expiredResetMs,
-    };
-  }
-  const elapsedCycles = Math.floor((nowMs - expiredResetMs) / windowMs);
-  const cycleStartMs = expiredResetMs + elapsedCycles * windowMs;
-  const cycleResetMs = cycleStartMs + windowMs;
-
-  let hasTurnInCurrentCycle = false;
+  const postResetTimes = [];
   if (Array.isArray(poolTurns)) {
     for (const t of poolTurns) {
       const ts = Number(t?.createdAtMs);
-      if (Number.isFinite(ts) && ts >= cycleStartMs && ts <= nowMs) {
-        hasTurnInCurrentCycle = true;
-        break;
+      if (Number.isFinite(ts) && ts >= expiredResetMs && ts <= nowMs) {
+        postResetTimes.push(ts);
       }
     }
   }
+  postResetTimes.sort((a, b) => a - b);
+
+  let cursorMs = expiredResetMs;
+  for (let i = 0; i < postResetTimes.length; i++) {
+    const tFirst = postResetTimes[i];
+    if (tFirst < cursorMs) continue;
+    const candidateEndMs = tFirst + windowMs;
+    if (candidateEndMs > nowMs) {
+      return {
+        waitingForFirstTurn: false,
+        windowStartMs: tFirst,
+        resetMs: candidateEndMs,
+      };
+    }
+    cursorMs = candidateEndMs;
+  }
 
   return {
-    waitingForFirstTurn: !hasTurnInCurrentCycle,
-    windowStartMs: cycleStartMs,
-    resetMs: cycleResetMs,
+    waitingForFirstTurn: true,
+    windowStartMs: cursorMs,
+    resetMs: nowMs + windowMs,
   };
 }
 

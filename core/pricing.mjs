@@ -7,14 +7,31 @@ export { DEFAULT_CONFIG_DIR };
 export const PRICING_DISCLAIMER =
   "本地用量 × 公开 API 参考价 · 并非 Antigravity 官方账单或额度";
 
+export const LONG_CONTEXT_THRESHOLD_TOKENS = 200_000;
+
 export const DEFAULT_PRICING_TABLE = Object.freeze({
   "gemini-4-hydrogen-tiered-high": Object.freeze({ input: 4.0, output: 24.0, cacheRead: 0.4 }),
   "gemini-4-hydrogen-tiered-medium": Object.freeze({ input: 3.0, output: 18.0, cacheRead: 0.3 }),
-  "gemini-4-hydrogen": Object.freeze({ input: 2.0, output: 12.0, cacheRead: 0.2 }),
-  "gemini-4-neon": Object.freeze({ input: 2.5, output: 15.0, cacheRead: 0.25 }),
+  "gemini-4-hydrogen": Object.freeze({
+    input: 2.0,
+    output: 12.0,
+    cacheRead: 0.2,
+    longContext: Object.freeze({ input: 3.0, output: 15.0, cacheRead: 0.3 }),
+  }),
+  "gemini-4-neon": Object.freeze({
+    input: 2.5,
+    output: 15.0,
+    cacheRead: 0.25,
+    longContext: Object.freeze({ input: 3.75, output: 18.75, cacheRead: 0.375 }),
+  }),
   "gemini-4-carbon": Object.freeze({ input: 6.25, output: 50.0, cacheRead: 0.625 }),
   "gemini-4-argon": Object.freeze({ input: 1.25, output: 10.0, cacheRead: 0.125 }),
-  "gemini-pro-orchestrator-neon": Object.freeze({ input: 2.5, output: 15.0, cacheRead: 0.25 }),
+  "gemini-pro-orchestrator-neon": Object.freeze({
+    input: 2.5,
+    output: 15.0,
+    cacheRead: 0.25,
+    longContext: Object.freeze({ input: 3.75, output: 18.75, cacheRead: 0.375 }),
+  }),
   "gemini-pro-orchestrator-hydrogen": Object.freeze({ input: 2.0, output: 12.0, cacheRead: 0.2 }),
   "gemini-pro-orchestrator-argon": Object.freeze({ input: 1.25, output: 10.0, cacheRead: 0.125 }),
   "gemini-pro-orchestrator-carbon": Object.freeze({ input: 6.25, output: 50.0, cacheRead: 0.625 }),
@@ -46,7 +63,14 @@ function sanitizeRates(raw, fallback = null) {
   ) {
     return null;
   }
-  return { input, output, cacheRead };
+  const res = { input, output, cacheRead };
+  if (raw.longContext && typeof raw.longContext === "object") {
+    const lc = sanitizeRates(raw.longContext, fallback?.longContext || null);
+    if (lc) res.longContext = lc;
+  } else if (fallback?.longContext && raw.longContext !== null) {
+    res.longContext = { ...fallback.longContext };
+  }
+  return res;
 }
 
 /**
@@ -56,7 +80,9 @@ export function loadPricingTable(configDir = DEFAULT_CONFIG_DIR) {
   ensureMigratedConfigDir(configDir);
   const table = {};
   for (const [key, rates] of Object.entries(DEFAULT_PRICING_TABLE)) {
-    table[key.toLowerCase()] = { ...rates };
+    table[key.toLowerCase()] = rates.longContext
+      ? { ...rates, longContext: { ...rates.longContext } }
+      : { ...rates };
   }
 
   if (!configDir || typeof configDir !== "string") {
@@ -126,10 +152,15 @@ export function estimateCallCost(
   const inp = Math.max(0, Number(inputTokens) || 0);
   const out = Math.max(0, Number(outputTokens) || 0);
   const cr = Math.max(0, Number(cacheReadTokens) || 0);
+  const promptTokens = inp + cr;
+  const activeRates =
+    promptTokens > LONG_CONTEXT_THRESHOLD_TOKENS && bestRates.longContext
+      ? bestRates.longContext
+      : bestRates;
   const costUsd =
-    (inp * bestRates.input + out * bestRates.output + cr * bestRates.cacheRead) / 1_000_000;
+    (inp * activeRates.input + out * activeRates.output + cr * activeRates.cacheRead) / 1_000_000;
   const cacheSavedUsd =
-    (cr * Math.max(0, bestRates.input - bestRates.cacheRead)) / 1_000_000;
+    (cr * Math.max(0, activeRates.input - activeRates.cacheRead)) / 1_000_000;
 
   return {
     costUsd: Number.isFinite(costUsd) ? costUsd : 0,

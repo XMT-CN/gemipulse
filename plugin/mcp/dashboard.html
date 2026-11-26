@@ -4822,7 +4822,7 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
       <!-- Inline Calibration Drawer inside Modal -->
       <form id="modalCalDrawer" class="calibrate-drawer hidden">
         <div class="cal-helper-row">
-          <span id="mCalTierHint" class="cal-helper-text">套餐参考 (Ultra)：Gemini $196/$800 · Claude/GPT $52/$105（默认保留两点 EMA 自动学习预算，无需手填 $）</span>
+          <span id="mCalTierHint" class="cal-helper-text">套餐参考 (Ultra)：Gemini $204/$800 · Claude/GPT $52/$105（默认保留两点 EMA 自动学习预算，无需手填 $）</span>
           <span id="mCalStaleBadge" class="stale-badge hidden">校准已超 12h</span>
         </div>
 
@@ -4830,7 +4830,7 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
           <div class="cal-field">
             <span>套餐档位</span>
             <div id="mCalPlanTierSeg" class="cal-tier-seg" role="group" aria-label="套餐档位">
-              <button class="cal-tier-btn active" type="button" data-tier="ultra" title="Ultra 参考预算: Gemini 5h $196 / 周 $800 · Claude/GPT 5h $52 / 周 $105">Ultra</button>
+              <button class="cal-tier-btn active" type="button" data-tier="ultra" title="Ultra 参考预算: Gemini 5h $204 / 周 $800 · Claude/GPT 5h $52 / 周 $105">Ultra</button>
               <button class="cal-tier-btn" type="button" data-tier="pro" title="Pro 参考预算: Gemini 5h $40 / 周 $160 · Claude/GPT 5h $12 / 周 $25">Pro</button>
             </div>
           </div>
@@ -4878,7 +4878,7 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
             <div id="mCalCustomBudgetFields" class="cal-grid hidden">
               <label class="cal-field">
                 <span>5h 自定义预算 ($)</span>
-                <input id="mCal5hBudgetUsd" class="cal-input tabular" type="number" min="1" step="1" value="196" placeholder="196" />
+                <input id="mCal5hBudgetUsd" class="cal-input tabular" type="number" min="1" step="1" value="204" placeholder="204" />
               </label>
               <label class="cal-field">
                 <span>周 自定义预算 ($)</span>
@@ -8179,7 +8179,7 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
   };
 
   (async () => {
-    const info = { name: 'gemipulse', version: '3.2.3' };
+    const info = { name: 'gemipulse', version: '3.2.4' };
     try {
       let res;
       try {
@@ -8234,7 +8234,7 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
 
   const PLAN_TIER_USD_HINTS = {
     ultra: {
-      gemini: { fiveHour: 196, weekly: 800 },
+      gemini: { fiveHour: 204, weekly: 800 },
       claudeGpt: { fiveHour: 52, weekly: 105 },
     },
     pro: {
@@ -8788,7 +8788,7 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     if (els.mCalTierHint) {
       els.mCalTierHint.textContent = tier === 'pro'
         ? '套餐参考 (Pro)：Gemini $40/$160 · Claude/GPT $12/$25（默认保留两点 EMA 自动学习预算，无需手填 $）'
-        : '套餐参考 (Ultra)：Gemini $196/$800 · Claude/GPT $52/$105（默认保留两点 EMA 自动学习预算，无需手填 $）';
+        : '套餐参考 (Ultra)：Gemini $204/$800 · Claude/GPT $52/$105（默认保留两点 EMA 自动学习预算，无需手填 $）';
     }
     const poolId = els.mCalPool?.value || 'gemini';
     const defaults = getTierPoolDefaults(tier, poolId);
@@ -8845,12 +8845,16 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     const rem7 = pool.weekly?.remainingPct ?? pool.weekly?.estimatedRemainingPct ?? 100;
     els.mCal5hPct.value = formatPct1(rem5);
     els.mCal5hReset.value = pool.fiveHour?.resetInText || '5h 0m';
+    els.mCal5hReset.dataset.origResetText = els.mCal5hReset.value;
+    els.mCal5hReset.dataset.origResetAt = pool.fiveHour?.resetAt || '';
     if (!customBudgetEdited) {
       els.mCal5hBudgetUsd.value = Number(pool.fiveHour?.budgetUsd) > 0 ? pool.fiveHour.budgetUsd : defaults.fiveHour;
     }
 
     els.mCal7dPct.value = formatPct1(rem7);
     els.mCal7dReset.value = pool.weekly?.resetInText || '7d 0h';
+    els.mCal7dReset.dataset.origResetText = els.mCal7dReset.value;
+    els.mCal7dReset.dataset.origResetAt = pool.weekly?.resetAt || '';
     if (!customBudgetEdited) {
       els.mCal7dBudgetUsd.value = Number(pool.weekly?.budgetUsd) > 0 ? pool.weekly.budgetUsd : defaults.weekly;
     }
@@ -10551,15 +10555,25 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
       const weekResetText = els.mCal7dReset.value.trim() || '7d 0h';
       const fiveMs = parseResetDurationMs(fiveResetText, 5 * 3600000);
       const weekMs = parseResetDurationMs(weekResetText, 7 * 86400000);
+      const orig5At = els.mCal5hReset.dataset.origResetAt || '';
+      const orig7At = els.mCal7dReset.dataset.origResetAt || '';
+      const fiveResetAt =
+        fiveResetText === (els.mCal5hReset.dataset.origResetText || '') && orig5At && Date.parse(orig5At) > now
+          ? orig5At
+          : new Date(now + fiveMs).toISOString();
+      const weekResetAt =
+        weekResetText === (els.mCal7dReset.dataset.origResetText || '') && orig7At && Date.parse(orig7At) > now
+          ? orig7At
+          : new Date(now + weekMs).toISOString();
       const payload = {
         poolId,
         planTier: selectedPlanTier,
         mode: 'calibrated',
         fiveHourRemainingPct: Math.max(0, Math.min(100, Number(els.mCal5hPct.value || 100))),
-        fiveHourResetAt: new Date(now + fiveMs).toISOString(),
+        fiveHourResetAt: fiveResetAt,
         fiveHourResetInText: fiveResetText,
         weeklyRemainingPct: Math.max(0, Math.min(100, Number(els.mCal7dPct.value || 100))),
-        weeklyResetAt: new Date(now + weekMs).toISOString(),
+        weeklyResetAt: weekResetAt,
         weeklyResetInText: weekResetText,
       };
       // Only include custom USD budgets when explicitly toggled/edited, preserving two-point EMA self-learning!

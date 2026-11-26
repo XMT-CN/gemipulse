@@ -7,6 +7,12 @@ import { Worker } from "node:worker_threads";
 import { loadOrBuildDashboardHtml } from "./app-bundle-builder.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+// Move cwd out of the plugin directory so atomic directory swaps never leave uv_cwd pointing at an unlinked inode.
+try {
+  process.chdir(os.homedir());
+} catch {
+  // Ignore if homedir is unavailable
+}
 const CORE_DIR = fs.existsSync(path.resolve(__dirname, "../core/telemetry.mjs"))
   ? path.resolve(__dirname, "../core")
   : path.resolve(__dirname, "../../core");
@@ -258,7 +264,7 @@ function handleRequest(req) {
     return {
       protocolVersion: typeof params.protocolVersion === "string" ? params.protocolVersion : "2025-03-26",
       capabilities: { tools: {}, resources: {} },
-      serverInfo: { name: "gemipulse", version: "3.2.3" },
+      serverInfo: { name: "gemipulse", version: "3.2.4" },
     };
   }
   if (method === "ping") return {};
@@ -292,7 +298,8 @@ rl.on("line", (line) => {
       send({ jsonrpc: "2.0", id: req.id, result: await handleRequest(req) });
     } catch (err) {
       process.stderr.write(`[gemipulse] ${req.method} error: ${err?.stack || err}\n`);
-      send({ jsonrpc: "2.0", id: req.id, error: { code: err?.code || -32603, message: err?.message || "Internal error" } });
+      const code = Number.isInteger(err?.code) ? err.code : -32603;
+      send({ jsonrpc: "2.0", id: req.id, error: { code, message: err?.message || "Internal error" } });
     }
   });
 });

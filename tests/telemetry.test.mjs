@@ -499,7 +499,7 @@ test("quota engine handles honest usage default, legacy budget upgrade, USD-weig
     assert.equal(gUsage.fiveHour.resetInText, null);
     assert.equal(gUsage.fiveHour.windowLabel, "5h");
     assert.equal(gUsage.fiveHour.usedTokens, 1_100_000);
-    assert.ok(Math.abs(gUsage.fiveHour.usedCostUsd - 4.0) < 1e-9);
+    assert.ok(Math.abs(gUsage.fiveHour.usedCostUsd - 5.625) < 1e-9);
     assert.equal(gUsage.fiveHour.turns, 1);
 
     assert.equal(cUsage.sourceMode, "usage");
@@ -534,7 +534,7 @@ test("quota engine handles honest usage default, legacy budget upgrade, USD-weig
     assert.equal(upgradedPools[0].fiveHour.remainingPct, null);
 
     // 3. USD-weighted calibrated deduction + stale (>12h) + auto-reset + switch back to usage
-    assert.equal(DEFAULT_POOL_USD_BUDGETS.gemini.fiveHourBudgetUsd, 196);
+    assert.equal(DEFAULT_POOL_USD_BUDGETS.gemini.fiveHourBudgetUsd, 204);
     assert.equal(DEFAULT_POOL_USD_BUDGETS.gemini.weeklyBudgetUsd, 800);
 
     calibrateQuota(
@@ -553,7 +553,7 @@ test("quota engine handles honest usage default, legacy budget upgrade, USD-weig
     assert.equal(savedUsdCfg.pools.gemini.fiveHour.budgetUsd, 50);
     assert.equal(savedUsdCfg.pools.gemini.weekly.budgetUsd, 200);
 
-    // Burn $5.00 of Gemini AFTER anchorAt (+10m): 10% of $50 5h budget, 2.5% of $200 weekly budget
+    // Burn $7.50 of Gemini AFTER anchorAt (+10m, >200K long-context neon): 15% of $50 5h budget, 3.75% of $200 weekly budget
     const afterUsdAnchorTurns = [
       ...turns,
       {
@@ -562,7 +562,7 @@ test("quota engine handles honest usage default, legacy budget upgrade, USD-weig
         inputTokens: 2_000_000,
         cacheReadTokens: 0,
         outputTokens: 0,
-        totalTokens: 2_000_000, // cost: 2 * $2.50 = $5.00
+        totalTokens: 2_000_000, // cost: 2 * $3.75 (>200K) = $7.50
       },
     ];
     const calUsdPools = computeQuotaPools(afterUsdAnchorTurns, {
@@ -571,16 +571,16 @@ test("quota engine handles honest usage default, legacy budget upgrade, USD-weig
     });
     const gCalUsd = calUsdPools.find((p) => p.id === "gemini");
     assert.equal(gCalUsd.sourceMode, "calibrated");
-    assert.equal(gCalUsd.fiveHour.remainingPct, 70); // 80 - (5 / 50 * 100)
-    assert.equal(gCalUsd.fiveHour.usedPct, 30);
+    assert.equal(gCalUsd.fiveHour.remainingPct, 65); // 80 - (7.5 / 50 * 100)
+    assert.equal(gCalUsd.fiveHour.usedPct, 35);
     assert.equal(gCalUsd.fiveHour.budgetUsd, 50);
     assert.equal(gCalUsd.fiveHour.calibratedAt, new Date(nowMs).toISOString());
     assert.equal(gCalUsd.fiveHour.stale, false);
     assert.equal(gCalUsd.fiveHour.usedTokens, 3_100_000);
-    assert.ok(Math.abs(gCalUsd.fiveHour.usedCostUsd - 9.0) < 1e-9);
+    assert.ok(Math.abs(gCalUsd.fiveHour.usedCostUsd - 13.125) < 1e-9);
     assert.equal(gCalUsd.fiveHour.turns, 2);
     assert.equal(gCalUsd.fiveHour.resetInText, "1h 45m");
-    assert.equal(gCalUsd.weekly.remainingPct, 57.5); // 60 - (5 / 200 * 100)
+    assert.equal(gCalUsd.weekly.remainingPct, 56.3); // 60 - (7.5 / 200 * 100) = 56.25 -> 56.3
     assert.equal(gCalUsd.weekly.stale, false);
 
     // Advance past 12h (weekly still not reset since 3d reset): stale === true; 5h auto-resets!
@@ -644,8 +644,8 @@ test("quota engine handles honest usage default, legacy budget upgrade, USD-weig
       nowMs: nowMs + 130 * 60_000,
     });
     const gReset = resetPools.find((p) => p.id === "gemini");
-    assert.equal(gReset.fiveHour.remainingPct, 95); // 100 - 5% (turn at +125m included in fixed epoch [120m, 420m])
-    assert.equal(gReset.fiveHour.resetInText, "4h 50m"); // 420m - 130m = 290m = 4h 50m
+    assert.equal(gReset.fiveHour.remainingPct, 95); // 100 - 5% (first turn at +125m included in [125m, 425m])
+    assert.equal(gReset.fiveHour.resetInText, "4h 55m"); // 425m - 130m = 295m = 4h 55m
 
     // 5. Snapshot mode overrides when quota_snapshot.json is present & includes exact rolling cost/turns
     fs.writeFileSync(
@@ -673,7 +673,7 @@ test("quota engine handles honest usage default, legacy budget upgrade, USD-weig
     assert.equal(gSnap.fiveHour.usedPct, 55.5);
     assert.equal(gSnap.fiveHour.resetInText, "1h 30m");
     assert.equal(gSnap.fiveHour.usedTokens, 1_100_000);
-    assert.ok(Math.abs(gSnap.fiveHour.usedCostUsd - 4.0) < 1e-9);
+    assert.ok(Math.abs(gSnap.fiveHour.usedCostUsd - 5.625) < 1e-9);
     assert.equal(gSnap.fiveHour.turns, 1);
     assert.equal(gSnap.fiveHour.windowLabel, "5h");
   } finally {
@@ -1272,9 +1272,22 @@ test("SQLite-first conv-db & dual-source fusion preserves pre-compaction calls, 
 test("pricing.mjs estimates call costs by longest prefix and supports pricing.json overrides", () => {
   const fx = createTempFixture();
   try {
-    // Base Hydrogen: 1M input @ $2.0 + 1M output @ $12.0 + 1M cacheRead @ $0.20 = $14.20
+    // Base Hydrogen <=200K: 0.1M input @ $2.0 + 0.1M output @ $12.0 + 0.1M cacheRead @ $0.20 = $1.42
+    // Long-Context Hydrogen >200K: 1M input @ $3.0 + 1M output @ $15.0 + 1M cacheRead @ $0.30 = $18.30
     // Tiered-High Hydrogen: 1M input @ $4.0 + 1M output @ $24.0 + 1M cacheRead @ $0.40 = $28.40
     const hydro = estimateCallCost(
+      {
+        model: "gemini-4-hydrogen-high",
+        inputTokens: 100_000,
+        outputTokens: 100_000,
+        cacheReadTokens: 100_000,
+      },
+      DEFAULT_PRICING_TABLE
+    );
+    assert.equal(hydro.priced, true);
+    assert.ok(Math.abs(hydro.costUsd - 1.42) < 1e-9);
+
+    const hydroLong = estimateCallCost(
       {
         model: "gemini-4-hydrogen-high",
         inputTokens: 1_000_000,
@@ -1283,8 +1296,8 @@ test("pricing.mjs estimates call costs by longest prefix and supports pricing.js
       },
       DEFAULT_PRICING_TABLE
     );
-    assert.equal(hydro.priced, true);
-    assert.ok(Math.abs(hydro.costUsd - 14.2) < 1e-9);
+    assert.equal(hydroLong.priced, true);
+    assert.ok(Math.abs(hydroLong.costUsd - 18.3) < 1e-9);
 
     const hydroTiered = estimateCallCost(
       {
@@ -1566,14 +1579,14 @@ test("ensureMigratedConfigDir copies legacy files & pets once non-destructively 
       '{"activePetId":"gemini-star"}\n'
     );
 
-    // estimateTurnCostUsd works on synthetic turns too
+    // estimateTurnCostUsd works on synthetic turns too (>200K neon @ $3.75/M)
     const turnUsd = estimateTurnCostUsd({
       model: "gemini-4-neon-xhigh",
       inputTokens: 1_000_000,
       outputTokens: 0,
       cacheReadTokens: 0,
     });
-    assert.ok(Math.abs(turnUsd - 2.5) < 1e-9);
+    assert.ok(Math.abs(turnUsd - 3.75) < 1e-9);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -1738,7 +1751,7 @@ test("v3.1: desktopPetEnabled toggle, planTier estimatedRemainingPct, batch cali
       },
     ];
 
-    assert.equal(PLAN_TIER_USD_PRESETS.ultra.gemini.fiveHourBudgetUsd, 196);
+    assert.equal(PLAN_TIER_USD_PRESETS.ultra.gemini.fiveHourBudgetUsd, 204);
     assert.equal(PLAN_TIER_USD_PRESETS.ultra.gemini.weeklyBudgetUsd, 800);
     assert.equal(PLAN_TIER_USD_PRESETS.ultra.claudeGpt.fiveHourBudgetUsd, 52);
     assert.equal(PLAN_TIER_USD_PRESETS.ultra.claudeGpt.weeklyBudgetUsd, 105);
@@ -1756,10 +1769,10 @@ test("v3.1: desktopPetEnabled toggle, planTier estimatedRemainingPct, batch cali
     assert.equal(gUltra.fiveHour.remainingPct, null);
     assert.equal(gUltra.fiveHour.usedPct, null);
     assert.equal(gUltra.fiveHour.planTier, "ultra");
-    assert.equal(gUltra.fiveHour.estimatedBudgetUsd, 196);
-    // 100 - (10 / 196 * 100) = 94.8979 -> 94.9
-    assert.equal(gUltra.fiveHour.estimatedRemainingPct, 94.9);
-    assert.equal(gUltra.fiveHour.estimatedUsedPct, 5.1);
+    assert.equal(gUltra.fiveHour.estimatedBudgetUsd, 204);
+    // 100 - (10 / 204 * 100) = 95.098 -> 95.1
+    assert.equal(gUltra.fiveHour.estimatedRemainingPct, 95.1);
+    assert.equal(gUltra.fiveHour.estimatedUsedPct, 4.9);
     // 100 - (10 / 800 * 100) = 98.75 -> 98.8
     assert.equal(gUltra.weekly.estimatedRemainingPct, 98.8);
     assert.equal(cUltra.fiveHour.estimatedBudgetUsd, 52);
@@ -1827,7 +1840,7 @@ test("v3.1: desktopPetEnabled toggle, planTier estimatedRemainingPct, batch cali
     const cCal = batchPools.find((p) => p.id === "claudeGpt");
     assert.equal(gCal.sourceMode, "calibrated");
     assert.equal(gCal.fiveHour.remainingPct, 82);
-    assert.equal(gCal.fiveHour.budgetUsd, 196);
+    assert.equal(gCal.fiveHour.budgetUsd, 204);
     assert.equal(gCal.fiveHour.resetInText, "3h 15m");
     assert.equal(gCal.weekly.remainingPct, 68);
     assert.equal(gCal.weekly.budgetUsd, 800);
@@ -1871,7 +1884,7 @@ test("v3.1: desktopPetEnabled toggle, planTier estimatedRemainingPct, batch cali
           costUsd: 30.0,
         },
       ];
-      // Re-calibrate +2h later at 60% (deltaPct=20%, deltaCostUsd=$30 -> observed=$150, EMA(196,150)=173)
+      // Re-calibrate +2h later at 60% (deltaPct=20%, deltaCostUsd=$30 -> observed=$150, EMA(204,150)=177)
       const t2 = nowMs + 2 * 3600_000;
       calibrateQuota(
         {
@@ -1882,9 +1895,9 @@ test("v3.1: desktopPetEnabled toggle, planTier estimatedRemainingPct, batch cali
       );
       const learnedCfg = loadQuotaConfig(learnFx.configDir);
       assert.equal(learnedCfg.pools.gemini.fiveHour.customBudgetUsd, true);
-      assert.equal(learnedCfg.pools.gemini.fiveHour.budgetUsd, 173);
+      assert.equal(learnedCfg.pools.gemini.fiveHour.budgetUsd, 177);
 
-      // Post-learn deduction uses $173: $17.30 burn -> 10.0% drop (60% -> 50%)
+      // Post-learn deduction uses $177: $17.70 burn -> 10.0% drop (60% -> 50%)
       const postLearnTurns = [
         ...learnTurns,
         {
@@ -1894,14 +1907,14 @@ test("v3.1: desktopPetEnabled toggle, planTier estimatedRemainingPct, batch cali
           cacheReadTokens: 0,
           outputTokens: 0,
           totalTokens: 1,
-          costUsd: 17.3,
+          costUsd: 17.7,
         },
       ];
       const postLearnPools = computeQuotaPools(postLearnTurns, {
         configDir: learnFx.configDir,
         nowMs: t2 + 20 * 60_000,
       });
-      assert.equal(postLearnPools.find((p) => p.id === "gemini").fiveHour.budgetUsd, 173);
+      assert.equal(postLearnPools.find((p) => p.id === "gemini").fiveHour.budgetUsd, 177);
       assert.equal(postLearnPools.find((p) => p.id === "gemini").fiveHour.remainingPct, 50);
 
       // Guard 1: <3% delta (60 -> 58, delta=2%) does not alter budgetUsd
@@ -1912,7 +1925,7 @@ test("v3.1: desktopPetEnabled toggle, planTier estimatedRemainingPct, batch cali
         },
         { configDir: learnFx.configDir, nowMs: t2 + 30 * 60_000, allTurns: postLearnTurns }
       );
-      assert.equal(loadQuotaConfig(learnFx.configDir).pools.gemini.fiveHour.budgetUsd, 173);
+      assert.equal(loadQuotaConfig(learnFx.configDir).pools.gemini.fiveHour.budgetUsd, 177);
 
       // Guard 2: calibration after previous resetAt boundary does not alter budgetUsd
       calibrateQuota(
@@ -1922,7 +1935,7 @@ test("v3.1: desktopPetEnabled toggle, planTier estimatedRemainingPct, batch cali
         },
         { configDir: learnFx.configDir, nowMs: t2 + 5 * 3600_000, allTurns: postLearnTurns }
       );
-      assert.equal(loadQuotaConfig(learnFx.configDir).pools.gemini.fiveHour.budgetUsd, 173);
+      assert.equal(loadQuotaConfig(learnFx.configDir).pools.gemini.fiveHour.budgetUsd, 177);
     } finally {
       learnFx.cleanup();
     }
@@ -2168,7 +2181,7 @@ test("MCP server get_pet_studio and save_pet_settings support read-write desktop
 
     // v3.2 MCP schema & pure GemiPulse branding assertions
     const initRes = await rpc(6, "initialize", { protocolVersion: "2025-03-26" });
-    assert.equal(initRes.result?.serverInfo?.version, "3.2.3");
+    assert.equal(initRes.result?.serverInfo?.version, "3.2.4");
     const openTool = (listRes.result?.tools || []).find((t) => t.name === "open_usage_dashboard");
     assert.equal(openTool?.title, "GemiPulse");
     assert.equal(openTool?._meta?.["com.google.antigravity/ui"]?.entrypoints?.[0]?.title, "GemiPulse");
@@ -2242,8 +2255,8 @@ test("v3.2: zero legacy brand strings and version 3.2.0 across metadata, skills,
     fs.readFileSync(path.join(PROJECT_ROOT, "pets", "gemini-star", "pet.json"), "utf8")
   );
 
-  assert.equal(pkg.version, "3.2.3");
-  assert.equal(pluginJson.version, "3.2.3");
+  assert.equal(pkg.version, "3.2.4");
+  assert.equal(pluginJson.version, "3.2.4");
   assert.equal(pluginJson.displayName, "GemiPulse");
   assert.equal(sidecarJson.display_name, "GemiPulse");
   assert.equal(sidecarJson.ui_config.views[0].title, "GemiPulse");
@@ -2278,7 +2291,17 @@ test("v3.2: model catalog, pricing coverage, and kpi/model cacheSavedUsd accurac
   assert.equal(resolveModelInfo("gpt-oss-120b-medium").displayName, "GPT-OSS 120B (Medium)");
   assert.equal(resolveModelInfo("gpt-oss-120b-medium").contextWindow, 128_000);
 
-  // Pricing coverage & orchestrator-neon precedence ($2.50/$15/$0.25 vs generic $1.25/$10)
+  // Pricing coverage & orchestrator-neon precedence (<=200K: $2.50/$15/$0.25 vs >200K: $3.75/$18.75/$0.375)
+  const neonOrchBase = estimateCallCost({
+    model: "gemini-pro-orchestrator-neon",
+    inputTokens: 100_000,
+    outputTokens: 100_000,
+    cacheReadTokens: 100_000,
+  });
+  assert.equal(neonOrchBase.priced, true);
+  assert.ok(Math.abs(neonOrchBase.costUsd - 1.775) < 1e-9);
+  assert.ok(Math.abs(neonOrchBase.cacheSavedUsd - 0.225) < 1e-9);
+
   const neonOrch = estimateCallCost({
     model: "gemini-pro-orchestrator-neon",
     inputTokens: 1_000_000,
@@ -2286,9 +2309,9 @@ test("v3.2: model catalog, pricing coverage, and kpi/model cacheSavedUsd accurac
     cacheReadTokens: 1_000_000,
   });
   assert.equal(neonOrch.priced, true);
-  assert.ok(Math.abs(neonOrch.costUsd - 17.75) < 1e-9);
-  // cacheSavedUsd = 1M * (2.5 - 0.25) / 1M = 2.25
-  assert.ok(Math.abs(neonOrch.cacheSavedUsd - 2.25) < 1e-9);
+  assert.ok(Math.abs(neonOrch.costUsd - 22.875) < 1e-9);
+  // cacheSavedUsd = 1M * (3.75 - 0.375) / 1M = 3.375
+  assert.ok(Math.abs(neonOrch.cacheSavedUsd - 3.375) < 1e-9);
 
   const argonOrch = estimateCallCost({
     model: "gemini-pro-orchestrator-argon",
@@ -2741,7 +2764,7 @@ test("v3.2.1: first-turn-after-reset 5h rollover, parseResetDurationInput offici
     assert.equal(parseResetDurationInput("5months"), null);
     assert.equal(parseResetDurationInput(0), null);
 
-    // 2. Fixed 5-hour epoch rollover (08:47:16Z -> 13:47:16Z -> 18:47:16Z)
+    // 2. First-turn-after-reset 5h window rollover (16:47:16 reset -> 16:51:23 first turn -> 21:51:23 end -> 3h 6m at 18:45:00!)
     const calAnchorMs = Date.parse("2026-11-25T08:21:00.000Z"); // 16:21:00+08:00
     const expiredResetMs = Date.parse("2026-11-25T08:47:16.000Z"); // 16:47:16+08:00
     calibrateQuota(
@@ -2759,20 +2782,19 @@ test("v3.2.1: first-turn-after-reset 5h rollover, parseResetDurationInput offici
       { configDir: fx.configDir, nowMs: calAnchorMs }
     );
 
-    // Case A: At 16:50:00+08:00 (after 16:47:16 reset, BEFORE any turn in [08:47:16Z, 13:47:16Z)): 100% remaining & waitingForFirstTurn = true
+    // Case A: At 16:50:00+08:00 (after 16:47:16 reset, BEFORE any post-reset turn): 100% remaining & waitingForFirstTurn = true
     const preTurnNowMs = Date.parse("2026-11-25T08:50:00.000Z");
     const preTurnPools = computeQuotaPools([], { configDir: fx.configDir, nowMs: preTurnNowMs });
     const gPre = preTurnPools.find((p) => p.id === "gemini");
     assert.equal(gPre.fiveHour.waitingForFirstTurn, true);
     assert.equal(gPre.fiveHour.remainingPct, 100);
     assert.equal(gPre.fiveHour.usedPct, 0);
-    assert.equal(gPre.fiveHour.resetAt, "2026-11-25T13:47:16.000Z");
     assert.equal(gPre.fiveHour.resetInText, "5h 0m");
     assert.equal(gPre.fiveHour.stale, false);
 
-    // Case B: First turn at 16:51:23+08:00 ($19.60) + turn at 17:30 ($72.52) -> $92.12 / $196 = 47% used -> 53% left at 18:41:16+08:00!
+    // Case B: First post-reset turn arrives at 16:51:23+08:00 ($20.40 on tFirst + $75.48 at 17:30 -> $95.88 / $204 = 47% used -> 53% left!)
     const firstTurnMs = Date.parse("2026-11-25T08:51:23.000Z"); // 16:51:23+08:00
-    const checkAt1841Ms = Date.parse("2026-11-25T10:41:16.000Z"); // 18:41:16+08:00 -> 21:47:16 - 18:41:16 = 3h 6m
+    const checkAt1845Ms = Date.parse("2026-11-25T10:45:00.000Z"); // 18:45:00+08:00 -> 21:51:23 - 18:45:00 = 3h 6m 23s -> "3h 6m"
     const postResetTurns = [
       {
         model: "gemini-4-neon-xhigh",
@@ -2782,56 +2804,55 @@ test("v3.2.1: first-turn-after-reset 5h rollover, parseResetDurationInput offici
       },
       {
         model: "gemini-4-carbon-high",
-        createdAtMs: firstTurnMs, // post-reset turn in [08:47:16Z, 13:47:16Z) MUST be deducted
-        costUsd: 19.6,
+        createdAtMs: firstTurnMs, // exact tFirst boundary turn MUST be deducted!
+        costUsd: 20.4,
         totalTokens: 1_000_000,
       },
       {
         model: "gemini-4-carbon-high",
         createdAtMs: Date.parse("2026-11-25T09:30:00.000Z"),
-        costUsd: 72.52,
+        costUsd: 75.48,
         totalTokens: 2_000_000,
       },
     ];
     const activePools = computeQuotaPools(postResetTurns, {
       configDir: fx.configDir,
-      nowMs: checkAt1841Ms,
+      nowMs: checkAt1845Ms,
     });
     const gActive = activePools.find((p) => p.id === "gemini");
     assert.equal(gActive.fiveHour.waitingForFirstTurn, false);
-    assert.equal(gActive.fiveHour.remainingPct, 53); // 100 - (92.12 / 196 * 100) = 53%
-    assert.equal(gActive.fiveHour.resetAt, "2026-11-25T13:47:16.000Z");
+    assert.equal(gActive.fiveHour.remainingPct, 53); // 100 - (95.88 / 204 * 100) = 53%
+    assert.equal(gActive.fiveHour.resetAt, new Date(firstTurnMs + 5 * 3600_000).toISOString());
     assert.equal(gActive.fiveHour.resetInText, "3h 6m");
 
-    // Case C: Multi-epoch rollover into [13:47:16Z, 18:47:16Z): turn at 15:00:00Z ($29.40 / $196 = 15% used -> 85% left)
-    const cycle2TurnMs = Date.parse("2026-11-25T15:00:00.000Z"); // 23:00:00+08:00
+    // Case C: Multi-cycle rollover across idle gap (expired 13:51:23Z, idle until 20:56:09Z -> resetAt = 2026-11-26T01:56:09.000Z, "2h 8m" at 23:48:00Z!)
+    const cycle2FirstMs = Date.parse("2026-11-25T20:56:09.000Z"); // 04:56:09+08:00
     const multiCycleTurns = [
       ...postResetTurns,
       {
         model: "gemini-4-hydrogen",
-        createdAtMs: cycle2TurnMs,
-        costUsd: 29.4,
+        createdAtMs: cycle2FirstMs,
+        costUsd: 10.2,
         totalTokens: 500_000,
       },
     ];
-    const cycle2CheckMs = Date.parse("2026-11-25T16:00:00.000Z"); // 00:00:00+08:00 (2h 47m 16s left -> "2h 47m")
+    const cycle2CheckMs = Date.parse("2026-11-25T23:48:00.000Z"); // 07:48:00+08:00 -> 01:56:09Z - 23:48:00Z = 2h 8m 9s -> "2h 8m"
     const gCycle2 = computeQuotaPools(multiCycleTurns, {
       configDir: fx.configDir,
       nowMs: cycle2CheckMs,
     }).find((p) => p.id === "gemini");
     assert.equal(gCycle2.fiveHour.waitingForFirstTurn, false);
-    assert.equal(gCycle2.fiveHour.remainingPct, 85);
-    assert.equal(gCycle2.fiveHour.resetAt, "2026-11-25T18:47:16.000Z");
-    assert.equal(gCycle2.fiveHour.resetInText, "2h 47m");
+    assert.equal(gCycle2.fiveHour.remainingPct, 95); // 100 - (10.2 / 204 * 100) = 95%
+    assert.equal(gCycle2.fiveHour.resetAt, "2026-11-26T01:56:09.000Z");
+    assert.equal(gCycle2.fiveHour.resetInText, "2h 8m");
 
-    // After epoch [13:47:16Z, 18:47:16Z) also expires (e.g. 19:00:00Z) with no turn -> waitingForFirstTurn: true, 100%, resetAt = 23:47:16Z
+    // After cycle 2 also expires (+6h later) with no newer turn -> back to waitingForFirstTurn: true, 100%
     const afterCycle2Expired = rollForwardFiveHourWindow(
       multiCycleTurns,
       expiredResetMs,
-      Date.parse("2026-11-25T19:00:00.000Z")
+      cycle2FirstMs + 6 * 3600_000
     );
     assert.equal(afterCycle2Expired.waitingForFirstTurn, true);
-    assert.equal(new Date(afterCycle2Expired.resetMs).toISOString(), "2026-11-25T23:47:16.000Z");
 
     // 3. Gemini 4 Carbon empirical pricing ($6.25 / $50.0 / $0.625)
     const carbonCall = estimateCallCost({
@@ -2947,7 +2968,7 @@ test("v3.2.3: gemini-4-hydrogen-tiered-high 2x rates and MCP stdio worker_thread
 
     const initRes = await sendRpc(1, "initialize", { protocolVersion: "2025-03-26" });
     assert.equal(initRes.result.serverInfo.name, "gemipulse");
-    assert.equal(initRes.result.serverInfo.version, "3.2.3");
+    assert.equal(initRes.result.serverInfo.version, "3.2.4");
 
     const call1 = await sendRpc(2, "tools/call", { name: "get_usage_analytics", arguments: { range: "all" } });
     assert.equal(call1.result.structuredContent.kpi.estimatedCostUsd, 4);
@@ -2981,4 +3002,45 @@ test("v3.2.3: gemini-4-hydrogen-tiered-high 2x rates and MCP stdio worker_thread
   } finally {
     fx.cleanup();
   }
+});
+
+test("v3.2.4: >200K long-context tiered pricing for gemini-4-hydrogen and gemini-4-neon", () => {
+  // Exact boundary: promptTokens = inputTokens + cacheReadTokens === 200_000 stays on base rate
+  const hydroAt200k = estimateCallCost({
+    model: "gemini-4-hydrogen",
+    inputTokens: 50_000,
+    cacheReadTokens: 150_000,
+    outputTokens: 10_000,
+  });
+  // 0.05*2.0 + 0.15*0.2 + 0.01*12.0 = 0.10 + 0.03 + 0.12 = $0.25
+  assert.ok(Math.abs(hydroAt200k.costUsd - 0.25) < 1e-9);
+
+  // Just above 200K (200_001) switches to longContext rate (3.0 / 15.0 / 0.3)
+  const hydroOver200k = estimateCallCost({
+    model: "gemini-4-hydrogen",
+    inputTokens: 50_001,
+    cacheReadTokens: 150_000,
+    outputTokens: 10_000,
+  });
+  const expectedHydroOver = (50_001 * 3.0 + 150_000 * 0.3 + 10_000 * 15.0) / 1_000_000;
+  assert.ok(Math.abs(hydroOver200k.costUsd - expectedHydroOver) < 1e-9);
+
+  // Neon <=200K vs >200K
+  const neonBase = estimateCallCost({
+    model: "gemini-4-neon-xhigh",
+    inputTokens: 100_000,
+    cacheReadTokens: 100_000,
+    outputTokens: 10_000,
+  });
+  // 0.1*2.5 + 0.1*0.25 + 0.01*15.0 = 0.25 + 0.025 + 0.15 = $0.425
+  assert.ok(Math.abs(neonBase.costUsd - 0.425) < 1e-9);
+
+  const neonOver = estimateCallCost({
+    model: "gemini-4-neon-xhigh",
+    inputTokens: 200_001,
+    cacheReadTokens: 0,
+    outputTokens: 10_000,
+  });
+  const expectedNeonOver = (200_001 * 3.75 + 10_000 * 18.75) / 1_000_000;
+  assert.ok(Math.abs(neonOver.costUsd - expectedNeonOver) < 1e-9);
 });

@@ -24,7 +24,7 @@
 
   const PLAN_TIER_USD_HINTS = {
     ultra: {
-      gemini: { fiveHour: 196, weekly: 800 },
+      gemini: { fiveHour: 204, weekly: 800 },
       claudeGpt: { fiveHour: 52, weekly: 105 },
     },
     pro: {
@@ -578,7 +578,7 @@
     if (els.mCalTierHint) {
       els.mCalTierHint.textContent = tier === 'pro'
         ? '套餐参考 (Pro)：Gemini $40/$160 · Claude/GPT $12/$25（默认保留两点 EMA 自动学习预算，无需手填 $）'
-        : '套餐参考 (Ultra)：Gemini $196/$800 · Claude/GPT $52/$105（默认保留两点 EMA 自动学习预算，无需手填 $）';
+        : '套餐参考 (Ultra)：Gemini $204/$800 · Claude/GPT $52/$105（默认保留两点 EMA 自动学习预算，无需手填 $）';
     }
     const poolId = els.mCalPool?.value || 'gemini';
     const defaults = getTierPoolDefaults(tier, poolId);
@@ -635,12 +635,16 @@
     const rem7 = pool.weekly?.remainingPct ?? pool.weekly?.estimatedRemainingPct ?? 100;
     els.mCal5hPct.value = formatPct1(rem5);
     els.mCal5hReset.value = pool.fiveHour?.resetInText || '5h 0m';
+    els.mCal5hReset.dataset.origResetText = els.mCal5hReset.value;
+    els.mCal5hReset.dataset.origResetAt = pool.fiveHour?.resetAt || '';
     if (!customBudgetEdited) {
       els.mCal5hBudgetUsd.value = Number(pool.fiveHour?.budgetUsd) > 0 ? pool.fiveHour.budgetUsd : defaults.fiveHour;
     }
 
     els.mCal7dPct.value = formatPct1(rem7);
     els.mCal7dReset.value = pool.weekly?.resetInText || '7d 0h';
+    els.mCal7dReset.dataset.origResetText = els.mCal7dReset.value;
+    els.mCal7dReset.dataset.origResetAt = pool.weekly?.resetAt || '';
     if (!customBudgetEdited) {
       els.mCal7dBudgetUsd.value = Number(pool.weekly?.budgetUsd) > 0 ? pool.weekly.budgetUsd : defaults.weekly;
     }
@@ -2341,15 +2345,25 @@
       const weekResetText = els.mCal7dReset.value.trim() || '7d 0h';
       const fiveMs = parseResetDurationMs(fiveResetText, 5 * 3600000);
       const weekMs = parseResetDurationMs(weekResetText, 7 * 86400000);
+      const orig5At = els.mCal5hReset.dataset.origResetAt || '';
+      const orig7At = els.mCal7dReset.dataset.origResetAt || '';
+      const fiveResetAt =
+        fiveResetText === (els.mCal5hReset.dataset.origResetText || '') && orig5At && Date.parse(orig5At) > now
+          ? orig5At
+          : new Date(now + fiveMs).toISOString();
+      const weekResetAt =
+        weekResetText === (els.mCal7dReset.dataset.origResetText || '') && orig7At && Date.parse(orig7At) > now
+          ? orig7At
+          : new Date(now + weekMs).toISOString();
       const payload = {
         poolId,
         planTier: selectedPlanTier,
         mode: 'calibrated',
         fiveHourRemainingPct: Math.max(0, Math.min(100, Number(els.mCal5hPct.value || 100))),
-        fiveHourResetAt: new Date(now + fiveMs).toISOString(),
+        fiveHourResetAt: fiveResetAt,
         fiveHourResetInText: fiveResetText,
         weeklyRemainingPct: Math.max(0, Math.min(100, Number(els.mCal7dPct.value || 100))),
-        weeklyResetAt: new Date(now + weekMs).toISOString(),
+        weeklyResetAt: weekResetAt,
         weeklyResetInText: weekResetText,
       };
       // Only include custom USD budgets when explicitly toggled/edited, preserving two-point EMA self-learning!

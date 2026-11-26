@@ -924,15 +924,23 @@
     const claude5 = claude.fiveHour?.remainingPct ?? claude.fiveHour?.estimatedRemainingPct ?? 100;
     const claude7 = claude.weekly?.remainingPct ?? claude.weekly?.estimatedRemainingPct ?? 100;
 
+    const setResetField = (el, resetInText, resetAt, fallbackText) => {
+      if (!el) return;
+      const val = resetInText || fallbackText;
+      el.value = val;
+      el.dataset.origResetText = val;
+      el.dataset.origResetAt = resetAt || '';
+    };
+
     if (els.calGem5hPct) els.calGem5hPct.value = clampPct(gem5, 100).toFixed(1);
-    if (els.calGem5hReset) els.calGem5hReset.value = gem.fiveHour?.resetInText || '5h 0m';
+    setResetField(els.calGem5hReset, gem.fiveHour?.resetInText, gem.fiveHour?.resetAt, '5h 0m');
     if (els.calGem7dPct) els.calGem7dPct.value = clampPct(gem7, 100).toFixed(1);
-    if (els.calGem7dReset) els.calGem7dReset.value = gem.weekly?.resetInText || '7d 0h';
+    setResetField(els.calGem7dReset, gem.weekly?.resetInText, gem.weekly?.resetAt, '7d 0h');
 
     if (els.calClaude5hPct) els.calClaude5hPct.value = clampPct(claude5, 100).toFixed(1);
-    if (els.calClaude5hReset) els.calClaude5hReset.value = claude.fiveHour?.resetInText || '5h 0m';
+    setResetField(els.calClaude5hReset, claude.fiveHour?.resetInText, claude.fiveHour?.resetAt, '5h 0m');
     if (els.calClaude7dPct) els.calClaude7dPct.value = clampPct(claude7, 100).toFixed(1);
-    if (els.calClaude7dReset) els.calClaude7dReset.value = claude.weekly?.resetInText || '7d 0h';
+    setResetField(els.calClaude7dReset, claude.weekly?.resetInText, claude.weekly?.resetAt, '7d 0h');
 
     const isStale = pools.some(
       (p) => p.sourceMode === 'calibrated' && Boolean(p.fiveHour?.stale || p.weekly?.stale)
@@ -2016,27 +2024,35 @@
     if (els.calClaude5hReset) els.calClaude5hReset.value = claude5ResetText;
     if (els.calClaude7dReset) els.calClaude7dReset.value = claude7ResetText;
 
+    const resolveSubmitResetAt = (el, cleanText, ms) => {
+      const origAt = el?.dataset?.origResetAt || '';
+      if (el && cleanText === (el.dataset.origResetText || '') && origAt && Date.parse(origAt) > now) {
+        return origAt;
+      }
+      return new Date(now + ms).toISOString();
+    };
+
     submitCalibration({
       mode: 'calibrated',
       planTier,
       pools: {
         gemini: {
           fiveHourRemainingPct: clampPct(els.calGem5hPct?.value, 100),
-          fiveHourResetAt: new Date(now + gem5Ms).toISOString(),
+          fiveHourResetAt: resolveSubmitResetAt(els.calGem5hReset, gem5ResetText, gem5Ms),
           fiveHourResetInMinutes: Math.max(1, Math.round(gem5Ms / 60000)),
           fiveHourResetInText: gem5ResetText,
           weeklyRemainingPct: clampPct(els.calGem7dPct?.value, 100),
-          weeklyResetAt: new Date(now + gem7Ms).toISOString(),
+          weeklyResetAt: resolveSubmitResetAt(els.calGem7dReset, gem7ResetText, gem7Ms),
           weeklyResetInMinutes: Math.max(1, Math.round(gem7Ms / 60000)),
           weeklyResetInText: gem7ResetText,
         },
         claudeGpt: {
           fiveHourRemainingPct: clampPct(els.calClaude5hPct?.value, 100),
-          fiveHourResetAt: new Date(now + claude5Ms).toISOString(),
+          fiveHourResetAt: resolveSubmitResetAt(els.calClaude5hReset, claude5ResetText, claude5Ms),
           fiveHourResetInMinutes: Math.max(1, Math.round(claude5Ms / 60000)),
           fiveHourResetInText: claude5ResetText,
           weeklyRemainingPct: clampPct(els.calClaude7dPct?.value, 100),
-          weeklyResetAt: new Date(now + claude7Ms).toISOString(),
+          weeklyResetAt: resolveSubmitResetAt(els.calClaude7dReset, claude7ResetText, claude7Ms),
           weeklyResetInMinutes: Math.max(1, Math.round(claude7Ms / 60000)),
           weeklyResetInText: claude7ResetText,
         },
