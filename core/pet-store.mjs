@@ -33,10 +33,12 @@ const LEGACY_CUSTOM_CANDIDATES = Object.freeze([
 ]);
 
 export const THEME_MODES = Object.freeze(["system", "light", "dark"]);
-export const LEGACY_REMOVED_BUILTIN_IDS = Object.freeze(new Set(["neko-maid", "pixel-cat", "orb-spirit"]));
+export const LEGACY_REMOVED_BUILTIN_IDS = Object.freeze(
+  new Set(["neko-maid", "pixel-cat", "orb-spirit", "gemini-star", "gemini-neko", "gemini-witch"])
+);
 
 export const DEFAULT_PET_SETTINGS = Object.freeze({
-  activePetId: "gemini-star",
+  activePetId: "gemini-neko-tan",
   scale: 1.0,
   desktopPetEnabled: true,
   showSpeechBubble: true,
@@ -174,8 +176,9 @@ export function listPets(options = {}) {
   const userPetsDir = path.join(configDir, "pets");
 
   const builtinPacks = scanPacksDir(petsDir, true);
-  const userPacks = scanPacksDir(userPetsDir, false);
-  const seenIds = new Set([...builtinPacks, ...userPacks].map((p) => p.id));
+  const builtinIds = new Set(builtinPacks.map((p) => p.id));
+  const userPacks = scanPacksDir(userPetsDir, false).filter((p) => !builtinIds.has(p.id));
+  const seenIds = new Set([...builtinIds, ...userPacks.map((p) => p.id)]);
 
   if (!seenIds.has("custom-pet")) {
     for (const candidate of LEGACY_CUSTOM_CANDIDATES) {
@@ -219,8 +222,8 @@ export function getPetAsset(packId, filename, options = {}) {
   const configDir = options.configDir || DEFAULT_CONFIG_DIR;
   ensureMigratedConfigDir(configDir);
   const searchDirs = [
-    path.join(configDir, "pets", packId),
     path.join(petsDir, packId),
+    path.join(configDir, "pets", packId),
   ];
 
   for (const baseDir of searchDirs) {

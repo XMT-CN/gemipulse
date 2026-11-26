@@ -1364,18 +1364,18 @@ test("pricing.mjs estimates call costs by longest prefix and supports pricing.js
 test("pet-store.mjs and HTTP routes manage packs, settings, themeMode, legacy fallback, query asset & delete routes", async () => {
   const fx = createTempFixture();
   const petsDir = path.join(fx.root, "pets");
-  fs.mkdirSync(path.join(petsDir, "gemini-star"), { recursive: true });
+  fs.mkdirSync(path.join(petsDir, "gemini-neko-tan"), { recursive: true });
   fs.writeFileSync(
-    path.join(petsDir, "gemini-star", "idle.png"),
+    path.join(petsDir, "gemini-neko-tan", "idle.png"),
     Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64")
   );
   fs.writeFileSync(
-    path.join(petsDir, "gemini-star", "pet.json"),
+    path.join(petsDir, "gemini-neko-tan", "pet.json"),
     JSON.stringify({
-      id: "gemini-star",
-      name: "星穹双子娘",
-      nameEn: "Starlight Gemini",
-      accentColor: "#6366f1",
+      id: "gemini-neko-tan",
+      name: "双子猫娘 · 胖次狐Q版",
+      nameEn: "Gemini Neko-tan",
+      accentColor: "#8b5cf6",
       assets: { idle: "idle.png" },
     }),
     "utf8"
@@ -1385,26 +1385,26 @@ test("pet-store.mjs and HTTP routes manage packs, settings, themeMode, legacy fa
   // Default settings & built-in pack listing
   const defSettings = loadPetSettings(fx.configDir);
   assert.deepEqual(defSettings, { ...DEFAULT_PET_SETTINGS, customPhrases: {} });
-  assert.equal(defSettings.activePetId, "gemini-star");
+  assert.equal(defSettings.activePetId, "gemini-neko-tan");
   assert.equal(defSettings.showPill, false);
   assert.equal(defSettings.themeMode, "system");
 
-  // Legacy removed built-ins map gracefully to gemini-star unless user pack exists
-  for (const legacyId of ["neko-maid", "pixel-cat", "orb-spirit"]) {
+  // Legacy removed built-ins map gracefully to gemini-neko-tan unless user pack exists
+  for (const legacyId of ["neko-maid", "pixel-cat", "orb-spirit", "gemini-star", "gemini-neko", "gemini-witch"]) {
     fs.writeFileSync(
       path.join(fx.configDir, "pet_settings.json"),
       JSON.stringify({ activePetId: legacyId, themeMode: "light" }),
       "utf8"
     );
     const loaded = loadPetSettings(fx.configDir);
-    assert.equal(loaded.activePetId, "gemini-star");
+    assert.equal(loaded.activePetId, "gemini-neko-tan");
     assert.equal(loaded.themeMode, "light");
   }
 
   // Invalid themeMode falls back to "system"
   fs.writeFileSync(
     path.join(fx.configDir, "pet_settings.json"),
-    JSON.stringify({ activePetId: "gemini-star", themeMode: "neon-invalid" }),
+    JSON.stringify({ activePetId: "gemini-neko-tan", themeMode: "neon-invalid" }),
     "utf8"
   );
   assert.equal(loadPetSettings(fx.configDir).themeMode, "system");
@@ -1412,15 +1412,29 @@ test("pet-store.mjs and HTTP routes manage packs, settings, themeMode, legacy fa
 
   const initialList = listPets({ petsDir, configDir: fx.configDir });
   assert.equal(initialList.length, 1);
-  assert.equal(initialList[0].id, "gemini-star");
+  assert.equal(initialList[0].id, "gemini-neko-tan");
   assert.equal(initialList[0].builtin, true);
   assert.equal(initialList[0].type, "states");
-  assert.equal(initialList[0].assetUrls.idle, "/api/pet-asset?id=gemini-star&file=idle.png");
+  assert.equal(initialList[0].assetUrls.idle, "/api/pet-asset?id=gemini-neko-tan&file=idle.png");
+
+  // Built-in vs user duplicate pack ID deduplicates to the single built-in entry
+  const dupUserDir = path.join(fx.configDir, "pets", "gemini-neko-tan");
+  fs.mkdirSync(dupUserDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(dupUserDir, "pet.json"),
+    JSON.stringify({ id: "gemini-neko-tan", name: "Shadow Copy", assets: { idle: "idle.png" } }),
+    "utf8"
+  );
+  const dedupList = listPets({ petsDir, configDir: fx.configDir });
+  assert.equal(dedupList.length, 1);
+  assert.equal(dedupList[0].id, "gemini-neko-tan");
+  assert.equal(dedupList[0].builtin, true);
+  fs.rmSync(dupUserDir, { recursive: true, force: true });
 
   // Path traversal & invalid ID rejections
-  assert.throws(() => getPetAsset("gemini-star", "../package.json", { petsDir, configDir: fx.configDir }), /traversal/i);
+  assert.throws(() => getPetAsset("gemini-neko-tan", "../package.json", { petsDir, configDir: fx.configDir }), /traversal/i);
   assert.throws(() => getPetAsset("../etc", "passwd", { petsDir, configDir: fx.configDir }), /Invalid pet pack id/i);
-  assert.throws(() => deleteUserPetPack("gemini-star", { petsDir, configDir: fx.configDir }), /built-in/i);
+  assert.throws(() => deleteUserPetPack("gemini-neko-tan", { petsDir, configDir: fx.configDir }), /built-in/i);
 
   // Upload custom SVG pack & reject bad MIME
   const svgDataUri = `data:image/svg+xml;base64,${Buffer.from("<svg xmlns='http://www.w3.org/2000/svg'/>").toString("base64")}`;
@@ -1471,7 +1485,7 @@ test("pet-store.mjs and HTTP routes manage packs, settings, themeMode, legacy fa
     assert.match(assetRes.headers.get("content-type") || "", /image\/svg\+xml/);
     const legacyAssetRes = await fetch(`${server.url}/api/pets/shiba-inu/assets/idle.svg`);
     assert.equal(legacyAssetRes.status, 200);
-    const badAssetTraversal = await fetch(`${server.url}/api/pet-asset?id=gemini-star&file=../pet.json`);
+    const badAssetTraversal = await fetch(`${server.url}/api/pet-asset?id=gemini-neko-tan&file=../pet.json`);
     assert.equal(badAssetTraversal.status, 403);
 
     // Update settings including themeMode
@@ -1493,23 +1507,23 @@ test("pet-store.mjs and HTTP routes manage packs, settings, themeMode, legacy fa
     assert.ok(state.last30d && typeof state.last30d.totalTokens === "number");
 
     // Cannot delete built-in pack via DELETE or POST /api/pets/delete
-    const delBuiltin = await fetch(`${server.url}/api/pets/gemini-star`, { method: "DELETE" });
+    const delBuiltin = await fetch(`${server.url}/api/pets/gemini-neko-tan`, { method: "DELETE" });
     assert.equal(delBuiltin.status, 403);
     const postDelBuiltin = await fetch(`${server.url}/api/pets/delete`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id: "gemini-star" }),
+      body: JSON.stringify({ id: "gemini-neko-tan" }),
     });
     assert.equal(postDelBuiltin.status, 403);
 
-    // Delete user pack via POST /api/pets/delete resets activePetId back to gemini-star
+    // Delete user pack via POST /api/pets/delete resets activePetId back to gemini-neko-tan
     const delUser = await fetch(`${server.url}/api/pets/delete`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ id: "shiba-inu" }),
     }).then((r) => r.json());
     assert.equal(delUser.ok, true);
-    assert.equal(delUser.settings.activePetId, "gemini-star");
+    assert.equal(delUser.settings.activePetId, "gemini-neko-tan");
 
     // Second delete returns 404
     const delMissing = await fetch(`${server.url}/api/pets/delete`, {
@@ -1572,11 +1586,11 @@ test("ensureMigratedConfigDir copies legacy files & pets once non-destructively 
     );
 
     // Does not overwrite existing targetDir on second run
-    fs.writeFileSync(path.join(targetDir, "pet_settings.json"), '{"activePetId":"gemini-star"}\n', "utf8");
+    fs.writeFileSync(path.join(targetDir, "pet_settings.json"), '{"activePetId":"gemini-neko-tan"}\n', "utf8");
     assert.equal(ensureMigratedConfigDir(targetDir, { targetDir, legacyDir }), false);
     assert.equal(
       fs.readFileSync(path.join(targetDir, "pet_settings.json"), "utf8"),
-      '{"activePetId":"gemini-star"}\n'
+      '{"activePetId":"gemini-neko-tan"}\n'
     );
 
     // estimateTurnCostUsd works on synthetic turns too (>200K neon @ $3.75/M)
@@ -2160,7 +2174,9 @@ test("MCP server get_pet_studio and save_pet_settings support read-write desktop
     const sc1 = studio1.result?.structuredContent;
     assert.equal(sc1.ok, true);
     assert.equal(sc1.mcpSandbox, undefined);
-    assert.ok(Array.isArray(sc1.pets) && sc1.pets.length >= 3);
+    assert.ok(Array.isArray(sc1.pets) && sc1.pets.length === 1);
+    assert.equal(sc1.pets[0].id, "gemini-neko-tan");
+    assert.equal(sc1.pets[0].builtin, true);
     assert.equal(sc1.settings.desktopPetEnabled, true);
 
     const saveFalse = await rpc(3, "tools/call", {
@@ -2252,7 +2268,7 @@ test("v3.2: zero legacy brand strings and version 3.2.0 across metadata, skills,
     fs.readFileSync(path.join(PROJECT_ROOT, "plugin", "sidecars", "gemipulse", "sidecar.json"), "utf8")
   );
   const starPet = JSON.parse(
-    fs.readFileSync(path.join(PROJECT_ROOT, "pets", "gemini-star", "pet.json"), "utf8")
+    fs.readFileSync(path.join(PROJECT_ROOT, "pets", "gemini-neko-tan", "pet.json"), "utf8")
   );
 
   assert.equal(pkg.version, "3.2.4");
@@ -2268,7 +2284,7 @@ test("v3.2: zero legacy brand strings and version 3.2.0 across metadata, skills,
     "plugin/sidecars/gemipulse/sidecar.json",
     "plugin/mcp/server.mjs",
     "plugin/skills/gemipulse/SKILL.md",
-    "pets/gemini-star/pet.json",
+    "pets/gemini-neko-tan/pet.json",
     "README.md",
     "README.zh-CN.md",
   ];

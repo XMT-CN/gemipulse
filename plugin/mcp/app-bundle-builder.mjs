@@ -33,10 +33,7 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
 `;
 
 const FALLBACK_PACK_META = [
-  { id: "gemini-neko-tan", name: "双子猫娘 · 胖次狐Q版", accentColor: "#ec4899", description: "蓝紫渐变猫耳团子 · 粉金异瞳 · 香蕉画笔 Q版", builtin: false },
-  { id: "gemini-star", name: "星穹双子娘", accentColor: "#6366f1", description: "银白双马尾 · 星穹发卡 · 透明星纱斗篷", builtin: true },
-  { id: "gemini-neko", name: "星辉猫娘", accentColor: "#a78bfa", description: "薰衣草渐层短发 · 全息星光猫耳", builtin: true },
-  { id: "gemini-witch", name: "星轨魔女", accentColor: "#38bdf8", description: "夜空星云裙 · 星辉尖顶魔女帽", builtin: true },
+  { id: "gemini-neko-tan", name: "双子猫娘 · 胖次狐Q版", accentColor: "#8b5cf6", description: "胖次狐系蓝紫粉渐变异瞳双子猫娘 Q 版伴侣，配四芒星发饰、蓬松猫尾与 Nano Banana 香蕉画笔调色盘", builtin: true },
 ];
 
 function buildEmbeddedPetsData(petsDir = PETS_DIR) {
@@ -307,7 +304,7 @@ function createMcpBridgeShim(embeddedPetsData) {
           ok: true,
           mcpSandbox: true,
           settings: {
-            activePetId: 'gemini-star',
+            activePetId: 'gemini-neko-tan',
             desktopPetEnabled: true,
             scale: 1.0,
             showSpeechBubble: true,

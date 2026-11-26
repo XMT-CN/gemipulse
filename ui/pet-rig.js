@@ -40,7 +40,7 @@
   };
 
   const DEFAULT_SETTINGS = {
-    activePetId: 'gemini-star',
+    activePetId: 'gemini-neko-tan',
     desktopPetEnabled: true,
     scale: 1.0,
     showSpeechBubble: true,
@@ -382,7 +382,7 @@
   }
 
   function getActivePack() {
-    const id = petSettings.activePetId || 'gemini-star';
+    const id = petSettings.activePetId || 'gemini-neko-tan';
     return petCatalog.find((p) => p.id === id) || {
       id,
       type: 'states',
@@ -664,7 +664,7 @@
       const p7 = clampPct(pill.estimatedWeeklyRemainingPct, 100).toFixed(1);
       list.push(`${pill.poolLabel || 'Gemini'} 估算余 · 5h ${p5}% · 周 ${p7}%`);
     }
-    const activeId = petSettings.activePetId || 'gemini-star';
+    const activeId = petSettings.activePetId || 'gemini-neko-tan';
     const userPhrases = Array.isArray(petSettings.customPhrases)
       ? petSettings.customPhrases
       : (petSettings.customPhrases?.[activeId]?.idle || petSettings.customPhrases?.idle || []);
@@ -1735,10 +1735,13 @@
         fn: () => (edgePeekSide ? exitEdgePeek('menu') : enterEdgePeek('right')),
       },
       { label: '星灵定制工坊', fn: () => openModal({ subview: 'studio' }) },
-      { label: '切换：双子猫娘 · 胖次狐Q版', fn: () => applyPetSettings({ activePetId: 'gemini-neko-tan' }, false) },
-      { label: '切换：星穹双子娘', fn: () => applyPetSettings({ activePetId: 'gemini-star' }, false) },
-      { label: '切换：星辉猫娘', fn: () => applyPetSettings({ activePetId: 'gemini-neko' }, false) },
-      { label: '切换：星轨魔女', fn: () => applyPetSettings({ activePetId: 'gemini-witch' }, false) },
+      ...(petCatalog.length
+        ? petCatalog
+        : [{ id: 'gemini-neko-tan', name: '双子猫娘 · 胖次狐Q版' }]
+      ).map((p) => ({
+        label: `切换：${p.name || p.id}`,
+        fn: () => applyPetSettings({ activePetId: p.id }, false),
+      })),
     ];
     for (const item of items) {
       const btn = document.createElement('button');

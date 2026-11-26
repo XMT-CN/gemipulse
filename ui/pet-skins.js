@@ -39,7 +39,7 @@
     }
     if (!file) return '';
     if (/^(https?:|data:|blob:|\/)/.test(file)) return file;
-    const id = encodeURIComponent(pack?.id || 'gemini-star');
+    const id = encodeURIComponent(pack?.id || 'gemini-neko-tan');
     const cleanFile = String(file).replace(/^\/+/, '');
     return `/api/pet-asset?id=${id}&file=${encodeURIComponent(cleanFile)}`;
   }
@@ -193,7 +193,7 @@
 
     return singleFile
       ? resolveAssetUrl(pack, singleFile, 'idle')
-      : `/api/pet-asset?id=${encodeURIComponent(pack?.id || 'gemini-star')}&file=idle.png`;
+      : `/api/pet-asset?id=${encodeURIComponent(pack?.id || 'gemini-neko-tan')}&file=idle.png`;
   }
 
   function preloadPackAssets(pack) {
@@ -1135,7 +1135,7 @@
     if (!container) return { setState() {}, destroy() {} };
     destroy(container);
 
-    const normalizedPack = pack && typeof pack === 'object' ? pack : { id: 'gemini-star', type: 'states' };
+    const normalizedPack = pack && typeof pack === 'object' ? pack : { id: 'gemini-neko-tan', type: 'states' };
     const type = normalizedPack.type || 'states';
     const initialState = typeof opts === 'string' ? opts : (opts.state || 'idle');
 

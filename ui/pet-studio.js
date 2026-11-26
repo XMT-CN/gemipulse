@@ -34,13 +34,17 @@
     ['system', '◐ 系统'],
   ];
   const FALLBACK_PETS = [
-    { id: 'gemini-neko-tan', name: '双子猫娘 · 胖次狐Q版', type: 'states', builtin: false, accentColor: '#ec4899', description: '蓝紫渐变猫耳团子 · 粉金异瞳 · 香蕉画笔 Q版' },
-    { id: 'gemini-star', name: '星穹双子娘', type: 'states', builtin: true, accentColor: '#6366f1', description: '银白双马尾 · 星穹发卡 · 透明星纱斗篷' },
-    { id: 'gemini-neko', name: '星辉猫娘', type: 'states', builtin: true, accentColor: '#a78bfa', description: '薰衣草渐层短发 · 全息星光猫耳' },
-    { id: 'gemini-witch', name: '星轨魔女', type: 'states', builtin: true, accentColor: '#38bdf8', description: '夜空星云裙 · 星辉尖顶魔女帽' },
+    {
+      id: 'gemini-neko-tan',
+      name: '双子猫娘 · 胖次狐Q版',
+      type: 'states',
+      builtin: true,
+      accentColor: '#8b5cf6',
+      description: '胖次狐系蓝紫粉渐变异瞳双子猫娘 Q 版伴侣，配四芒星发饰、蓬松猫尾与 Nano Banana 香蕉画笔调色盘',
+    },
   ];
   const DEFAULTS = {
-    activePetId: 'gemini-star',
+    activePetId: 'gemini-neko-tan',
     desktopPetEnabled: true,
     scale: 1.0,
     showSpeechBubble: true,
@@ -241,7 +245,21 @@
           type: 'button',
           disabled: state.mcpSandbox,
         });
+        let armTimer = null;
         delBtn.addEventListener('click', async () => {
+          if (delBtn.dataset.armed !== '1') {
+            delBtn.dataset.armed = '1';
+            delBtn.textContent = '确认删除?';
+            clearTimeout(armTimer);
+            armTimer = setTimeout(() => {
+              delBtn.dataset.armed = '0';
+              delBtn.textContent = '删除';
+            }, 3000);
+            return;
+          }
+          clearTimeout(armTimer);
+          delBtn.dataset.armed = '0';
+          delBtn.disabled = true;
           const res = await apiJson('/api/pets/delete', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -251,6 +269,8 @@
             setStatus(`已删除 ${pet.name || pet.id}`);
             await loadStudioData();
           } else {
+            delBtn.disabled = state.mcpSandbox;
+            delBtn.textContent = '删除';
             setStatus(res.data?.error || '删除失败', true);
           }
         });
@@ -326,7 +346,7 @@
       toggles.appendChild(wrap);
     }
 
-    const activeId = state.settings.activePetId || 'gemini-star';
+    const activeId = state.settings.activePetId || 'gemini-neko-tan';
     const rawPhrases = state.settings.customPhrases?.[activeId]?.idle || state.settings.customPhrases?.idle || [];
     const ta = Object.assign(h('textarea', 'studio-textarea'), {
       rows: 3,

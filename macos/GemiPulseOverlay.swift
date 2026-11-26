@@ -253,13 +253,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
     // Pet Settings & Smooth Velocity-Coupled Roam state
     private var petScale: CGFloat = 1.0
-    private var activePetId: String = "gemini-star"
+    private var activePetId: String = "gemini-neko-tan"
     private var themeMode: String = "system"
     private var availablePets: [(id: String, name: String)] = [
-        ("gemini-neko-tan", "双子猫娘 · 胖次狐Q版"),
-        ("gemini-star", "星穹双子娘"),
-        ("gemini-neko", "星辉猫娘"),
-        ("gemini-witch", "星轨魔女")
+        ("gemini-neko-tan", "双子猫娘 · 胖次狐Q版")
     ]
     private var alwaysOnTop = true
     private var roamEnabled = false
