@@ -4744,7 +4744,16 @@ body.is-edge-peeking[data-peek-side="bottom"]:not(.has-dedicated-bottom-peek) .c
 }
 
 body.is-edge-peeking.has-dedicated-bottom-peek[data-peek-side="bottom"] .control-bar:not(.pill-hidden) {
-  transform: translate3d(var(--pill-shift-x, 0px), 10px, 0);
+  transform: translate3d(var(--pill-shift-x, 0px), 58px, 0);
+}
+
+body.is-edge-peeking[data-peek-side="top"] {
+  justify-content: flex-start !important;
+  padding-top: 0 !important;
+}
+
+body.is-edge-peeking[data-peek-side="top"] .pet-stack {
+  justify-content: flex-start !important;
 }
 
 body.is-edge-peeking[data-peek-side="top"].has-control-bar {
@@ -4755,9 +4764,13 @@ body.is-edge-peeking[data-peek-side="top"] .pet-stage {
   order: 1;
 }
 
+body.is-edge-peeking.has-dedicated-top-peek[data-peek-side="top"] .pet-stage {
+  height: calc(134px * var(--pet-scale));
+}
+
 body.is-edge-peeking[data-peek-side="top"] .control-bar:not(.pill-hidden) {
   order: 2;
-  margin-top: -8px;
+  margin-top: 2px;
   margin-bottom: 4px;
   transform: translate3d(var(--pill-shift-x, 0px), 0, 0);
 }
@@ -4849,7 +4862,7 @@ body.is-edge-peeking.has-dedicated-bottom-peek[data-peek-side="bottom"] .pet-sta
 body.is-edge-peeking.has-dedicated-bottom-peek[data-peek-side="bottom"] .pet-stage.is-curious-peek .pet-skin-host {
   transition: transform 220ms cubic-bezier(0.2, 0.85, 0.25, 1);
   transform-origin: 50% 100%;
-  transform: translateY(-4px) scale(1.06);
+  transform: scale(1.08);
 }
 
 body.is-edge-peeking.has-dedicated-top-peek[data-peek-side="top"] .pet-stage .pet-skin-host {
@@ -4859,14 +4872,17 @@ body.is-edge-peeking.has-dedicated-top-peek[data-peek-side="top"] .pet-stage .pe
   transform: none;
 }
 
-body.is-edge-peeking.has-dedicated-top-peek[data-peek-side="top"] .pet-stage .pet-hd-rig {
+body.is-edge-peeking.has-dedicated-top-peek[data-peek-side="top"] .pet-stage .pet-hd-rig,
+body.is-edge-peeking.has-dedicated-top-peek[data-peek-side="top"] .pet-stage .pet-dangle-wrap,
+body.is-edge-peeking.has-dedicated-top-peek[data-peek-side="top"] .pet-stage .pet-flip-target {
+  align-items: flex-start;
   transform-origin: 50% 0%;
 }
 
 body.is-edge-peeking.has-dedicated-top-peek[data-peek-side="top"] .pet-stage.is-curious-peek .pet-skin-host {
   transition: transform 220ms cubic-bezier(0.2, 0.85, 0.25, 1);
   transform-origin: 50% 0%;
-  transform: translateY(4px) scale(1.06);
+  transform: scale(1.08);
 }
 
 /* Playful hop arc & top-edge pull-out shy gravity-dangling sway + flip recovery */
@@ -9063,7 +9079,9 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
           yBreath = -2.2 - Math.sin(breathPhase) * 1.8;
         } else if (isPeeking) {
           sBreath = Math.sin(breathPhase) * 0.015;
-          yBreath = -Math.sin(breathPhase) * 1.5;
+          yBreath = (currentMood === 'peek_bottom' || currentMood === 'peek_top')
+            ? 0
+            : -Math.sin(breathPhase) * 1.5;
         } else if (isBouncyJoy) {
           const hopWave = Math.abs(Math.sin(breathPhase));
           sBreath = (hopWave - 0.35) * 0.045;

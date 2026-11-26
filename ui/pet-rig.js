@@ -1156,7 +1156,7 @@
       ? Math.round(stageBox.bottom || vh)
       : null;
     const peekTopBezelY = hasDedicatedTopPeek
-      ? Math.round(edgePeekSide === 'top' ? (Number.isFinite(stageBox.top) ? stageBox.top : 0) : Math.max(0, stackBox.top || 6))
+      ? Math.round(edgePeekSide === 'top' && Number.isFinite(stageBox.top) ? stageBox.top : 0)
       : null;
 
     let peekBounds = null;

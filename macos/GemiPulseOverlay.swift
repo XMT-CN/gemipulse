@@ -1148,6 +1148,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             let pushTop = spriteRect.maxY - vf.maxY
             let nearLeft = (spriteRect.midX - sf.minX) <= LayoutConst.bezelPeekCenterNearEdge && vx <= 60
             let nearRight = (sf.maxX - spriteRect.midX) <= LayoutConst.bezelPeekCenterNearEdge && vx >= -60
+            let nearBottom = (spriteRect.minY - vf.minY) <= 10 && vy <= -30
             let nearTop = (vf.maxY - spriteRect.midY) <= LayoutConst.bezelPeekCenterNearEdge && vy >= -60
 
             var candidates: [(side: String, score: CGFloat)] = []
@@ -1157,8 +1158,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             if pushRight >= LayoutConst.bezelPeekDragThreshold || nearRight {
                 candidates.append(("right", max(pushRight, LayoutConst.bezelPeekCenterNearEdge - (sf.maxX - spriteRect.midX))))
             }
-            if pushBottom >= LayoutConst.bezelPeekDragThreshold && vy <= 40 {
-                candidates.append(("bottom", pushBottom))
+            if (pushBottom >= 10 || nearBottom) && vy <= 40 {
+                candidates.append(("bottom", max(pushBottom, 18 - max(0, spriteRect.minY - vf.minY))))
             }
             if (pushTop >= LayoutConst.bezelPeekDragThreshold || nearTop) && vy >= -40 {
                 candidates.append(("top", max(pushTop, LayoutConst.bezelPeekCenterNearEdge - (vf.maxY - spriteRect.midY))))
@@ -1460,8 +1461,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         let sf = screen?.frame ?? vf
         let leftBound = allowBezelPush > 0 ? (sf.minX - sp.minX - allowBezelPush) : (vf.minX - sp.minX)
         let rightBound = allowBezelPush > 0 ? (sf.maxX - sp.maxX + allowBezelPush) : (vf.maxX - sp.maxX)
-        let bottomBound = vf.minY - sp.minY - allowBezelPush
-        let topBound = max(bottomBound, vf.maxY - sp.maxY + allowBezelPush)
+        let bottomBound = allowBezelPush > 0 ? (sf.minY - sp.minY - allowBezelPush) : (vf.minY - sp.minY)
+        let topBound = max(bottomBound, allowBezelPush > 0 ? (sf.maxY - sp.maxY + allowBezelPush) : (vf.maxY - sp.maxY))
 
         result.origin.x = min(max(result.origin.x, leftBound), max(leftBound, rightBound))
         result.origin.y = min(max(result.origin.y, bottomBound), topBound)
@@ -1888,6 +1889,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             let targetWidth = isOpen ? LayoutConst.petExpandedWidth : collapsedPetSize().width
             if edgePeekSide == nil {
                 resizePetPanelKeepingBottomOrigin(targetWidth: targetWidth, requestedHeight: requestedHeight)
+            } else if let side = edgePeekSide, edgePeekAnimTimer == nil,
+                      let screen = preferredScreen(forPoint: NSPoint(x: petPanel.frame.midX, y: petPanel.frame.midY)) {
+                let updatedOrigin = peekTargetOrigin(for: side, size: petPanel.frame.size, on: screen)
+                if hypot(updatedOrigin.x - petPanel.frame.origin.x, updatedOrigin.y - petPanel.frame.origin.y) >= 1.0 {
+                    petPanel.setFrameOrigin(updatedOrigin)
+                }
             }
             syncWebViewEdgeLayout(force: true)
             updatePetPanelClickThrough()
@@ -2315,10 +2322,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             let maxX = max(minX, vf.maxX - sp.maxX - 12.0)
             let clampedX = min(max(petPanel.frame.origin.x, minX), maxX)
             if hasDedicatedBottomPeekSprite {
+                // Anchor y=383 (gripping paws) 0pt flush onto the bottom bezel (sf.minY when Dock is hidden, vf.minY above visible Dock).
+                // Curious lean uses CSS scale(1.08) at transform-origin: 50% 100% so paws never detach into mid-air!
                 let vh = jsViewportHeight > 0 ? jsViewportHeight : size.height
                 let bottomEdgeInPanel = jsPeekBottomBezelY.map { vh - $0 } ?? jsStageBottomOffset
-                let verticalCuriousNudge: CGFloat = isCuriousPeek ? 10.0 : 0.0
-                return NSPoint(x: round(clampedX), y: round(vf.minY - bottomEdgeInPanel + verticalCuriousNudge))
+                let bottomAnchorY = (vf.minY - sf.minY <= 8.0) ? sf.minY : vf.minY
+                return NSPoint(x: round(clampedX), y: round(bottomAnchorY - bottomEdgeInPanel))
             }
             return NSPoint(x: round(clampedX), y: round(vf.minY - 4.0 + curiousNudge))
 
@@ -2327,10 +2336,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             let maxX = max(minX, vf.maxX - sp.maxX - 12.0)
             let clampedX = min(max(petPanel.frame.origin.x, minX), maxX)
             if hasDedicatedTopPeekSprite {
+                // Anchor y=0 (top edge of peek_top.png) 0pt flush onto the physical top screen bezel sf.maxY (with statusBar level while perched on top).
+                // Curious lean uses CSS scale(1.08) at transform-origin: 50% 0% so top anchor never detaches!
                 let vh = jsViewportHeight > 0 ? jsViewportHeight : size.height
-                let topEdgeInPanel = jsPeekTopBezelY.map { vh - $0 } ?? sp.maxY
-                let verticalCuriousNudge: CGFloat = isCuriousPeek ? 10.0 : 0.0
-                return NSPoint(x: round(clampedX), y: round(vf.maxY - topEdgeInPanel - verticalCuriousNudge))
+                let topEdgeInPanel = jsPeekTopBezelY.map { vh - $0 } ?? size.height
+                let topAnchorY = alwaysOnTop ? sf.maxY : vf.maxY
+                return NSPoint(x: round(clampedX), y: round(topAnchorY - topEdgeInPanel))
             }
             let stageH = 158.0 * s
             let headBottomInPanel = jsStageBottomOffset + max(0.0, stageH - sp.maxY)
@@ -2410,6 +2421,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         }
 
         edgePeekSide = normSide
+        syncPetPanelLevel()
         refreshTrayMenu()
         if isPetLoaded {
             petWebView.evaluateJavaScript("window.__agySetEdgePeekState?.('\(normSide)', 'peeking')", completionHandler: nil)
@@ -2563,6 +2575,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         edgePeekIdleTimer = nil
         isApproachingEdgePeek = false
         edgePeekSide = nil
+        syncPetPanelLevel()
         refreshTrayMenu()
         if isPetLoaded {
             let prevArg = capturedPrevSide ?? ""
@@ -2576,6 +2589,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         edgePeekAnimTimer = nil
         isApproachingEdgePeek = false
         edgePeekSide = nil
+        syncPetPanelLevel()
         notifyStepStop()
         refreshTrayMenu()
 
@@ -2632,9 +2646,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         startApproachAndEnterEdgePeek(side: side)
     }
 
+    private func syncPetPanelLevel() {
+        guard let panel = petPanel else { return }
+        if alwaysOnTop && edgePeekSide == "top" {
+            // Elevate cleanly above macOS menu bar ONLY while perched on the physical top bezel (sf.maxY)
+            panel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.mainMenuWindow)) + 1)
+        } else {
+            panel.level = alwaysOnTop ? .floating : .normal
+        }
+    }
+
     private func setAlwaysOnTop(_ enabled: Bool) {
         alwaysOnTop = enabled
-        petPanel?.level = enabled ? .floating : .normal
+        syncPetPanelLevel()
         refreshTrayMenu()
     }
 

@@ -419,7 +419,9 @@
           yBreath = -2.2 - Math.sin(breathPhase) * 1.8;
         } else if (isPeeking) {
           sBreath = Math.sin(breathPhase) * 0.015;
-          yBreath = -Math.sin(breathPhase) * 1.5;
+          yBreath = (currentMood === 'peek_bottom' || currentMood === 'peek_top')
+            ? 0
+            : -Math.sin(breathPhase) * 1.5;
         } else if (isBouncyJoy) {
           const hopWave = Math.abs(Math.sin(breathPhase));
           sBreath = (hopWave - 0.35) * 0.045;
