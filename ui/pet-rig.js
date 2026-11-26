@@ -361,8 +361,21 @@
     return `${Math.max(1, Math.ceil(ms / minMs))}m`;
   }
 
+  function normalizeOcrDur(raw) {
+    return String(raw || '')
+      .replace(/[óòôöőơớờởỡợøб](?=\s*(?:days?|d|hours?|hrs?|h|minutes?|mins?|m|天|日|小时|分)\b)/gi, '6')
+      .replace(/(?<=\d)[oO](?=\s*(?:days?|d|hours?|hrs?|h|minutes?|mins?|m|天|日|小时|分)\b)/g, '0')
+      .replace(/(?<![a-zA-Z])[lI|](?=\s*(?:days?|d|hours?|hrs?|h|minutes?|mins?|m|天|日|小时|分)\b)/g, '1')
+      .replace(/(?<![a-zA-Z])S(?=\s*(?:days?|d|hours?|hrs?|h|minutes?|mins?|m|天|日|小时|分)\b)/g, '5')
+      .replace(/(?<![a-zA-Z])B(?=\s*(?:hours?|hrs?|h|minutes?|mins?|m|小时|分)\b)/g, '8')
+      .trim();
+  }
+
   function tryApplyViewUsagePaste(rawClipboard) {
-    const txt = String(rawClipboard || '').trim();
+    const txt = String(rawClipboard || '')
+      .trim()
+      .replace(/(limit|quota|window|left|remaining|used)(resets?)/gi, '$1 $2')
+      .replace(/(weekly|5\s*h|7\s*d)(limit|quota|window)/gi, '$1 $2');
     if (!txt) return false;
     const hasMulti = /gemini\s+models|claude\s+and\s+gpt|weekly\s+limit|5h\s+limit/i.test(txt);
     if (!hasMulti) return false;
@@ -370,15 +383,30 @@
     const parseSection = (sectionText) => {
       if (!sectionText) return null;
       const out = {};
-      const wkBlock = sectionText.match(/weekly\s+limit[\s\S]{0,120}?(\d+(?:\.\d+)?)\s*%\s*(?:left)?[\s\S]{0,80}?resets?\s+in\s+([^\n\r]+)/i);
-      if (wkBlock) {
-        out.wkPct = clampPct(wkBlock[1], 100);
-        out.wkReset = formatCleanResetText(wkBlock[2], 7 * 86400000);
-      }
-      const fhBlock = sectionText.match(/5h\s+limit[\s\S]{0,120}?(\d+(?:\.\d+)?)\s*%\s*(?:left)?[\s\S]{0,80}?resets?\s+in\s+([^\n\r]+)/i);
-      if (fhBlock) {
-        out.fhPct = clampPct(fhBlock[1], 100);
-        out.fhReset = formatCleanResetText(fhBlock[2], 5 * 3600000);
+      const lines = sectionText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+      const order = [];
+      let cur = null;
+      for (const line of lines) {
+        let lineWin = null;
+        if (/\b5\s*h\s*limit\b/i.test(line)) { cur = 'fh'; lineWin = 'fh'; if (!order.includes('fh')) order.push('fh'); }
+        else if (/\bweekly(?:\s+limit)?\b/i.test(line)) { cur = 'wk'; lineWin = 'wk'; if (!order.includes('wk')) order.push('wk'); }
+
+        const pctMatches = [...line.matchAll(/(\d+(?:\.\d+)?)\s*%\s*(?:left|remaining)?/gi)];
+        for (const pm of pctMatches) {
+          const val = clampPct(pm[1], 100);
+          const targets = order.length ? order : ['wk', 'fh'];
+          const pick = (lineWin && out[lineWin + 'Pct'] === undefined)
+            ? lineWin
+            : (targets.find((k) => out[k + 'Pct'] === undefined) || cur || 'fh');
+          out[pick + 'Pct'] = val;
+        }
+        const rm = line.match(/resets?\s+in\s+([^\n\r]+)/i);
+        if (rm) {
+          const durText = normalizeOcrDur(rm[1]);
+          const hasDay = /\d+\s*(?:d|day|天)/i.test(durText);
+          const target = lineWin || (hasDay ? 'wk' : (out.fhReset === undefined ? 'fh' : 'wk'));
+          out[target + 'Reset'] = formatCleanResetText(durText, target === 'wk' ? 7 * 86400000 : 5 * 3600000);
+        }
       }
       return (out.wkPct !== undefined || out.fhPct !== undefined) ? out : null;
     };

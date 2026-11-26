@@ -813,8 +813,20 @@ function attachBurnForecast(poolObj, poolTurns, tierBudgets, nowMs, pricingTable
   };
 }
 
+function normalizeOcrDurationText(raw) {
+  return String(raw || "")
+    .replace(/[óòôöőơớờởỡợøб](?=\s*(?:days?|d|hours?|hrs?|h|minutes?|mins?|m|天|日|小时|分)\b)/gi, "6")
+    .replace(/(?<=\d)[oO](?=\s*(?:days?|d|hours?|hrs?|h|minutes?|mins?|m|天|日|小时|分)\b)/g, "0")
+    .replace(/(?<![a-zA-Z])[lI|](?=\s*(?:days?|d|hours?|hrs?|h|minutes?|mins?|m|天|日|小时|分)\b)/g, "1")
+    .replace(/(?<![a-zA-Z])S(?=\s*(?:days?|d|hours?|hrs?|h|minutes?|mins?|m|天|日|小时|分)\b)/g, "5")
+    .replace(/(?<![a-zA-Z])B(?=\s*(?:hours?|hrs?|h|minutes?|mins?|m|小时|分)\b)/g, "8")
+    .trim();
+}
+
 /**
- * Parse multi-line pasted text from Antigravity "View Usage" (English & Chinese labels).
+ * Parse multi-line pasted text from Antigravity "View Usage" (English & Chinese labels),
+ * including 2-column macOS Live Text / OCR output (left column headers/resets followed by
+ * right column percentages) and common OCR glitches (e.g. "limitResets", "ód 23h" -> "6d 23h").
  */
 export function parseOfficialUsageText(rawText, nowMs = Date.now()) {
   const warnings = [];
@@ -834,6 +846,7 @@ export function parseOfficialUsageText(rawText, nowMs = Date.now()) {
   const lines = rawText.split(/\r?\n/);
   let currentPool = null;
   let currentWindow = null;
+  const poolWindowOrders = { gemini: [], claude_gpt: [] };
 
   const ensureWindowObj = (poolKey, winKey) => {
     if (!pools[poolKey]) pools[poolKey] = {};
@@ -847,9 +860,57 @@ export function parseOfficialUsageText(rawText, nowMs = Date.now()) {
     return pools[poolKey][winKey];
   };
 
+  const recordWindowOrder = (poolKey, winKey) => {
+    if (!poolKey || !winKey) return;
+    const order = poolWindowOrders[poolKey];
+    if (order && !order.includes(winKey)) {
+      order.push(winKey);
+    }
+  };
+
+  const pickPctTargetWindow = (poolKey, lineWindow) => {
+    const order = poolWindowOrders[poolKey] || [];
+    if (lineWindow) {
+      const existing = pools[poolKey]?.[lineWindow];
+      if (!existing || existing.remainingPct == null) return lineWindow;
+    }
+    const candidates = order.length > 0 ? order : ["weekly", "fiveHour"];
+    for (const wk of candidates) {
+      if (!pools[poolKey]?.[wk] || pools[poolKey][wk].remainingPct == null) {
+        return wk;
+      }
+    }
+    return lineWindow || currentWindow || candidates[candidates.length - 1];
+  };
+
+  const pickResetTargetWindow = (poolKey, lineWindow, durMs) => {
+    if (lineWindow) return lineWindow;
+    const order = poolWindowOrders[poolKey] || [];
+    if (durMs > FIVE_HOUR_MS + 600_000) {
+      recordWindowOrder(poolKey, "weekly");
+      return "weekly";
+    }
+    if (
+      (order.includes("fiveHour") || currentWindow === "fiveHour") &&
+      (!pools[poolKey]?.fiveHour || pools[poolKey].fiveHour.resetAt == null)
+    ) {
+      return "fiveHour";
+    }
+    const candidates = order.length > 0 ? order : ["fiveHour", "weekly"];
+    for (const wk of candidates) {
+      if (!pools[poolKey]?.[wk] || pools[poolKey][wk].resetAt == null) {
+        return wk;
+      }
+    }
+    return currentWindow || "fiveHour";
+  };
+
   for (const rawLine of lines) {
-    const line = rawLine.trim();
-    if (!line) continue;
+    const origLine = rawLine.trim();
+    if (!origLine) continue;
+    const line = origLine
+      .replace(/(limit|quota|window|left|remaining|used)(resets?)/gi, "$1 $2")
+      .replace(/(weekly|5\s*h|7\s*d)(limit|quota|window)/gi, "$1 $2");
 
     let lineMatched = false;
 
@@ -869,6 +930,7 @@ export function parseOfficialUsageText(rawText, nowMs = Date.now()) {
 
     // 2. Detect window header (avoid false match on reset durations like "Resets in 2d 5h")
     let restAfterLabels = line;
+    let lineWindow = null;
     const fiveHourHeaderRe =
       /\b5\s*h(?:ours?|rs?)?\s*(?:limit|quota|window|限额|限制|额度)|^\s*5\s*h(?:ours?|rs?)?\s*$|5\s*小时\s*(?:限额|限制|额度)?/i;
     const weeklyHeaderRe =
@@ -876,6 +938,11 @@ export function parseOfficialUsageText(rawText, nowMs = Date.now()) {
 
     if (fiveHourHeaderRe.test(line)) {
       currentWindow = "fiveHour";
+      lineWindow = "fiveHour";
+      if (currentPool) {
+        recordWindowOrder(currentPool, "fiveHour");
+        ensureWindowObj(currentPool, "fiveHour");
+      }
       lineMatched = true;
       restAfterLabels = restAfterLabels.replace(
         /\b5\s*h(?:ours?|rs?)?\s*(?:limit|quota|window|限额|限制|额度)|^\s*5\s*h(?:ours?|rs?)?\s*$|5\s*小时\s*(?:限额|限制|额度)?/gi,
@@ -883,6 +950,11 @@ export function parseOfficialUsageText(rawText, nowMs = Date.now()) {
       );
     } else if (weeklyHeaderRe.test(line)) {
       currentWindow = "weekly";
+      lineWindow = "weekly";
+      if (currentPool) {
+        recordWindowOrder(currentPool, "weekly");
+        ensureWindowObj(currentPool, "weekly");
+      }
       lineMatched = true;
       restAfterLabels = restAfterLabels.replace(
         /\bweekly\b(?:\s*(?:limit|quota|window))?|\b7\s*d(?:ays?)?\s*(?:limit|quota|window|限额|限制|额度)|^\s*7\s*d(?:ays?)?\s*$|每周(?:限额|限制|额度)?|周限额?|7\s*天(?:限额|限制|额度)?/gi,
@@ -890,62 +962,69 @@ export function parseOfficialUsageText(rawText, nowMs = Date.now()) {
       );
     }
 
-    // 3. Detect percentage
-    if (currentPool && currentWindow) {
-      let remPct = null;
-      const remMatch1 = restAfterLabels.match(/(\d+(?:\.\d+)?)\s*%\s*(?:left|remaining|可用|剩余)/i);
-      const remMatch2 = restAfterLabels.match(/(?:剩余|可用)\s*(\d+(?:\.\d+)?)\s*%/i);
-      const usedMatch1 = restAfterLabels.match(/(\d+(?:\.\d+)?)\s*%\s*(?:used|已用)/i);
-      const usedMatch2 = restAfterLabels.match(/(?:已用)\s*(\d+(?:\.\d+)?)\s*%/i);
+    // 3. Detect one or more percentages (handles both row-order and 2-column OCR order)
+    if (currentPool) {
+      const pctPatterns = [
+        { re: /(\d+(?:\.\d+)?)\s*%\s*(?:left|remaining|可用|剩余)/gi, invert: false },
+        { re: /(?:剩余|可用)\s*(\d+(?:\.\d+)?)\s*%/gi, invert: false },
+        { re: /(\d+(?:\.\d+)?)\s*%\s*(?:used|已用)/gi, invert: true },
+        { re: /(?:已用)\s*(\d+(?:\.\d+)?)\s*%/gi, invert: true },
+      ];
+      let extractedAnyPct = false;
+      for (const { re, invert } of pctPatterns) {
+        let m;
+        while ((m = re.exec(restAfterLabels)) !== null) {
+          const rawNum = Number(m[1]);
+          if (!Number.isFinite(rawNum)) continue;
+          const remPct = invert ? 100 - rawNum : rawNum;
+          const targetWin = pickPctTargetWindow(currentPool, extractedAnyPct ? null : lineWindow);
+          if (remPct < 0 || remPct > 100) {
+            warnings.push(`Clamped out-of-range percentage (${remPct}%) in ${currentPool}.${targetWin}`);
+          }
+          const winObj = ensureWindowObj(currentPool, targetWin);
+          winObj.remainingPct = round1(clamp(remPct, 0, 100));
+          extractedAnyPct = true;
+          lineMatched = true;
+        }
+        restAfterLabels = restAfterLabels.replace(re, " ");
+      }
 
-      if (remMatch1) {
-        remPct = Number(remMatch1[1]);
-        restAfterLabels = restAfterLabels.replace(remMatch1[0], " ");
-      } else if (remMatch2) {
-        remPct = Number(remMatch2[1]);
-        restAfterLabels = restAfterLabels.replace(remMatch2[0], " ");
-      } else if (usedMatch1) {
-        remPct = 100 - Number(usedMatch1[1]);
-        restAfterLabels = restAfterLabels.replace(usedMatch1[0], " ");
-      } else if (usedMatch2) {
-        remPct = 100 - Number(usedMatch2[1]);
-        restAfterLabels = restAfterLabels.replace(usedMatch2[0], " ");
-      } else {
+      if (!extractedAnyPct && (currentWindow || poolWindowOrders[currentPool].length > 0)) {
         const barePct = restAfterLabels.match(/(\d+(?:\.\d+)?)\s*%/);
-        if (barePct && pools[currentPool]?.[currentWindow]?.remainingPct == null) {
-          remPct = Number(barePct[1]);
+        if (barePct) {
+          const targetWin = pickPctTargetWindow(currentPool, lineWindow);
+          if (!pools[currentPool]?.[targetWin] || pools[currentPool][targetWin].remainingPct == null) {
+            const remPct = Number(barePct[1]);
+            if (Number.isFinite(remPct)) {
+              const winObj = ensureWindowObj(currentPool, targetWin);
+              winObj.remainingPct = round1(clamp(remPct, 0, 100));
+              lineMatched = true;
+            }
+          }
           restAfterLabels = restAfterLabels.replace(barePct[0], " ");
         }
       }
 
-      if (remPct !== null && Number.isFinite(remPct)) {
-        if (remPct < 0 || remPct > 100) {
-          warnings.push(`Clamped out-of-range percentage (${remPct}%) in ${currentPool}.${currentWindow}`);
-        }
-        const winObj = ensureWindowObj(currentPool, currentWindow);
-        winObj.remainingPct = round1(clamp(remPct, 0, 100));
-        lineMatched = true;
-      }
-
-      // 4. Detect reset duration (e.g. "Resets in 4d 23h", "Resets in 2h 8m", "45m", "4天23小时后重置")
+      // 4. Detect reset duration (e.g. "Resets in 4d 23h", "Resets in ód 23h", "45m", "4天23小时后重置")
       const explicitResetMatch = restAfterLabels.match(
         /(?:resets?\s*(?:in|at)?|重置(?:于|倒计时)?|距离重置(?:还有)?)\s*[:：]?\s*(.+)$/i
       );
       const durationCandidate = explicitResetMatch
         ? explicitResetMatch[1]
-        : /^\s*(?:\d+(?:\.\d+)?\s*(?:days|day|d|hours|hour|hrs|hr|h|minutes|minute|mins|min|m|seconds|second|secs|sec|s|天|日|小时|时|分钟|分|秒)\s*)+/i.test(
+        : /^\s*(?:[\dóòôöőơớờởỡợøбlI|SB]+(?:\.\d+)?\s*(?:days|day|d|hours|hour|hrs|hr|h|minutes|minute|mins|min|m|seconds|second|secs|sec|s|天|日|小时|时|分钟|分|秒)\s*)+/i.test(
               restAfterLabels
             )
           ? restAfterLabels
           : "";
 
       if (durationCandidate && !/^(?:resets?\s*in)?\s*$/i.test(durationCandidate)) {
-        const cleanedDur = durationCandidate
-          .replace(/(?:后重置|重置|left|remaining)/gi, " ")
-          .trim();
+        const cleanedDur = normalizeOcrDurationText(
+          durationCandidate.replace(/(?:后重置|重置|left|remaining)/gi, " ")
+        );
         const durMs = parseResetDurationInput(cleanedDur);
         if (durMs !== null && durMs > 0) {
-          const winObj = ensureWindowObj(currentPool, currentWindow);
+          const targetWin = pickResetTargetWindow(currentPool, lineWindow, durMs);
+          const winObj = ensureWindowObj(currentPool, targetWin);
           winObj.resetInText = formatResetIn(durMs);
           winObj.resetAt = new Date(nowMs + durMs).toISOString();
           lineMatched = true;
@@ -954,7 +1033,7 @@ export function parseOfficialUsageText(rawText, nowMs = Date.now()) {
     }
 
     if (lineMatched) {
-      rawMatchedLines.push(line);
+      rawMatchedLines.push(origLine);
     }
   }
 

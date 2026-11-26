@@ -3230,6 +3230,37 @@ test("v3.3.0: quota.mjs Ultra $200/$800, legacy 204 auto-migration, parseOfficia
     assert.equal(zhText.pools.gemini.weekly.remainingPct, 85);
     assert.equal(zhText.pools.gemini.weekly.resetInText, "5d 12h");
 
+    const ocrTwoCol = parseOfficialUsageText(
+      [
+        "Usage",
+        "Gemini Models",
+        "Weekly limit",
+        "Resets in 4d 18h",
+        "5h limit",
+        "Resets in 4h 51m",
+        "92% left",
+        "98% left",
+        "Claude and GPT models",
+        "Weekly limitResets in ód 23h",
+        "5h limit",
+        "81% left",
+        "62% left",
+        "Resets in 4h 11m",
+      ].join("\n"),
+      nowMs
+    );
+    assert.equal(ocrTwoCol.ok, true);
+    assert.equal(ocrTwoCol.parsedCount, 4);
+    assert.equal(ocrTwoCol.warnings.length, 0);
+    assert.equal(ocrTwoCol.pools.gemini.weekly.remainingPct, 92);
+    assert.equal(ocrTwoCol.pools.gemini.weekly.resetInText, "4d 18h");
+    assert.equal(ocrTwoCol.pools.gemini.fiveHour.remainingPct, 98);
+    assert.equal(ocrTwoCol.pools.gemini.fiveHour.resetInText, "4h 51m");
+    assert.equal(ocrTwoCol.pools.claude_gpt.weekly.remainingPct, 81);
+    assert.equal(ocrTwoCol.pools.claude_gpt.weekly.resetInText, "6d 23h");
+    assert.equal(ocrTwoCol.pools.claude_gpt.fiveHour.remainingPct, 62);
+    assert.equal(ocrTwoCol.pools.claude_gpt.fiveHour.resetInText, "4h 11m");
+
     assert.equal(parseOfficialUsageText("", nowMs).ok, false);
     assert.equal(parseOfficialUsageText("random unrelated text", nowMs).ok, false);
 
