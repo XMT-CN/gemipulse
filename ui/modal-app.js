@@ -1368,10 +1368,11 @@
       }
     }
 
-    // Hydrate client sources only when meaningful (avoid collapsing [App, IDE, CLI] into single [未知])
+    // Hydrate client sources only when meaningful; hide when all local data has empty/single unknown source
     if (els.clientSourceSeg) {
       const srcs = Array.isArray(data?.clientSources) ? data.clientSources : [];
       const hasKnownSources = srcs.length > 1 || (srcs.length === 1 && srcs[0].id !== 'unknown');
+      els.clientSourceSeg.classList.toggle('hidden', !hasKnownSources && uiState.clientSource === 'all');
       if (hasKnownSources) {
         const currentIds = new Set(['all', ...srcs.map((s) => s.id)]);
         const buttons = Array.from(els.clientSourceSeg.querySelectorAll('button'));

@@ -1134,9 +1134,13 @@
       const scale = Math.max(0.6, Math.min(1.6, Number(petSettings.scale) || 1.0));
       const baseCollapsed = Math.ceil((petSettings.showPill ? 256 : 235) * Math.max(0.88, scale));
       const rect = els.petStack.getBoundingClientRect();
-      const rawHeight = Math.ceil(rect.height + 12);
+      const scrollOverflow = popoverOpen && els.popoverScrollBody
+        ? Math.max(0, els.popoverScrollBody.scrollHeight - els.popoverScrollBody.clientHeight)
+        : 0;
+      const rawHeight = Math.ceil(rect.height + scrollOverflow + 16);
+      const maxPopoverWindowH = calibrateOpen ? 800 : 720;
       const height = popoverOpen
-        ? Math.min(620, Math.max(460, rawHeight))
+        ? Math.min(maxPopoverWindowH, Math.max(600, rawHeight))
         : Math.max(baseCollapsed, Math.min(360, rawHeight));
 
       const hitRects = collectInteractiveHitRects();

@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -28,17 +28,36 @@ const OVERLAY_BIN = path.join(BIN_DIR, 'gemipulse-pet');
 
 const importCore = (file) => import(pathToFileURL(path.join(CORE_DIR, file)).href);
 const [
-  { computeAnalytics, computePetState, loadTelemetrySnapshot, refreshTelemetryCache, getDefaultTimeZone },
-  { DEFAULT_CONFIG_DIR: QUOTA_DEFAULT_CONFIG_DIR, calibrateQuota, computeQuotaPools },
+  {
+    DEFAULT_ANTIGRAVITY_DIR,
+    buildDoctorInfo,
+    buildExportReportPayload,
+    computeAnalytics,
+    computePetState,
+    getDefaultTimeZone,
+    importSettingsBackup,
+    loadTelemetrySnapshot,
+    refreshTelemetryCache,
+  },
+  {
+    DEFAULT_CONFIG_DIR: QUOTA_DEFAULT_CONFIG_DIR,
+    calibrateQuota,
+    computeQuotaPools,
+    loadQuotaConfig,
+    parseOfficialUsageText,
+  },
   { deleteUserPetPack, getPetAsset, listPets, loadPetSettings, savePetSettings, uploadPetPack },
+  { scanBrainStorage, validateBrainRevealPath },
 ] = await Promise.all([
   importCore('telemetry.mjs'),
   importCore('quota.mjs'),
   importCore('pet-store.mjs'),
+  importCore('brain-stats.mjs'),
 ]);
 
 const configDir = process.env.GEMIPULSE_CONFIG_DIR || process.env.AGY_PET_CONFIG_DIR || QUOTA_DEFAULT_CONFIG_DIR;
-const antigravityDir = process.env.GEMIPULSE_ANTIGRAVITY_DIR || process.env.AGY_PET_ANTIGRAVITY_DIR || undefined;
+const antigravityDir = process.env.GEMIPULSE_ANTIGRAVITY_DIR || process.env.AGY_PET_ANTIGRAVITY_DIR || DEFAULT_ANTIGRAVITY_DIR;
+const brainDir = process.env.GEMIPULSE_BRAIN_DIR || path.join(antigravityDir, 'brain');
 const timeZone = getDefaultTimeZone();
 
 const LOOPBACK_ORIGIN_RE = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i;
@@ -86,6 +105,10 @@ function stateSignature(state) {
     pools: state.pools,
     today: state.today,
     last30d: state.last30d,
+    live: state.live,
+    alerts: state.alerts,
+    activePoolId: state.activePoolId,
+    possibleAccountSwitchOrReset: state.possibleAccountSwitchOrReset,
     petSettings: state.petSettings,
   });
 }
@@ -303,9 +326,11 @@ app.api('/api/analytics', (data = {}) => {
       model: data.model || undefined,
       session: data.session || undefined,
       range: data.range || 'today',
-      from: data.from || undefined,
-      to: data.to || undefined,
+      from: data.from || data.startDate || undefined,
+      to: data.to || data.endDate || undefined,
       day: data.day || undefined,
+      pool: data.pool || undefined,
+      clientSource: data.clientSource || undefined,
       workspace: data.workspace || undefined,
       skill: data.skill || undefined,
       command: data.command || undefined,
@@ -316,9 +341,140 @@ app.api('/api/analytics', (data = {}) => {
       pageSize: data.pageSize || undefined,
       tool: data.tool || undefined,
     },
-    { snapshot, pools, timeZone, nowMs },
+    { snapshot, pools, timeZone, nowMs, antigravityDir },
   );
 }, 'GET');
+
+app.api('/api/brain-stats', (data = {}) => {
+  try {
+    return scanBrainStorage({
+      brainDir,
+      antigravityDir,
+      force: data?.refresh === '1' || data?.refresh === true,
+      nowMs: Date.now(),
+    });
+  } catch (err) {
+    return jsonError(err, 500);
+  }
+}, 'GET');
+
+app.api('/api/reveal-path', async (data = {}) => {
+  const check = validateBrainRevealPath(data?.path, brainDir);
+  if (!check.ok || !check.resolvedPath) {
+    return new Response(
+      JSON.stringify({ ok: false, error: check.error || 'Forbidden path' }),
+      { contentType: 'application/json', status: 403 },
+    );
+  }
+  try {
+    if (process.platform === 'darwin') {
+      await new Promise((resolve, reject) => {
+        execFile('open', ['-R', check.resolvedPath], (err) => {
+          if (err) reject(err);
+          else resolve();
+        });
+      });
+    }
+    return { ok: true, path: check.resolvedPath };
+  } catch (err) {
+    return jsonError(err, 500);
+  }
+}, 'POST');
+
+app.api('/api/doctor', () => {
+  const nowMs = Date.now();
+  const snapshot = getSnapshot(nowMs, false);
+  const pools = computeQuotaPools(snapshot.allTurns, { configDir, nowMs });
+  const doctor = buildDoctorInfo(snapshot, pools, {
+    nowMs,
+    timeZone,
+    antigravityDir,
+    configDir,
+  });
+  return {
+    ok: true,
+    ...doctor,
+    port: boundPort,
+    uptimeMs: Math.max(0, Date.now() - startedAtMs),
+  };
+}, 'GET');
+
+app.api('/api/quota/parse', (data = {}) => {
+  try {
+    return parseOfficialUsageText(data?.rawText, Date.now());
+  } catch (err) {
+    return jsonError(err, 400);
+  }
+}, 'POST');
+
+function handleExportRequest(data = {}, isGet = false) {
+  try {
+    const nowMs = Date.now();
+    const snapshot = getSnapshot(nowMs, false);
+    const pools = computeQuotaPools(snapshot.allTurns, { configDir, nowMs });
+    const analytics = computeAnalytics(
+      {
+        view: 'overview',
+        range: data.range || 'today',
+        from: data.from || data.startDate || undefined,
+        to: data.to || data.endDate || undefined,
+        pool: data.pool || undefined,
+        clientSource: data.clientSource || undefined,
+      },
+      { snapshot, pools, timeZone, nowMs, antigravityDir },
+    );
+    const format = String(data.format || 'md').toLowerCase();
+    const payload = buildExportReportPayload(analytics, { format });
+    if (isGet && (data.download === '1' || data.download === true)) {
+      const buf = Buffer.from(payload.base64, 'base64');
+      return new Response(buf, {
+        contentType: payload.mimeType,
+        headers: {
+          'Content-Disposition': `attachment; filename="${payload.filename}"`,
+          'Cache-Control': 'no-store',
+        },
+      });
+    }
+    return payload;
+  } catch (err) {
+    return jsonError(err, 400);
+  }
+}
+
+app.api('/api/export', (data = {}) => handleExportRequest(data, true), 'GET');
+app.api('/api/export', (data = {}) => handleExportRequest(data, false), 'POST');
+
+app.api('/api/settings/backup', () => {
+  try {
+    return {
+      ok: true,
+      version: '3.3.1',
+      exportedAt: new Date().toISOString(),
+      quotaConfig: loadQuotaConfig(configDir),
+      petSettings: loadPetSettings(configDir),
+    };
+  } catch (err) {
+    return jsonError(err, 500);
+  }
+}, 'GET');
+
+app.api('/api/settings/import', (data = {}) => {
+  try {
+    const nowMs = Date.now();
+    const result = importSettingsBackup(data, { configDir, nowMs });
+    refreshTelemetryCache();
+    invalidateMemo();
+    const settings = loadPetSettings(configDir);
+    lastPetSettingsMtimeMs = getPetSettingsMtimeMs();
+    syncOverlayProcess(settings.desktopPetEnabled);
+    broadcastPetSettings(settings);
+    const nextState = buildState(true);
+    broadcastState(nextState);
+    return { ok: true, ...result, state: nextState };
+  } catch (err) {
+    return jsonError(err, 400);
+  }
+}, 'POST');
 
 app.api('/api/pets', () => ({
   ok: true,
@@ -533,7 +689,7 @@ app.api('/api/quota/calibrate', (data = {}) => {
     invalidateMemo();
     const nextState = buildState(true);
     broadcastState(nextState);
-    return nextState;
+    return { ok: true, ...nextState };
   } catch (err) {
     return jsonError(err, 400);
   }
@@ -565,6 +721,10 @@ const WATCHED_CODE_FILES = [
   path.join(CORE_DIR, 'pricing.mjs'),
   path.join(CORE_DIR, 'pet-store.mjs'),
   path.join(CORE_DIR, 'telemetry.mjs'),
+  path.join(CORE_DIR, 'brain-stats.mjs'),
+  path.join(CORE_DIR, 'export-xlsx.mjs'),
+  path.join(CORE_DIR, 'loess.mjs'),
+  path.join(CORE_DIR, 'conv-db.mjs'),
 ];
 
 function getMaxCodeMtimeMs() {

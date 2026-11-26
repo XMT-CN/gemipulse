@@ -13,7 +13,7 @@ private enum LayoutConst {
     static let petCollapsedBaseHeight: CGFloat = 250
     static let petExpandedWidth: CGFloat = 360
     static let petPopoverCardWidth: CGFloat = 328
-    static let petDefaultPopoverHeight: CGFloat = 515
+    static let petDefaultPopoverHeight: CGFloat = 680
     static let petMinHeight: CGFloat = 220
     static let petMargin: CGFloat = 16
     static let edgeSnapThreshold: CGFloat = 14

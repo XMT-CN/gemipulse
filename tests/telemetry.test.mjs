@@ -4400,3 +4400,23 @@ test("v3.3.1: MCP HOST_ADAPT_CSS light-mode cascade fix, Markdown project tokens
     fx.cleanup();
   }
 });
+
+test("v3.3.1: sidecar main.mjs registers all v3.3.1 routes, forwards pool/clientSource, and watches core modules", () => {
+  const sidecarPath = new URL("../plugin/sidecars/gemipulse/main.mjs", import.meta.url);
+  const src = fs.readFileSync(sidecarPath, "utf8");
+  for (const route of [
+    "'/api/brain-stats'",
+    "'/api/reveal-path'",
+    "'/api/doctor'",
+    "'/api/quota/parse'",
+    "'/api/export'",
+    "'/api/settings/backup'",
+    "'/api/settings/import'",
+  ]) {
+    assert.ok(src.includes(route), `sidecar main.mjs missing route ${route}`);
+  }
+  assert.ok(src.includes("pool: data.pool || undefined"), "sidecar /api/analytics must forward pool");
+  assert.ok(src.includes("clientSource: data.clientSource || undefined"), "sidecar /api/analytics must forward clientSource");
+  assert.ok(src.includes("return { ok: true, ...nextState }"), "sidecar /api/quota/calibrate must return ok: true");
+  assert.ok(src.includes("'brain-stats.mjs'"), "sidecar WATCHED_CODE_FILES must watch brain-stats.mjs");
+});

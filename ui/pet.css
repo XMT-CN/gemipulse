@@ -76,7 +76,7 @@ body.pet-body {
 /* --- Upgraded Popover Quota & Batch Calibration --- */
 .quota-popover {
   width: 316px;
-  max-height: max(220px, calc(100vh - (176px * var(--pet-scale, 1)) - 28px));
+  max-height: max(220px, calc(100vh - (186px * var(--pet-scale, 1)) - 22px));
   display: flex;
   flex-direction: column;
   transform: translate3d(var(--popover-shift-x, 0px), 0, 0);
