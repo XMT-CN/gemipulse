@@ -4580,10 +4580,11 @@ test("v3.3.1: UI/CSS/JS skin switching, ultra5x calibration, 4-edge peek, and Sw
     "pet.css must hide .pet-hd-halo during walk mood (including concurrent is-tool-burst)"
   );
   assert.ok(
-    petCss.includes('body.is-edge-peeking[data-peek-side="top"].has-control-bar') &&
-      petCss.includes("padding-bottom: 22px;") &&
-      petCss.includes("calc(158px * var(--pet-scale, 1) + 22px)"),
-    "pet.css must offset top-peek control-bar cleanly with fallback var(--pet-scale, 1) and 22px bottom clearance"
+    petCss.includes('body.is-edge-peeking[data-peek-side="top"] .pet-stage') &&
+      petCss.includes("order: 1;") &&
+      petCss.includes('body.is-edge-peeking[data-peek-side="top"] .control-bar:not(.pill-hidden)') &&
+      petCss.includes("order: 2;"),
+    "pet.css must place top-peek control-bar below .pet-stage via flex order (WKWebView-safe, no calc() inside translate3d)"
   );
   assert.ok(
     petCss.includes(".pet-hd-rig.is-pixelated .pet-custom-img"),
