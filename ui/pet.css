@@ -279,8 +279,12 @@ body.is-edge-peeking[data-peek-side="bottom"] .control-bar:not(.pill-hidden) {
   transform: translate3d(var(--pill-shift-x, 0px), 48px, 0);
 }
 
+body.is-edge-peeking[data-peek-side="top"].has-control-bar {
+  padding-bottom: 22px;
+}
+
 body.is-edge-peeking[data-peek-side="top"] .control-bar:not(.pill-hidden) {
-  transform: translate3d(var(--pill-shift-x, 0px), calc(158px * var(--pet-scale)), 0);
+  transform: translate3d(var(--pill-shift-x, 0px), calc(158px * var(--pet-scale, 1) + 22px), 0);
 }
 
 body.is-edge-peeking .pet-hd-spark,
@@ -481,6 +485,12 @@ body.is-browser-edge-peeking[data-peek-side="top"] .pet-stage {
   opacity: 0;
   pointer-events: none;
   transition: opacity 220ms ease, border-color 220ms ease, box-shadow 220ms ease;
+}
+
+.pet-hd-rig.is-pixelated .pet-custom-img,
+.pet-spritesheet-rig.is-pixelated .pet-spritesheet {
+  image-rendering: crisp-edges;
+  image-rendering: pixelated;
 }
 
 .pet-hd-rig.is-img-loading .pet-hd-halo {
@@ -819,6 +829,12 @@ body.is-browser-edge-peeking[data-peek-side="top"] .pet-stage {
   border-color: rgba(56, 189, 248, 0.88);
   box-shadow: 0 0 16px rgba(56, 189, 248, 0.28);
   animation: gpHaloSpin 2.2s linear infinite;
+}
+
+.pet-stage[data-mood="walk"] .pet-hd-halo,
+.pet-stage[data-mood="walk"] .pet-hd-rig.is-tool-burst .pet-hd-halo {
+  opacity: 0 !important;
+  animation: none !important;
 }
 
 .pet-stage[data-mood="swarm"] .pet-hd-halo {

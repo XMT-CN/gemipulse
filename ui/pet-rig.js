@@ -553,16 +553,25 @@
   function applyPetSkin(force = false) {
     const pack = getActivePack();
     const poseCount = Object.keys(pack?.assetUrls || pack?.poses || pack?.assets || {}).length;
-    const key = `${pack.id}|${pack.type || 'states'}|${pack.version || ''}|${poseCount}|${pack.previewUrl || ''}`;
+    const key = `${pack.id}|${pack.type || 'states'}|${pack.version || ''}|${poseCount}|${pack.previewUrl || ''}|${pack.pixelated ? 1 : 0}`;
     const userScale = Math.max(0.6, Math.min(1.6, Number(petSettings.scale) || 1.0));
     const packScale = Math.max(0.5, Math.min(1.6, Number(pack.scale) || 1.0));
     const combinedScale = Math.max(0.6, Math.min(1.6, userScale * packScale));
-    els.petStage.style.setProperty('--pet-scale', combinedScale.toFixed(2));
+    const scaleStr = combinedScale.toFixed(2);
+    els.petStage.style.setProperty('--pet-scale', scaleStr);
+    document.body.style.setProperty('--pet-scale', scaleStr);
 
     if (force || renderedPetKey !== key) {
       renderedPetKey = key;
+      if (walkDir === 0 && !edgePeekSide) {
+        els.petStage.classList.remove('is-flipped');
+      }
       if (window.AgyPetSkins && typeof window.AgyPetSkins.render === 'function') {
         activeSkinCtrl = window.AgyPetSkins.render(els.petSkinHost, pack, els.petStage.dataset.mood || 'idle');
+      }
+      if (walkDir === 0 && !edgePeekSide) {
+        els.petStage.classList.remove('is-flipped');
+        activeSkinCtrl?.setFlip?.(false, false);
       }
       refreshPackAlphaBounds();
     }
@@ -1044,6 +1053,7 @@
       stageRight: Math.round(unshiftedStageLeft + stageW),
       stageTop: Math.round(stageTop),
       stageBottom: Math.round(vh),
+      stageBottomOffset: Math.max(0, Math.round(vh - stageBox.bottom)),
       hasDedicatedPeek,
       peekBounds,
     };
@@ -1063,8 +1073,17 @@
     const rects = [];
     const stageBox = els.petStage.getBoundingClientRect();
     if (stageBox.width > 0 && stageBox.height > 0) {
+      const computeSidePeekHitWidth = () => {
+        if (!els.petStage.classList.contains('is-fallback-peek') && cachedPeekAlphaRatios) {
+          const peekImgW = Math.min(stageBox.width, 132 * (stageBox.width / 184));
+          const span = Math.max(0.32, cachedPeekAlphaRatios.right - cachedPeekAlphaRatios.left);
+          const visW = peekImgW * span;
+          return Math.min(Math.round(stageBox.width * 0.68), Math.max(58, Math.round(visW * 1.18 + 10)));
+        }
+        return Math.max(58, Math.round(stageBox.width * 0.62));
+      };
       if (edgePeekSide === 'right') {
-        const w = Math.max(58, Math.round(stageBox.width * 0.62));
+        const w = computeSidePeekHitWidth();
         rects.push({
           x: Math.round(stageBox.right - w),
           y: Math.round(stageBox.top + 4),
@@ -1072,7 +1091,7 @@
           height: Math.max(48, Math.round(stageBox.height - 6)),
         });
       } else if (edgePeekSide === 'left') {
-        const w = Math.max(58, Math.round(stageBox.width * 0.62));
+        const w = computeSidePeekHitWidth();
         rects.push({
           x: Math.round(stageBox.left),
           y: Math.round(stageBox.top + 4),
@@ -1087,6 +1106,15 @@
           y: Math.round(stageBox.bottom - h),
           width: Math.max(56, Math.round(stageBox.width - insetLeft * 2)),
           height: h,
+        });
+      } else if (edgePeekSide === 'bottom') {
+        const topOffset = Math.round(stageBox.height * 0.34);
+        const insetLeft = Math.round(stageBox.width * 0.08);
+        rects.push({
+          x: Math.round(stageBox.left + insetLeft),
+          y: Math.round(stageBox.top + topOffset),
+          width: Math.max(56, Math.round(stageBox.width - insetLeft * 2)),
+          height: Math.max(56, Math.round(stageBox.height - topOffset)),
         });
       } else {
         const insetLeft = Math.round(stageBox.width * 0.08);
@@ -1227,7 +1255,7 @@
     const tier = currentState?.planTier || gem.planTier || gem.fiveHour?.planTier || 'ultra';
 
     if (els.calPlanTierSelect) {
-      els.calPlanTierSelect.value = tier === 'pro' ? 'pro' : 'ultra';
+      els.calPlanTierSelect.value = ['ultra', 'ultra5x', 'pro'].includes(tier) ? tier : 'ultra';
     }
 
     const gem5 = gem.fiveHour?.remainingPct ?? gem.fiveHour?.estimatedRemainingPct ?? 100;
@@ -1979,13 +2007,13 @@
       browserIdlePeekTimer = null;
     }
     if (isNative) return;
-    if (petSettings.edgePeekEnabled === false || edgePeekSide || popoverOpen || isDraggingNative || window.__agyIsSuspended) {
+    if (petSettings.edgePeekEnabled === false || petSettings.roamEnabled || edgePeekSide || popoverOpen || isDraggingNative || window.__agyIsSuspended) {
       return;
     }
     const sec = clamp(Number(petSettings.edgePeekIdleSec) || 35, 5, 600);
     browserIdlePeekTimer = setTimeout(() => {
       browserIdlePeekTimer = null;
-      if (petSettings.edgePeekEnabled !== false && !edgePeekSide && !popoverOpen && !isDraggingNative && !localPointerInside) {
+      if (petSettings.edgePeekEnabled !== false && !petSettings.roamEnabled && !edgePeekSide && !popoverOpen && !isDraggingNative && !localPointerInside) {
         enterEdgePeek('right');
       }
     }, sec * 1000);

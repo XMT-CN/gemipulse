@@ -741,7 +741,11 @@
     wrap.style.backgroundImage = `url("${escAttr(imgUrl)}")`;
     wrap.style.backgroundRepeat = 'no-repeat';
     wrap.style.backgroundPosition = '0px 0px';
-    if (sheet.pixelated) wrap.style.imageRendering = 'pixelated';
+    const isPixelated = Boolean(sheet.pixelated ?? pack?.pixelated);
+    if (isPixelated) {
+      rig.classList.add('is-pixelated');
+      wrap.style.imageRendering = 'pixelated';
+    }
 
     flipWrap.appendChild(wrap);
     dangleWrap.appendChild(flipWrap);
@@ -869,7 +873,10 @@
     img.className = 'pet-custom-img';
     img.alt = pack?.name || 'GemiPulse Companion';
     img.draggable = false;
-    if (pack?.pixelated) img.style.imageRendering = 'pixelated';
+    if (pack?.pixelated) {
+      rig.classList.add('is-pixelated');
+      img.style.imageRendering = 'pixelated';
+    }
 
     flipWrap.appendChild(img);
     dangleWrap.appendChild(flipWrap);
@@ -902,6 +909,9 @@
       triedFallbackIdle = false;
       currentSrc = nextSrc;
       img.src = nextSrc;
+      if (img.complete && img.naturalWidth > 0) {
+        rig.classList.remove('is-img-loading');
+      }
     }
 
     function setActionClass(actName) {
@@ -1079,22 +1089,31 @@
       if (!destroyed) rig.classList.remove('is-img-loading');
     };
     img.onload = clearImgLoading;
-    img.src = currentSrc;
-    if (img.complete && img.naturalWidth > 0) {
-      clearImgLoading();
-    }
     img.onerror = () => {
+      if (destroyed) return;
       const idleSrc = pickImageSrc(pack, 'idle');
-      if (!triedFallbackIdle && idleSrc && idleSrc !== img.src) {
+      if (!triedFallbackIdle && idleSrc && idleSrc !== currentSrc) {
         triedFallbackIdle = true;
         currentSrc = idleSrc;
         img.src = idleSrc;
+        if (img.complete && img.naturalWidth > 0) {
+          clearImgLoading();
+        }
         return;
       }
       clearImgLoading();
       clearTimers();
       flipWrap.innerHTML = getGeminiStarFallbackSvg(pack?.accentColor);
     };
+    if (currentSrc) {
+      img.src = currentSrc;
+      if (img.complete && img.naturalWidth > 0) {
+        clearImgLoading();
+      }
+    } else {
+      clearImgLoading();
+      flipWrap.innerHTML = getGeminiStarFallbackSvg(pack?.accentColor);
+    }
 
     container.textContent = '';
     container.appendChild(rig);
@@ -1102,6 +1121,8 @@
 
     const stop = () => {
       destroyed = true;
+      img.onload = null;
+      img.onerror = null;
       clearTimers();
       document.removeEventListener('visibilitychange', onVisibilityOrSuspend);
       window.removeEventListener('agy:suspend-change', onVisibilityOrSuspend);

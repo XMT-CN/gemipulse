@@ -4438,3 +4438,283 @@ test("v3.3.1: sidecar main.mjs registers all v3.3.1 routes, forwards pool/client
   assert.ok(src.includes("return { ok: true, ...nextState }"), "sidecar /api/quota/calibrate must return ok: true");
   assert.ok(src.includes("'brain-stats.mjs'"), "sidecar WATCHED_CODE_FILES must watch brain-stats.mjs");
 });
+
+test("v3.3.1: all 4 builtin pet packs have valid pet.json, pixelated flag, and 18 complete 384x384 RGBA PNG poses", () => {
+  const EXPECTED_PACKS = [
+    { id: "gemini-neko-tan", pixelated: false },
+    { id: "gemini-ichimaru", pixelated: false },
+    { id: "gemini-neko-pixel", pixelated: true },
+    { id: "gemini-ichimaru-pixel", pixelated: true },
+  ];
+  const REQUIRED_POSES = [
+    "idle",
+    "idle2",
+    "walk1",
+    "walk_pass",
+    "walk2",
+    "happy",
+    "wave",
+    "thinking",
+    "tool",
+    "sit",
+    "stretch",
+    "cheer",
+    "pat",
+    "dizzy",
+    "drag",
+    "sleep",
+    "peek",
+    "peek_blink",
+  ];
+  const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+  const fx = createTempFixture();
+  try {
+    const listed = listPets({ configDir: fx.configDir });
+    const listedById = new Map(listed.map((p) => [p.id, p]));
+
+    for (const spec of EXPECTED_PACKS) {
+      const packDir = path.join(PROJECT_ROOT, "pets", spec.id);
+      const manifestPath = path.join(packDir, "pet.json");
+      assert.ok(fs.existsSync(manifestPath), `${spec.id}/pet.json must exist`);
+      const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+      assert.equal(manifest.id, spec.id, `${spec.id} manifest id`);
+      assert.equal(manifest.type, "states", `${spec.id} manifest type`);
+      assert.equal(Boolean(manifest.pixelated), spec.pixelated, `${spec.id} manifest pixelated flag`);
+
+      const listedPack = listedById.get(spec.id);
+      assert.ok(listedPack, `listPets() must include ${spec.id}`);
+      assert.equal(listedPack.builtin, true, `${spec.id} must be builtin`);
+      assert.equal(listedPack.pixelated, spec.pixelated, `listPets() ${spec.id} pixelated flag`);
+      assert.ok(manifest.assets?.working, `${spec.id} must map assets.working`);
+
+      for (const pose of REQUIRED_POSES) {
+        const poseFile = manifest.poses?.[pose];
+        assert.equal(typeof poseFile, "string", `${spec.id} poses.${pose} missing`);
+        assert.equal(manifest.assets?.[pose], poseFile, `${spec.id} assets.${pose} must match poses.${pose}`);
+        assert.ok(listedPack.assetUrls?.[pose], `${spec.id} listed assetUrls.${pose} missing`);
+
+        const pngPath = path.join(packDir, poseFile);
+        assert.ok(fs.existsSync(pngPath), `${spec.id}/${poseFile} missing on disk`);
+        const buf = fs.readFileSync(pngPath);
+        assert.ok(buf.length >= 29 && buf.subarray(0, 8).equals(PNG_SIG), `${spec.id}/${poseFile} valid PNG signature`);
+        assert.equal(buf.subarray(12, 16).toString("ascii"), "IHDR", `${spec.id}/${poseFile} IHDR chunk`);
+        assert.equal(buf.readUInt32BE(16), 384, `${spec.id}/${poseFile} width must be 384`);
+        assert.equal(buf.readUInt32BE(20), 384, `${spec.id}/${poseFile} height must be 384`);
+        assert.equal(buf.readUInt8(25), 6, `${spec.id}/${poseFile} colorType must be 6 (RGBA)`);
+      }
+    }
+
+    assert.equal(DEFAULT_PET_SETTINGS.clickBehavior, "interact", "pet-store clickBehavior default unified to interact");
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test("v3.3.1: UI/CSS/JS skin switching, ultra5x calibration, 4-edge peek, and Swift roam regression guards", () => {
+  const rigJs = fs.readFileSync(path.join(PROJECT_ROOT, "ui", "pet-rig.js"), "utf8");
+  const skinsJs = fs.readFileSync(path.join(PROJECT_ROOT, "ui", "pet-skins.js"), "utf8");
+  const petCss = fs.readFileSync(path.join(PROJECT_ROOT, "ui", "pet.css"), "utf8");
+  const stylesCss = fs.readFileSync(path.join(PROJECT_ROOT, "ui", "styles.css"), "utf8");
+  const swiftSrc = fs.readFileSync(path.join(PROJECT_ROOT, "macos", "GemiPulseOverlay.swift"), "utf8");
+
+  // 1. ui/pet-rig.js guards
+  assert.ok(
+    rigJs.includes("['ultra', 'ultra5x', 'pro'].includes(tier) ? tier : 'ultra'"),
+    "syncCalibrateInputsFromState must preserve ultra5x tier"
+  );
+  assert.ok(
+    /function applyPetSkin[\s\S]*?if\s*\(walkDir === 0 && !edgePeekSide\)[\s\S]*?classList\.remove\('is-flipped'\)[\s\S]*?activeSkinCtrl\?\.setFlip\?\.\(false,\s*false\)/.test(rigJs),
+    "applyPetSkin must clear residual is-flipped and reset flip controller when idle"
+  );
+  assert.ok(
+    rigJs.includes("clickBehavior: 'interact'"),
+    "pet-rig DEFAULT_SETTINGS.clickBehavior must match core/pet-store.mjs ('interact')"
+  );
+  assert.ok(
+    /function collectInteractiveHitRects[\s\S]*?edgePeekSide === 'right'[\s\S]*?edgePeekSide === 'left'[\s\S]*?edgePeekSide === 'top'[\s\S]*?edgePeekSide === 'bottom'/.test(rigJs),
+    "collectInteractiveHitRects must handle all 4 edge-peek sides explicitly"
+  );
+  assert.ok(
+    rigJs.includes("document.body.style.setProperty('--pet-scale'"),
+    "applyPetSkin must sync --pet-scale onto document.body so sibling #controlBar calc() resolves"
+  );
+  assert.ok(
+    rigJs.includes("stageBottomOffset: Math.max(0, Math.round(vh - stageBox.bottom))"),
+    "computeUnshiftedSpriteBounds must export stageBottomOffset for top-peek pill clearance"
+  );
+  assert.ok(
+    /browserIdlePeekTimer = setTimeout\(\(\) => \{[\s\S]*?!petSettings\.roamEnabled/.test(rigJs),
+    "resetIdlePeekTimer callback must guard !petSettings.roamEnabled"
+  );
+
+  // 2. ui/pet-skins.js guards
+  assert.ok(
+    skinsJs.includes("sheet.pixelated ?? pack?.pixelated"),
+    "spritesheet renderer must fallback to pack?.pixelated"
+  );
+  assert.ok(
+    skinsJs.includes("rig.classList.add('is-pixelated')"),
+    "pixelated packs must stamp is-pixelated class on rig"
+  );
+  assert.ok(
+    /if\s*\(img\.complete && img\.naturalWidth > 0\)\s*\{\s*clearImgLoading\(\);/.test(skinsJs),
+    "renderHdPack must clear is-img-loading immediately on cached image hit"
+  );
+  assert.ok(
+    skinsJs.includes("img.onload = null;\n      img.onerror = null;"),
+    "renderHdPack stop() must detach img.onload/onerror handlers on rapid skin switching"
+  );
+
+  // 3. ui/styles.css & ui/pet.css guards
+  assert.ok(
+    /\.skin-preview\s+\.pet-custom-img\s*\{[^}]*max-width:\s*56px;[^}]*max-height:\s*56px;/s.test(stylesCss),
+    "styles.css must constrain .skin-preview .pet-custom-img to 56x56 inside 68px preview"
+  );
+  assert.ok(
+    stylesCss.includes('html[data-theme="light"] .skin-preview .pet-custom-img'),
+    "styles.css must refine .skin-preview .pet-custom-img in light theme"
+  );
+  assert.ok(
+    /\.pet-stage\[data-mood="walk"\]\s+\.pet-hd-halo/.test(petCss),
+    "pet.css must hide .pet-hd-halo during walk mood (including concurrent is-tool-burst)"
+  );
+  assert.ok(
+    petCss.includes('body.is-edge-peeking[data-peek-side="top"].has-control-bar') &&
+      petCss.includes("padding-bottom: 22px;") &&
+      petCss.includes("calc(158px * var(--pet-scale, 1) + 22px)"),
+    "pet.css must offset top-peek control-bar cleanly with fallback var(--pet-scale, 1) and 22px bottom clearance"
+  );
+  assert.ok(
+    petCss.includes(".pet-hd-rig.is-pixelated .pet-custom-img"),
+    "pet.css must reinforce pixelated image-rendering on pixelated rigs"
+  );
+
+  // 4. macos/GemiPulseOverlay.swift roam guards
+  assert.ok(
+    swiftSrc.includes("roamLegElapsed > rampDuration") && swiftSrc.includes("roamCurrentSpeed >= 8.0"),
+    "Swift stepRoam must gate roamStallTicks past acceleration ramp"
+  );
+  assert.ok(
+    /private func scheduleEdgePeekIdleTimer\(\)[\s\S]*?!roamEnabled/.test(swiftSrc),
+    "Swift scheduleEdgePeekIdleTimer must yield when roamEnabled is true"
+  );
+  assert.ok(
+    /private func handleEdgePeekIdleTimeoutFired\(\)[\s\S]*?!roamEnabled/.test(swiftSrc),
+    "Swift handleEdgePeekIdleTimeoutFired must yield when roamEnabled is true"
+  );
+  assert.ok(
+    swiftSrc.includes("private func resumeRoamIfEligible("),
+    "Swift must provide unified resumeRoamIfEligible helper for symmetric roam recovery"
+  );
+  assert.ok(
+    /if pointerHoveringPet && roamCurrentSpeed < 1\.5[\s\S]*?savePetOrigin\(\)[\s\S]*?pauseRoamForSuspension\(\)/.test(swiftSrc),
+    "Swift stepRoam must stop roamTimer via pauseRoamForSuspension() when hover-decelerated to stop"
+  );
+  assert.ok(
+    /private func notifyStepStop\(\)[\s\S]*?isNativeWalkActiveInJS[\s\S]*?if needsReset && isPetLoaded/.test(swiftSrc),
+    "Swift notifyStepStop must be idempotent and skip redundant evaluateJavaScript IPC"
+  );
+  assert.ok(
+    swiftSrc.includes('sb["stageBottomOffset"]') &&
+      swiftSrc.includes("let headBottomInPanel = jsStageBottomOffset + max(0.0, stageH - sp.maxY)"),
+    "Swift top-peek must parse stageBottomOffset and compensate headBottomInPanel"
+  );
+});
+
+test("v3.3.1: CLI server isolates configDir via GEMIPULSE_CONFIG_DIR and --config-dir without touching default config", async () => {
+  const fxEnv = createTempFixture();
+  const fxCli = createTempFixture();
+  const defaultSettingsPath = path.join(os.homedir(), ".gemini", "config", "gemipulse", "pet_settings.json");
+  const beforeDefaultRaw = fs.existsSync(defaultSettingsPath) ? fs.readFileSync(defaultSettingsPath, "utf8") : null;
+  const beforeDefaultMtime = fs.existsSync(defaultSettingsPath) ? fs.statSync(defaultSettingsPath).mtimeMs : null;
+
+  async function spawnIsolatedServer(extraArgs, extraEnv) {
+    const child = spawn(
+      process.execPath,
+      ["--no-warnings", path.join(PROJECT_ROOT, "core", "server.mjs"), "--port=0", "--host=127.0.0.1", ...extraArgs],
+      {
+        stdio: ["ignore", "pipe", "pipe"],
+        env: { ...process.env, ...extraEnv },
+      }
+    );
+    const readyUrl = await new Promise((resolve, reject) => {
+      let stdout = "";
+      let stderr = "";
+      const timer = setTimeout(() => reject(new Error(`CLI timed out. stdout=${stdout} stderr=${stderr}`)), 5000);
+      child.stdout.on("data", (chunk) => {
+        stdout += chunk.toString("utf8");
+        const m = stdout.match(/^READY (http:\/\/127\.0\.0\.1:\d+)\n/m);
+        if (m) {
+          clearTimeout(timer);
+          resolve(m[1]);
+        }
+      });
+      child.stderr.on("data", (chunk) => {
+        stderr += chunk.toString("utf8");
+      });
+      child.on("exit", (code) => {
+        clearTimeout(timer);
+        reject(new Error(`Exited early (${code}): stdout=${stdout} stderr=${stderr}`));
+      });
+    });
+    const stop = async () => {
+      child.kill("SIGTERM");
+      await new Promise((resolve) => {
+        child.once("exit", resolve);
+        setTimeout(resolve, 1000);
+      });
+    };
+    return { readyUrl, stop };
+  }
+
+  try {
+    // 1. Env isolation via GEMIPULSE_CONFIG_DIR
+    const s1 = await spawnIsolatedServer([], { GEMIPULSE_CONFIG_DIR: fxEnv.configDir });
+    try {
+      const res = await fetch(`${s1.readyUrl}/api/pet-settings`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ activePetId: "gemini-ichimaru-pixel", scale: 1.25 }),
+      });
+      assert.equal(res.status, 200);
+      const writtenPath = path.join(fxEnv.configDir, "pet_settings.json");
+      assert.ok(fs.existsSync(writtenPath), "GEMIPULSE_CONFIG_DIR pet_settings.json must be written");
+      const written = JSON.parse(fs.readFileSync(writtenPath, "utf8"));
+      assert.equal(written.activePetId, "gemini-ichimaru-pixel");
+      assert.equal(written.scale, 1.25);
+    } finally {
+      await s1.stop();
+    }
+
+    // 2. CLI --config-dir flag overrides GEMIPULSE_CONFIG_DIR
+    const s2 = await spawnIsolatedServer([`--config-dir=${fxCli.configDir}`], { GEMIPULSE_CONFIG_DIR: fxEnv.configDir });
+    try {
+      const res = await fetch(`${s2.readyUrl}/api/pet-settings`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ activePetId: "gemini-neko-pixel", scale: 0.9 }),
+      });
+      assert.equal(res.status, 200);
+      const writtenCliPath = path.join(fxCli.configDir, "pet_settings.json");
+      assert.ok(fs.existsSync(writtenCliPath), "--config-dir pet_settings.json must be written");
+      const writtenCli = JSON.parse(fs.readFileSync(writtenCliPath, "utf8"));
+      assert.equal(writtenCli.activePetId, "gemini-neko-pixel");
+      assert.equal(writtenCli.scale, 0.9);
+      // Env dir must remain at its previous value (not overwritten by s2)
+      const envAfter = JSON.parse(fs.readFileSync(path.join(fxEnv.configDir, "pet_settings.json"), "utf8"));
+      assert.equal(envAfter.activePetId, "gemini-ichimaru-pixel");
+    } finally {
+      await s2.stop();
+    }
+
+    // 3. Default user config untouched
+    const afterDefaultRaw = fs.existsSync(defaultSettingsPath) ? fs.readFileSync(defaultSettingsPath, "utf8") : null;
+    const afterDefaultMtime = fs.existsSync(defaultSettingsPath) ? fs.statSync(defaultSettingsPath).mtimeMs : null;
+    assert.equal(afterDefaultRaw, beforeDefaultRaw, "default pet_settings.json contents must remain untouched");
+    assert.equal(afterDefaultMtime, beforeDefaultMtime, "default pet_settings.json mtime must remain untouched");
+  } finally {
+    fxEnv.cleanup();
+    fxCli.cleanup();
+  }
+});

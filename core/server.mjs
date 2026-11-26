@@ -142,6 +142,7 @@ function formatStateSseFrames(state) {
 function parseCliArgs(argv) {
   let port = 19527;
   let host = "127.0.0.1";
+  let configDir;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -161,9 +162,15 @@ function parseCliArgs(argv) {
     } else if (arg === "--host" && i + 1 < argv.length) {
       const val = argv[++i].trim();
       if (val) host = val;
+    } else if (arg.startsWith("--config-dir=")) {
+      const val = arg.slice(13).trim();
+      if (val) configDir = val;
+    } else if (arg === "--config-dir" && i + 1 < argv.length) {
+      const val = argv[++i].trim();
+      if (val) configDir = val;
     }
   }
-  return { port, host };
+  return { port, host, configDir };
 }
 
 /**
@@ -173,7 +180,7 @@ export function createAppServer(options = {}) {
   const antigravityDir = options.antigravityDir || DEFAULT_ANTIGRAVITY_DIR;
   const dbPath = options.dbPath;
   const brainDir = options.brainDir;
-  const configDir = options.configDir || DEFAULT_CONFIG_DIR;
+  const configDir = options.configDir || process.env.GEMIPULSE_CONFIG_DIR || DEFAULT_CONFIG_DIR;
   const uiDir = options.uiDir || DEFAULT_UI_DIR;
   const petsDir = options.petsDir || DEFAULT_PETS_DIR;
   const timeZone = options.timeZone;
@@ -944,8 +951,8 @@ function isExecutedDirectly() {
 }
 
 if (isExecutedDirectly()) {
-  const { port, host } = parseCliArgs(process.argv.slice(2));
-  const instance = await startServer({ port, host });
+  const { port, host, configDir } = parseCliArgs(process.argv.slice(2));
+  const instance = await startServer({ port, host, configDir });
   process.stdout.write(`READY ${instance.url}\n`);
 
   const shutdown = async () => {

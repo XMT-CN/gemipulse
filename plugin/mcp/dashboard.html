@@ -2713,6 +2713,41 @@ html[data-theme="light"] .step-anom-badge.purple {
   object-fit: contain;
 }
 
+.skin-preview .pet-hd-rig,
+.skin-preview .pet-spritesheet-rig {
+  width: 100%;
+  height: 100%;
+  align-items: center;
+  justify-content: center;
+  --pet-scale: 0.6;
+}
+
+.skin-preview .pet-dangle-wrap,
+.skin-preview .pet-flip-target {
+  align-items: center;
+  justify-content: center;
+}
+
+.skin-preview .pet-custom-img {
+  max-width: 56px;
+  max-height: 56px;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.28));
+}
+
+.skin-preview .pet-hd-rig.is-pixelated .pet-custom-img,
+.skin-preview .pet-spritesheet-rig.is-pixelated .pet-spritesheet,
+.skin-preview .skin-preview-img.is-pixelated {
+  image-rendering: crisp-edges;
+  image-rendering: pixelated;
+}
+
+html[data-theme="light"] .skin-preview .pet-custom-img {
+  filter: drop-shadow(0 2px 4px rgba(15, 23, 42, 0.16));
+}
+
 .skin-card-top {
   display: flex;
   align-items: center;
@@ -4708,8 +4743,12 @@ body.is-edge-peeking[data-peek-side="bottom"] .control-bar:not(.pill-hidden) {
   transform: translate3d(var(--pill-shift-x, 0px), 48px, 0);
 }
 
+body.is-edge-peeking[data-peek-side="top"].has-control-bar {
+  padding-bottom: 22px;
+}
+
 body.is-edge-peeking[data-peek-side="top"] .control-bar:not(.pill-hidden) {
-  transform: translate3d(var(--pill-shift-x, 0px), calc(158px * var(--pet-scale)), 0);
+  transform: translate3d(var(--pill-shift-x, 0px), calc(158px * var(--pet-scale, 1) + 22px), 0);
 }
 
 body.is-edge-peeking .pet-hd-spark,
@@ -4910,6 +4949,12 @@ body.is-browser-edge-peeking[data-peek-side="top"] .pet-stage {
   opacity: 0;
   pointer-events: none;
   transition: opacity 220ms ease, border-color 220ms ease, box-shadow 220ms ease;
+}
+
+.pet-hd-rig.is-pixelated .pet-custom-img,
+.pet-spritesheet-rig.is-pixelated .pet-spritesheet {
+  image-rendering: crisp-edges;
+  image-rendering: pixelated;
 }
 
 .pet-hd-rig.is-img-loading .pet-hd-halo {
@@ -5248,6 +5293,12 @@ body.is-browser-edge-peeking[data-peek-side="top"] .pet-stage {
   border-color: rgba(56, 189, 248, 0.88);
   box-shadow: 0 0 16px rgba(56, 189, 248, 0.28);
   animation: gpHaloSpin 2.2s linear infinite;
+}
+
+.pet-stage[data-mood="walk"] .pet-hd-halo,
+.pet-stage[data-mood="walk"] .pet-hd-rig.is-tool-burst .pet-hd-halo {
+  opacity: 0 !important;
+  animation: none !important;
 }
 
 .pet-stage[data-mood="swarm"] .pet-hd-halo {
@@ -9224,7 +9275,11 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     wrap.style.backgroundImage = `url("${escAttr(imgUrl)}")`;
     wrap.style.backgroundRepeat = 'no-repeat';
     wrap.style.backgroundPosition = '0px 0px';
-    if (sheet.pixelated) wrap.style.imageRendering = 'pixelated';
+    const isPixelated = Boolean(sheet.pixelated ?? pack?.pixelated);
+    if (isPixelated) {
+      rig.classList.add('is-pixelated');
+      wrap.style.imageRendering = 'pixelated';
+    }
 
     flipWrap.appendChild(wrap);
     dangleWrap.appendChild(flipWrap);
@@ -9352,7 +9407,10 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     img.className = 'pet-custom-img';
     img.alt = pack?.name || 'GemiPulse Companion';
     img.draggable = false;
-    if (pack?.pixelated) img.style.imageRendering = 'pixelated';
+    if (pack?.pixelated) {
+      rig.classList.add('is-pixelated');
+      img.style.imageRendering = 'pixelated';
+    }
 
     flipWrap.appendChild(img);
     dangleWrap.appendChild(flipWrap);
@@ -9385,6 +9443,9 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
       triedFallbackIdle = false;
       currentSrc = nextSrc;
       img.src = nextSrc;
+      if (img.complete && img.naturalWidth > 0) {
+        rig.classList.remove('is-img-loading');
+      }
     }
 
     function setActionClass(actName) {
@@ -9562,22 +9623,31 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
       if (!destroyed) rig.classList.remove('is-img-loading');
     };
     img.onload = clearImgLoading;
-    img.src = currentSrc;
-    if (img.complete && img.naturalWidth > 0) {
-      clearImgLoading();
-    }
     img.onerror = () => {
+      if (destroyed) return;
       const idleSrc = pickImageSrc(pack, 'idle');
-      if (!triedFallbackIdle && idleSrc && idleSrc !== img.src) {
+      if (!triedFallbackIdle && idleSrc && idleSrc !== currentSrc) {
         triedFallbackIdle = true;
         currentSrc = idleSrc;
         img.src = idleSrc;
+        if (img.complete && img.naturalWidth > 0) {
+          clearImgLoading();
+        }
         return;
       }
       clearImgLoading();
       clearTimers();
       flipWrap.innerHTML = getGeminiStarFallbackSvg(pack?.accentColor);
     };
+    if (currentSrc) {
+      img.src = currentSrc;
+      if (img.complete && img.naturalWidth > 0) {
+        clearImgLoading();
+      }
+    } else {
+      clearImgLoading();
+      flipWrap.innerHTML = getGeminiStarFallbackSvg(pack?.accentColor);
+    }
 
     container.textContent = '';
     container.appendChild(rig);
@@ -9585,6 +9655,8 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
 
     const stop = () => {
       destroyed = true;
+      img.onload = null;
+      img.onerror = null;
       clearTimers();
       document.removeEventListener('visibilitychange', onVisibilityOrSuspend);
       window.removeEventListener('agy:suspend-change', onVisibilityOrSuspend);
@@ -9793,7 +9865,10 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
       const img = h('img', 'skin-preview-img');
       img.src = pet.previewUrl;
       img.alt = pet.name || pet.id;
-      if (pet.pixelated) img.style.imageRendering = 'pixelated';
+      if (pet.pixelated) {
+        img.classList.add('is-pixelated');
+        img.style.imageRendering = 'pixelated';
+      }
       img.onerror = () => {
         box.textContent = '';
         box.appendChild(makeFallbackSvg(pet.accentColor));

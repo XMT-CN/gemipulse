@@ -55,7 +55,7 @@ export const DEFAULT_PET_SETTINGS = Object.freeze({
   edgePeekIdleSec: 35,
   restReminderEnabled: true,
   alwaysOnTop: true,
-  clickBehavior: "cycle-bubble",
+  clickBehavior: "interact",
   themeMode: "system",
   customPhrases: Object.freeze({}),
 });

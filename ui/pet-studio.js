@@ -141,7 +141,10 @@
       const img = h('img', 'skin-preview-img');
       img.src = pet.previewUrl;
       img.alt = pet.name || pet.id;
-      if (pet.pixelated) img.style.imageRendering = 'pixelated';
+      if (pet.pixelated) {
+        img.classList.add('is-pixelated');
+        img.style.imageRendering = 'pixelated';
+      }
       img.onerror = () => {
         box.textContent = '';
         box.appendChild(makeFallbackSvg(pet.accentColor));
