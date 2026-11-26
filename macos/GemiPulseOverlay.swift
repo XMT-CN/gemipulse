@@ -256,7 +256,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private var activePetId: String = "gemini-neko-tan"
     private var themeMode: String = "system"
     private var availablePets: [(id: String, name: String)] = [
-        ("gemini-neko-tan", "双子猫娘 · 胖次狐Q版")
+        ("gemini-neko-tan", "双子猫娘 · 胖次狐Q版"),
+        ("gemini-ichimaru", "星瞳呆毛 · Ichimaru Q版")
     ]
     private var alwaysOnTop = true
     private var roamEnabled = false

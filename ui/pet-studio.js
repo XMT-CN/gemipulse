@@ -42,6 +42,14 @@
       accentColor: '#8b5cf6',
       description: '胖次狐系蓝紫粉渐变异瞳双子猫娘 Q 版伴侣，配四芒星发饰、蓬松猫尾与 Nano Banana 香蕉画笔调色盘',
     },
+    {
+      id: 'gemini-ichimaru',
+      name: '星瞳呆毛 · Ichimaru Q版',
+      type: 'states',
+      builtin: true,
+      accentColor: '#38bdf8',
+      description: '日推爆款 Ichimaru 系银白短发双呆毛星瞳 Q 版伴侣，左眼巨型四芒星随状态闪耀变色，配谷歌四色十字星项链、红黑条纹发卡与全 18 姿态零跳变动作包。',
+    },
   ];
   const DEFAULTS = {
     activePetId: 'gemini-neko-tan',

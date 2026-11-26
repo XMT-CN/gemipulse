@@ -2174,9 +2174,10 @@ test("MCP server get_pet_studio and save_pet_settings support read-write desktop
     const sc1 = studio1.result?.structuredContent;
     assert.equal(sc1.ok, true);
     assert.equal(sc1.mcpSandbox, undefined);
-    assert.ok(Array.isArray(sc1.pets) && sc1.pets.length === 1);
-    assert.equal(sc1.pets[0].id, "gemini-neko-tan");
-    assert.equal(sc1.pets[0].builtin, true);
+    assert.ok(Array.isArray(sc1.pets) && sc1.pets.length === 2);
+    const petIds = sc1.pets.map((p) => p.id).sort();
+    assert.deepEqual(petIds, ["gemini-ichimaru", "gemini-neko-tan"]);
+    assert.ok(sc1.pets.every((p) => p.builtin === true));
     assert.equal(sc1.settings.desktopPetEnabled, true);
 
     const saveFalse = await rpc(3, "tools/call", {
@@ -2270,6 +2271,9 @@ test("v3.2: zero legacy brand strings and version 3.2.0 across metadata, skills,
   const starPet = JSON.parse(
     fs.readFileSync(path.join(PROJECT_ROOT, "pets", "gemini-neko-tan", "pet.json"), "utf8")
   );
+  const ichimaruPet = JSON.parse(
+    fs.readFileSync(path.join(PROJECT_ROOT, "pets", "gemini-ichimaru", "pet.json"), "utf8")
+  );
 
   assert.equal(pkg.version, "3.2.4");
   assert.equal(pluginJson.version, "3.2.4");
@@ -2277,6 +2281,18 @@ test("v3.2: zero legacy brand strings and version 3.2.0 across metadata, skills,
   assert.equal(sidecarJson.display_name, "GemiPulse");
   assert.equal(sidecarJson.ui_config.views[0].title, "GemiPulse");
   assert.equal(starPet.version, "3.2.0");
+  assert.equal(Object.keys(starPet.poses || {}).length, 18);
+  assert.equal(starPet.frameScaleNormalized, true);
+  assert.equal(ichimaruPet.version, "3.2.0");
+  assert.equal(Object.keys(ichimaruPet.poses || {}).length, 18);
+  assert.equal(ichimaruPet.frameScaleNormalized, true);
+
+  const tmpCfg = fs.mkdtempSync(path.join(os.tmpdir(), "gemipulse-builtin-del-"));
+  try {
+    assert.throws(() => deleteUserPetPack("gemini-ichimaru", { configDir: tmpCfg }), /built-in/i);
+  } finally {
+    fs.rmSync(tmpCfg, { recursive: true, force: true });
+  }
 
   const filesToCheck = [
     "package.json",
@@ -2285,6 +2301,7 @@ test("v3.2: zero legacy brand strings and version 3.2.0 across metadata, skills,
     "plugin/mcp/server.mjs",
     "plugin/skills/gemipulse/SKILL.md",
     "pets/gemini-neko-tan/pet.json",
+    "pets/gemini-ichimaru/pet.json",
     "README.md",
     "README.zh-CN.md",
   ];

@@ -37,7 +37,7 @@ gemipulse/
 ├── ui/          # GemiPulse dashboard/pet UI, Pet Studio, interactive crosshair charts & spring animation rig
 ├── macos/       # Swift AppKit + WebKit floating helper source & build-helper.sh
 ├── plugin/      # Antigravity Sidecar (sidecars/gemipulse/), embedded bin/gemipulse-pet, MCP App & skill
-├── pets/        # Built-in Gemini-chan Pet Pack (gemini-neko-tan)
+├── pets/        # Built-in Gemini-chan Pet Packs (gemini-neko-tan, gemini-ichimaru)
 ├── scripts/     # install.sh, uninstall.sh, launch-pet.sh
 ├── docs/        # CUSTOM_PETS.md (Pet Pack multi-pose specification)
 ├── examples/    # Working custom-pet-pack starter
