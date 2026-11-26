@@ -78,13 +78,13 @@ const TOOLS = [
   {
     name: "calibrate_quota",
     title: "校准本地额度",
-    description: "切换实际用量模式（usage）、配置套餐档位（ultra/pro）或保存额度校准锚点（calibrated）到 quota_config.json。",
+    description: "切换实际用量模式（usage）、配置套餐档位（ultra/ultra5x/pro）或保存额度校准锚点（calibrated）到 quota_config.json。",
     inputSchema: {
       type: "object",
       properties: {
         rawText: { type: "string", description: "直接粘贴 View Usage 原始多行文本进行一次性解析与全池校准" },
         switchAccount: { type: "boolean", description: "设为 true 切换账号并将所有额度池锚点重置为 100%" },
-        planTier: { type: "string", enum: ["ultra", "pro"], description: "套餐档位：ultra 或 pro" },
+        planTier: { type: "string", enum: ["ultra", "ultra5x", "pro"], description: "套餐档位：ultra (20x)、ultra5x (5x) 或 pro" },
         poolId: { type: "string", enum: ["gemini", "claudeGpt"] },
         mode: { type: "string", enum: ["usage", "calibrated", "budget"] },
         fiveHourRemainingPct: { type: "number" },

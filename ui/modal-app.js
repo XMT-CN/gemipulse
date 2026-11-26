@@ -514,6 +514,8 @@
   let lastBrainStats = null;
   let lastDoctorData = null;
   let selectedPlanTier = 'ultra';
+  let isPersistingPlanTier = false;
+  let planTierRequestSeq = 0;
   let customBudgetEdited = false;
   let activeFetchSeq = 0;
   let sseDebounce = null;
@@ -2574,7 +2576,7 @@
   }
 
   // Preserves dataset.origResetAt & dataset.origResetText fix from v3.2.4!
-  function syncManualCalFields(data, { resetCustomToggle = false } = {}) {
+  function syncManualCalFields(data, { resetCustomToggle = false, fromAutoRefresh = false } = {}) {
     const pools = getKnownPools(data || lastData);
     if (!pools.length || !els.mCalPool) return;
     const targetId = els.mCalPool.value || pools[0].id;
@@ -2582,7 +2584,9 @@
     if (!pool) return;
     els.mCalPool.value = pool.id;
 
-    selectedPlanTier = normalizeTierUi(pool.planTier || data?.planTier || selectedPlanTier || 'ultra');
+    if (!isPersistingPlanTier) {
+      selectedPlanTier = normalizeTierUi(pool.planTier || data?.planTier || selectedPlanTier || 'ultra');
+    }
     if (resetCustomToggle) {
       customBudgetEdited = false;
       if (els.mCalCustomBudgetToggle) els.mCalCustomBudgetToggle.checked = false;
@@ -2590,9 +2594,14 @@
     }
 
     const defaults = getTierPoolDefaults(selectedPlanTier, pool.id);
+    updatePlanTierUi();
+
+    if (fromAutoRefresh && document.activeElement && els.modalCalDrawer?.contains(document.activeElement)) {
+      return;
+    }
+
     els.mCalMode.value = pool.sourceMode === 'calibrated' ? 'calibrated' : 'usage';
     toggleCalModeInputs();
-    updatePlanTierUi();
 
     const rem5 = pool.fiveHour?.remainingPct ?? pool.fiveHour?.estimatedRemainingPct ?? 100;
     const rem7 = pool.weekly?.remainingPct ?? pool.weekly?.estimatedRemainingPct ?? 100;
@@ -2640,6 +2649,30 @@
       }
       showToast(err.message || '校准失败', { isError: true });
       return false;
+    }
+  }
+
+  async function selectAndPersistPlanTier(rawTier, statusEl = els.switchAccountStatus) {
+    const nextTier = normalizeTierUi(rawTier);
+    selectedPlanTier = nextTier;
+    updatePlanTierUi();
+    const reqSeq = ++planTierRequestSeq;
+    isPersistingPlanTier = true;
+    try {
+      const ok = await submitCalibration(
+        { planTier: nextTier },
+        statusEl,
+        `已切换套餐档位：${tierLabelUi(nextTier)} ✓`
+      );
+      if (ok && reqSeq === planTierRequestSeq) {
+        showToast(`已切换套餐档位：${tierLabelUi(nextTier)}`);
+      }
+      return ok;
+    } finally {
+      if (reqSeq === planTierRequestSeq) {
+        isPersistingPlanTier = false;
+        if (lastData) syncManualCalFields(lastData);
+      }
     }
   }
 
@@ -3072,7 +3105,7 @@
       if (uiState.stepsSub === 'loess') renderLoessView(data);
       else renderStepsTable(data);
     } else if (uiState.activeTab === 'settings') {
-      if (uiState.settingsSub === 'calibration') syncManualCalFields(data);
+      if (uiState.settingsSub === 'calibration') syncManualCalFields(data, { fromAutoRefresh: true });
       else if (uiState.settingsSub === 'appearance' && data?.doctor && !lastDoctorData) renderDoctorCard(data.doctor);
     }
   }
@@ -3612,8 +3645,7 @@
   if (els.switchPlanTierSeg) {
     for (const btn of els.switchPlanTierSeg.querySelectorAll('.cal-tier-btn')) {
       btn.addEventListener('click', () => {
-        selectedPlanTier = normalizeTierUi(btn.dataset.tier);
-        updatePlanTierUi();
+        selectAndPersistPlanTier(btn.dataset.tier, els.switchAccountStatus);
       });
     }
   }
@@ -3687,8 +3719,7 @@
   if (els.mCalPlanTierSeg) {
     for (const btn of els.mCalPlanTierSeg.querySelectorAll('.cal-tier-btn')) {
       btn.addEventListener('click', () => {
-        selectedPlanTier = normalizeTierUi(btn.dataset.tier);
-        updatePlanTierUi();
+        selectAndPersistPlanTier(btn.dataset.tier, els.mCalStatus);
       });
     }
   }

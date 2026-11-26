@@ -4621,6 +4621,21 @@ test("v3.3.1: UI/CSS/JS skin switching, ultra5x calibration, 4-edge peek, and Sw
       swiftSrc.includes("let headBottomInPanel = jsStageBottomOffset + max(0.0, stageH - sp.maxY)"),
     "Swift top-peek must parse stageBottomOffset and compensate headBottomInPanel"
   );
+
+  // 5. Modal planTier click persists immediately (prevents SSE snapback from 5x -> 20x) + MCP schema includes ultra5x
+  const modalJs = fs.readFileSync(path.join(PROJECT_ROOT, "ui", "modal-app.js"), "utf8");
+  const mcpServerJs = fs.readFileSync(path.join(PROJECT_ROOT, "plugin", "mcp", "server.mjs"), "utf8");
+  assert.ok(
+    modalJs.includes("async function selectAndPersistPlanTier(") &&
+      modalJs.includes("if (!isPersistingPlanTier)") &&
+      modalJs.includes("selectAndPersistPlanTier(btn.dataset.tier, els.switchAccountStatus)") &&
+      modalJs.includes("selectAndPersistPlanTier(btn.dataset.tier, els.mCalStatus)"),
+    "modal-app.js must immediately persist clicked planTier and guard against SSE snapback"
+  );
+  assert.ok(
+    mcpServerJs.includes('enum: ["ultra", "ultra5x", "pro"]'),
+    "plugin/mcp/server.mjs calibrate_quota schema must include ultra5x in planTier enum"
+  );
 });
 
 test("v3.3.1: CLI server isolates configDir via GEMIPULSE_CONFIG_DIR and --config-dir without touching default config", async () => {
