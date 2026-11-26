@@ -44,6 +44,7 @@ const QUERY_PROPS = {
   pageSize: { type: "integer", minimum: 1, maximum: 100, description: "每页条数，默认 10" },
   tool: { type: "string", description: "按工具名筛选调用明细" },
   pool: { type: "string", enum: ["all", "gemini", "claudeGpt"], description: "按额度池筛选：all、gemini 或 claudeGpt" },
+  stepModel: { type: "string", description: "按模型 ID 筛选调用明细列表（overview 视图）" },
   clientSource: { type: "string", enum: ["all", "app", "ide", "cli", "unknown"], description: "按客户端来源筛选：all、app、ide、cli" },
 };
 

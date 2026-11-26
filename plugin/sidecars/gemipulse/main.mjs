@@ -330,6 +330,7 @@ app.api('/api/analytics', (data = {}) => {
       to: data.to || data.endDate || undefined,
       day: data.day || undefined,
       pool: data.pool || undefined,
+      stepModel: data.stepModel || undefined,
       clientSource: data.clientSource || undefined,
       workspace: data.workspace || undefined,
       skill: data.skill || undefined,

@@ -99,27 +99,27 @@ const EXACT_MODEL_MAP = Object.freeze({
   "claude-opus-5-5": {
     displayName: "Claude Opus 5.5",
     poolId: "claudeGpt",
-    contextWindow: 200_000,
+    contextWindow: 1_000_000,
   },
   "claude-sonnet-5-5": {
     displayName: "Claude Sonnet 5.5",
     poolId: "claudeGpt",
-    contextWindow: 200_000,
+    contextWindow: 1_000_000,
   },
   "claude-opus-4-6": {
     displayName: "Claude Opus 4.6",
     poolId: "claudeGpt",
-    contextWindow: 200_000,
+    contextWindow: 1_000_000,
   },
   "claude-opus-4-6-thinking": {
     displayName: "Claude Opus 4.6 (Thinking)",
     poolId: "claudeGpt",
-    contextWindow: 200_000,
+    contextWindow: 1_000_000,
   },
   "claude-sonnet-4-6": {
     displayName: "Claude Sonnet 4.6",
     poolId: "claudeGpt",
-    contextWindow: 200_000,
+    contextWindow: 1_000_000,
   },
   "claude-opus-4-5": {
     displayName: "Claude Opus 4.5",
@@ -203,25 +203,25 @@ const FAMILY_RULES = [
     prefix: "claude-opus-5-5-",
     baseName: "Claude Opus 5.5",
     poolId: "claudeGpt",
-    contextWindow: 200_000,
+    contextWindow: 1_000_000,
   },
   {
     prefix: "claude-sonnet-5-5-",
     baseName: "Claude Sonnet 5.5",
     poolId: "claudeGpt",
-    contextWindow: 200_000,
+    contextWindow: 1_000_000,
   },
   {
     prefix: "claude-opus-4-6-",
     baseName: "Claude Opus 4.6",
     poolId: "claudeGpt",
-    contextWindow: 200_000,
+    contextWindow: 1_000_000,
   },
   {
     prefix: "claude-sonnet-4-6-",
     baseName: "Claude Sonnet 4.6",
     poolId: "claudeGpt",
-    contextWindow: 200_000,
+    contextWindow: 1_000_000,
   },
   {
     prefix: "claude-opus-4-5-",

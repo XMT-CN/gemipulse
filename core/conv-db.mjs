@@ -407,6 +407,7 @@ function appendGmRows(acc, gmRows) {
     // CRITICAL: u[3] already equals u[9] + u[10] — never add u[9] onto u[3].
     const outputTokens = Math.max(0, Number(u[3] || 0));
     const cacheReadTokens = Math.max(0, Number(u[5] || 0));
+    const hasThinkingSplit = u[9] !== undefined;
     const thinkingTokens = Math.max(0, Number(u[9] || 0));
     const textOutputTokens =
       u[10] !== undefined
@@ -463,6 +464,7 @@ function appendGmRows(acc, gmRows) {
         cacheReadTokens,
         thinkingTokens,
         textOutputTokens,
+        hasThinkingSplit,
         totalTokens,
         contextUsed: ctxUsed,
         contextLimit: ctxCap > 0 ? ctxCap : acc.explicitLimitTokens,

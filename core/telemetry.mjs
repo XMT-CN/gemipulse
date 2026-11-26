@@ -881,6 +881,7 @@ export function loadTelemetrySnapshot(options = {}) {
           outputTokens: c.outputTokens,
           thinkingTokens: c.thinkingTokens,
           textOutputTokens: c.textOutputTokens,
+          hasThinkingSplit: Boolean(c.hasThinkingSplit),
           totalTokens: c.totalTokens,
           cacheRate: denom > 0 ? c.cacheReadTokens / denom : 0,
           tools: tTurn ? [...tTurn.tools] : [],
@@ -934,6 +935,7 @@ export function loadTelemetrySnapshot(options = {}) {
             : cost;
         return {
           ...turn,
+          hasThinkingSplit: false,
           userPrompt: parsed.lastUserPrompt || parsed.firstUserPrompt || "",
           costUsd: cost.costUsd,
           costWithoutCacheUsd: noCacheCost.costUsd,
@@ -1478,8 +1480,31 @@ function buildActivityItems(turns, field, nowMs, limit = 30) {
 function aggregateDbMetricsForTurns(turns, snapshot, rootOnly = false) {
   const antigravityDir = snapshot.antigravityDir || DEFAULT_ANTIGRAVITY_DIR;
   const ids = new Set();
-  for (const t of turns) {
-    ids.add(rootOnly ? t.rootConversationId : t.conversationId);
+  if (!rootOnly) {
+    for (const t of turns) {
+      ids.add(t.conversationId);
+    }
+  } else {
+    // Prefer root DB when the root itself has matching turns; if a filter (e.g. pool=claudeGpt)
+    // matched only subagent turns under a Gemini root, read those actual subagent DBs instead.
+    const byRoot = new Map();
+    for (const t of turns) {
+      const rid = t.rootConversationId || t.conversationId;
+      let grp = byRoot.get(rid);
+      if (!grp) {
+        grp = { hasRoot: false, convIds: new Set() };
+        byRoot.set(rid, grp);
+      }
+      if (t.conversationId === rid) grp.hasRoot = true;
+      grp.convIds.add(t.conversationId);
+    }
+    for (const [rid, grp] of byRoot.entries()) {
+      if (grp.hasRoot) {
+        ids.add(rid);
+      } else {
+        for (const cid of grp.convIds) ids.add(cid);
+      }
+    }
   }
   const metricsById = new Map();
   for (const id of ids) {
@@ -1716,12 +1741,19 @@ function buildSessionCards(turns, snapshot, nowMs, sortMode = "recent", searchQu
         lastActiveDate: t.localDate,
         lastActiveTime: t.timeStr,
         modelTokens: new Map(),
+        hasRootTurn: false,
+        convTokens: new Map(),
       };
       byRoot.set(t.rootConversationId, agg);
     }
     agg.turns += 1;
     if (t.isSubagent) agg.subagentTurns += 1;
     else agg.mainTurns += 1;
+    if (t.conversationId === t.rootConversationId) agg.hasRootTurn = true;
+    agg.convTokens.set(
+      t.conversationId,
+      (agg.convTokens.get(t.conversationId) || 0) + (t.totalTokens || 0)
+    );
     agg.inputTokens += t.inputTokens;
     agg.cacheReadTokens += t.cacheReadTokens;
     agg.outputTokens += t.outputTokens;
@@ -1750,7 +1782,17 @@ function buildSessionCards(turns, snapshot, nowMs, sortMode = "recent", searchQu
       }
     }
     const primaryInfo = resolveModelInfo(primaryModel);
-    const dbMetrics = readConversationDbMetrics(s.conversationId, { antigravityDir });
+    let metricsConvId = s.conversationId;
+    if (!s.hasRootTurn && s.convTokens.size > 0) {
+      let bestTok = -1;
+      for (const [cid, tok] of s.convTokens.entries()) {
+        if (tok > bestTok) {
+          bestTok = tok;
+          metricsConvId = cid;
+        }
+      }
+    }
+    const dbMetrics = readConversationDbMetrics(metricsConvId, { antigravityDir });
     const denom = s.inputTokens + s.cacheReadTokens;
     const contextLimit = resolveEffectiveContextWindow(dbMetrics, primaryInfo);
     const contextUsed = dbMetrics?.usedTokens || 0;
@@ -1761,6 +1803,7 @@ function buildSessionCards(turns, snapshot, nowMs, sortMode = "recent", searchQu
 
     const card = {
       conversationId: s.conversationId,
+      drillConversationId: !s.hasRootTurn && s.convTokens.size === 1 ? metricsConvId : s.conversationId,
       title: s.title,
       workspace: s.workspace,
       lastActiveMs: s.lastActiveMs,
@@ -2353,6 +2396,7 @@ function buildStepDetails(turns, limit = 500, snapshot = null, explicitDbMetrics
       cacheReadTokens,
       thinkingTokens,
       textOutputTokens,
+      hasThinkingSplit: t.hasThinkingSplit === true || thinkingTokens > 0,
       totalTokens,
       usedTokens,
       limitTokens,
@@ -2739,6 +2783,8 @@ export function computeAnalytics(query = {}, options = {}) {
   const clientSourceFilter = ["app", "ide", "cli", "unknown"].includes(rawClientSource) ? rawClientSource : null;
   const rawPool = typeof query.pool === "string" ? query.pool.trim() : "";
   const poolFilter = ["gemini", "claudeGpt"].includes(rawPool) ? rawPool : null;
+  const stepModelFilter =
+    typeof query.stepModel === "string" && query.stepModel.trim() ? query.stepModel.trim() : null;
   const searchQuery = typeof query.q === "string" ? query.q.trim() : "";
   const sortMode = ["recent", "tokens", "context"].includes(query.sort) ? query.sort : "recent";
   const pricingTable = snapshot.pricingTable || loadPricingTable(snapshot.configDir || DEFAULT_CONFIG_DIR);
@@ -2908,13 +2954,30 @@ export function computeAnalytics(query = {}, options = {}) {
     const { topTools } = summarizeTurns(scopedTurns);
     const timingSummary = buildTimingSummary(baseTurns, dateRange);
 
+    let monthlyHistoryTurns = allTurns;
+    if (workspaceFilter) {
+      monthlyHistoryTurns = monthlyHistoryTurns.filter(
+        (t) => (t.workspace || "default-workspace") === workspaceFilter
+      );
+    }
+    if (clientSourceFilter) {
+      monthlyHistoryTurns = monthlyHistoryTurns.filter(
+        (t) => (t.clientSource || "unknown") === clientSourceFilter
+      );
+    }
+    if (poolFilter) {
+      monthlyHistoryTurns = monthlyHistoryTurns.filter(
+        (t) => resolveModelInfo(t.model).poolId === poolFilter
+      );
+    }
+
     const todayStr = formatLocalDate(nowMs, timeZone);
     const start30d = addCalendarDays(todayStr, -29);
     let todayCostUsd = 0;
     let last30dCostUsd = 0;
     let last30dTokens = 0;
     let last30dTurns = 0;
-    for (const t of allTurns) {
+    for (const t of monthlyHistoryTurns) {
       if (t.localDate === todayStr) {
         todayCostUsd += t.costUsd || 0;
       }
@@ -2968,24 +3031,11 @@ export function computeAnalytics(query = {}, options = {}) {
       .sort((a, b) => b.totalTokens - a.totalTokens || a.model.localeCompare(b.model));
 
     const sessions = buildSessionsPage(baseTurns, page, pageSize);
-    const usageChart = buildUsageChartSeries(allTurns, dateRange, { timeZone });
-    let monthlyHistoryTurns = allTurns;
-    if (workspaceFilter) {
-      monthlyHistoryTurns = monthlyHistoryTurns.filter(
-        (t) => (t.workspace || "default-workspace") === workspaceFilter
-      );
-    }
-    if (clientSourceFilter) {
-      monthlyHistoryTurns = monthlyHistoryTurns.filter(
-        (t) => (t.clientSource || "unknown") === clientSourceFilter
-      );
-    }
-    if (poolFilter) {
-      monthlyHistoryTurns = monthlyHistoryTurns.filter(
-        (t) => resolveModelInfo(t.model).poolId === poolFilter
-      );
-    }
+    const usageChart = buildUsageChartSeries(monthlyHistoryTurns, dateRange, { timeZone });
     const tokenComposition = buildTokenComposition(kpi, baseTurns, snapshot);
+    const stepTurns = stepModelFilter
+      ? baseTurns.filter((t) => t.model === stepModelFilter)
+      : baseTurns;
 
     return {
       view: "overview",
@@ -3005,9 +3055,9 @@ export function computeAnalytics(query = {}, options = {}) {
       clientSources,
       projectRankings: buildProjectRankings(baseTurns),
       monthlyModelSeries: buildMonthlyModelSeries(monthlyHistoryTurns, nowMs, timeZone),
-      adaptiveTrend: buildAdaptiveTrend(baseTurns, allTurns, dateRange, todayStr, timeZone),
-      stepDetails: buildStepDetails(baseTurns, 500, snapshot),
-      stepDetailsTotal: baseTurns.length,
+      adaptiveTrend: buildAdaptiveTrend(baseTurns, monthlyHistoryTurns, dateRange, todayStr, timeZone),
+      stepDetails: buildStepDetails(stepTurns, 500, snapshot),
+      stepDetailsTotal: stepTurns.length,
       loess: computeMultiModelLoess(baseTurns),
       doctor,
       insights: {
@@ -3016,6 +3066,7 @@ export function computeAnalytics(query = {}, options = {}) {
           workspace: workspaceFilter,
           clientSource: clientSourceFilter || "all",
           pool: poolFilter || "all",
+          stepModel: stepModelFilter,
           skill: skillFilter,
           tool: toolFilter,
           command: commandFilter,
@@ -3023,7 +3074,7 @@ export function computeAnalytics(query = {}, options = {}) {
           sort: sortMode,
         },
         agentSplit: buildAgentSplit(baseTurns),
-        daily7d: buildDaily7d(allTurns, todayStr),
+        daily7d: buildDaily7d(monthlyHistoryTurns, todayStr),
         dailySeries: usageChart.series,
         dailyGranularity: usageChart.granularity,
         heatmap8w: buildHeatmap8w(monthlyHistoryTurns, todayStr),

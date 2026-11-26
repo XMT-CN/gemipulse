@@ -26,25 +26,25 @@ export const DEFAULT_PLAN_TIER = "ultra";
 
 export const PLAN_TIER_USD_PRESETS = Object.freeze({
   // Ultra (20x): empirically calibrated from 20x ground-truth spans
-  // (Claude Opus 5.5 $55.89 -> -38% 5h / -19% wk => ~$150/$300; Gemini $21.77 -> -4% 5h / -2% wk => ~$600/$2000)
+  // (Claude Opus 5.5 @$5/$25/$0.50: $18.63 -> -38% 5h / -19% wk => ~$50/$100; Gemini $21.77 -> -4% 5h / -2% wk => ~$600/$2000)
   ultra: Object.freeze({
     gemini: Object.freeze({ fiveHourBudgetUsd: 600, weeklyBudgetUsd: 2000 }),
-    claudeGpt: Object.freeze({ fiveHourBudgetUsd: 150, weeklyBudgetUsd: 300 }),
+    claudeGpt: Object.freeze({ fiveHourBudgetUsd: 50, weeklyBudgetUsd: 100 }),
   }),
-  // Ultra (5x): empirically calibrated from 5x 9-checkpoint spans
+  // Ultra (5x): empirically calibrated from 5x 9-checkpoint spans (scaled for $5/$25/$0.50 Opus pricing)
   ultra5x: Object.freeze({
     gemini: Object.freeze({ fiveHourBudgetUsd: 200, weeklyBudgetUsd: 800 }),
-    claudeGpt: Object.freeze({ fiveHourBudgetUsd: 52, weeklyBudgetUsd: 105 }),
+    claudeGpt: Object.freeze({ fiveHourBudgetUsd: 17, weeklyBudgetUsd: 35 }),
   }),
   pro: Object.freeze({
     gemini: Object.freeze({ fiveHourBudgetUsd: 40, weeklyBudgetUsd: 160 }),
-    claudeGpt: Object.freeze({ fiveHourBudgetUsd: 12, weeklyBudgetUsd: 25 }),
+    claudeGpt: Object.freeze({ fiveHourBudgetUsd: 4, weeklyBudgetUsd: 8 }),
   }),
 });
 
 export const DEFAULT_POOL_USD_BUDGETS = PLAN_TIER_USD_PRESETS.ultra;
 
-export const LEGACY_DEFAULT_USD_BUDGETS = new Set([35, 260, 25, 180, 196, 200, 204, 780, 800, 52, 105]);
+export const LEGACY_DEFAULT_USD_BUDGETS = new Set([12, 25, 35, 52, 105, 150, 180, 196, 200, 204, 260, 300, 780, 800]);
 
 export function normalizePlanTier(rawTier) {
   if (typeof rawTier !== "string") return DEFAULT_PLAN_TIER;
@@ -732,8 +732,16 @@ function finalizeSnapshotWindow(
 }
 
 function computePoolBurnForecast(poolTurns, fiveHour, weekly, tierBudgets, nowMs, pricingTable) {
-  const oneHourStart = nowMs - 3600_000;
-  const fiveHourStart = nowMs - FIVE_HOUR_MS;
+  // After an account switch / fresh 100% calibration with 0 turns since anchor, ignore pre-anchor turns from the previous account.
+  const freshFullAnchorMs =
+    fiveHour?.calibratedAt &&
+    fiveHour?.anchoredAtRemainingPct === 100 &&
+    fiveHour?.turnsSinceAnchor === 0
+      ? Date.parse(fiveHour.calibratedAt)
+      : NaN;
+  const anchorCutoffMs = Number.isFinite(freshFullAnchorMs) ? freshFullAnchorMs : 0;
+  const oneHourStart = Math.max(nowMs - 3600_000, anchorCutoffMs);
+  const fiveHourStart = Math.max(nowMs - FIVE_HOUR_MS, anchorCutoffMs);
   let cost1h = 0;
   let cost5h = 0;
   let oldest5hMs = 0;

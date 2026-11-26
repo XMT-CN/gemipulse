@@ -109,6 +109,7 @@ function runAnalytics(args = {}) {
     day: args.day || undefined,
     workspace: args.workspace || undefined,
     pool: args.pool || undefined,
+    stepModel: args.stepModel || undefined,
     clientSource: args.clientSource || undefined,
     skill: args.skill || undefined,
     command: args.command || undefined,

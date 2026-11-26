@@ -260,6 +260,7 @@ export function createAppServer(options = {}) {
         day: searchParams.get("day") || undefined,
         workspace: searchParams.get("workspace") || undefined,
         pool: searchParams.get("pool") || undefined,
+        stepModel: searchParams.get("stepModel") || undefined,
         clientSource: searchParams.get("clientSource") || undefined,
         skill: searchParams.get("skill") || undefined,
         command: searchParams.get("command") || undefined,

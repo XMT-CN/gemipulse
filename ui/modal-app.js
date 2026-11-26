@@ -24,17 +24,17 @@
     ultra: {
       label: 'Ultra 20x',
       gemini: { fiveHour: 600, weekly: 2000 },
-      claudeGpt: { fiveHour: 150, weekly: 300 },
+      claudeGpt: { fiveHour: 50, weekly: 100 },
     },
     ultra5x: {
       label: 'Ultra 5x',
       gemini: { fiveHour: 200, weekly: 800 },
-      claudeGpt: { fiveHour: 52, weekly: 105 },
+      claudeGpt: { fiveHour: 17, weekly: 35 },
     },
     pro: {
       label: 'Pro',
       gemini: { fiveHour: 40, weekly: 160 },
-      claudeGpt: { fiveHour: 12, weekly: 25 },
+      claudeGpt: { fiveHour: 4, weekly: 8 },
     },
   };
 
@@ -896,6 +896,7 @@
     }
     if (uiState.day) p.set('day', uiState.day);
     if (uiState.pool && uiState.pool !== 'all') p.set('pool', uiState.pool);
+    if (!uiState.sessionDrillId && uiState.stepModel) p.set('stepModel', uiState.stepModel);
     if (uiState.clientSource && uiState.clientSource !== 'all') p.set('clientSource', uiState.clientSource);
     if (uiState.workspace) p.set('workspace', uiState.workspace);
     if (uiState.skill) p.set('skill', uiState.skill);
@@ -1759,7 +1760,7 @@
       card.type = 'button';
       card.className = 'session-card';
       card.title = '点击查看会话详情、上下文构成与调用时间线';
-      card.addEventListener('click', () => openSessionDrill(c.conversationId));
+      card.addEventListener('click', () => openSessionDrill(c.drillConversationId || c.conversationId));
 
       const head = document.createElement('div');
       head.className = 'session-card-head';
@@ -1974,20 +1975,27 @@
 
     if (dim === 'models') {
       const models = Array.isArray(data?.models) ? data.models : [];
-      items = models.map((m) => ({
-        id: m.model,
-        label: m.modelDisplay || m.model,
-        sub: m.poolName || (m.poolId === 'claudeGpt' ? 'Claude+GPT' : 'Gemini'),
-        tokens: Number(m.totalTokens || 0),
-        cost: Number(m.estimatedCostUsd ?? m.costUsd ?? 0),
-        calls: Number(m.totalTurns ?? m.calls ?? 0),
-        sensitive: false,
-        onClick: () => {
-          uiState.stepModel = m.model || '';
-          switchTab('steps');
-          switchStepsSub('list');
-        },
-      }));
+      items = models.map((m) => {
+        const poolLbl = m.poolName || (m.poolId === 'claudeGpt' ? 'Claude+GPT' : 'Gemini');
+        const hitPct = normPct(m.cacheHitRate || 0);
+        const breakdownTip = `${m.modelDisplay || m.model}\n总计 ${formatTokens(m.totalTokens || 0)} = 新输入 ${formatTokens(m.inputTokens || 0)} + 缓存读取 ${formatTokens(m.cacheReadTokens || 0)} (${formatPct1(hitPct)}%) + 输出 ${formatTokens(m.outputTokens || 0)}\n${Number(m.totalTurns ?? m.calls ?? 0)} 轮 · 参考费用 ${formatUsd(m.estimatedCostUsd ?? m.costUsd ?? 0)}`;
+        return {
+          id: m.model,
+          label: m.modelDisplay || m.model,
+          sub: `${poolLbl} · 缓存 ${formatPct1(hitPct)}%`,
+          tooltip: breakdownTip,
+          tokens: Number(m.totalTokens || 0),
+          cost: Number(m.estimatedCostUsd ?? m.costUsd ?? 0),
+          calls: Number(m.totalTurns ?? m.calls ?? 0),
+          sensitive: false,
+          onClick: () => {
+            uiState.stepModel = m.model || '';
+            switchTab('steps');
+            switchStepsSub('list');
+            loadAnalytics({ preserveScroll: true });
+          },
+        };
+      });
     } else if (dim === 'projects') {
       const projs = Array.isArray(data?.projectRankings) ? data.projectRankings : [];
       items = projs.map((p) => ({
@@ -2013,7 +2021,7 @@
         cost: Number(s.estimatedCostUsd ?? s.costUsd ?? 0),
         calls: Number(s.turns ?? s.calls ?? 0),
         sensitive: true,
-        onClick: s.conversationId ? () => openSessionDrill(s.conversationId) : null,
+        onClick: (s.drillConversationId || s.conversationId) ? () => openSessionDrill(s.drillConversationId || s.conversationId) : null,
       }));
     }
 
@@ -2058,7 +2066,8 @@
       const nameEl = document.createElement('span');
       nameEl.className = `urank-name${it.sensitive ? ' gp-sensitive' : ''}`;
       nameEl.textContent = it.label;
-      nameEl.title = it.label;
+      nameEl.title = it.tooltip || it.label;
+      if (it.tooltip) row.title = it.tooltip;
       txtWrap.appendChild(nameEl);
       if (it.sub) {
         const subEl = document.createElement('span');
@@ -2111,21 +2120,37 @@
     return { isSub, agentName: cleanAgent, label };
   }
 
-  function hydrateStepModelDropdown(steps) {
+  function hydrateStepModelDropdown(steps, allModels = []) {
     if (!els.stepModelFilter) return;
     const prev = uiState.stepModel;
-    const modelSet = new Set(steps.map((s) => s.model).filter(Boolean));
-    if (prev) modelSet.add(prev);
-    const models = [...modelSet].sort();
+    const modelMeta = new Map();
+    for (const m of Array.isArray(allModels) ? allModels : []) {
+      if (!m?.model) continue;
+      modelMeta.set(m.model, {
+        label: m.modelDisplay || m.model,
+        turns: Number(m.totalTurns ?? m.calls ?? 0),
+      });
+    }
+    for (const s of steps) {
+      if (!s?.model) continue;
+      if (!modelMeta.has(s.model)) {
+        modelMeta.set(s.model, { label: s.modelDisplay || s.model, turns: 0 });
+      }
+    }
+    if (prev && !modelMeta.has(prev)) {
+      modelMeta.set(prev, { label: prev, turns: 0 });
+    }
+    const models = [...modelMeta.keys()].sort();
     els.stepModelFilter.textContent = '';
     const allOpt = document.createElement('option');
     allOpt.value = '';
     allOpt.textContent = `全部模型 (${models.length})`;
     els.stepModelFilter.appendChild(allOpt);
     for (const m of models) {
+      const info = modelMeta.get(m);
       const opt = document.createElement('option');
       opt.value = m;
-      opt.textContent = m;
+      opt.textContent = info?.turns > 0 ? `${info.label} (${info.turns})` : (info?.label || m);
       els.stepModelFilter.appendChild(opt);
     }
     els.stepModelFilter.value = prev || '';
@@ -2138,7 +2163,7 @@
 
     const rawSteps = Array.isArray(data?.stepDetails) ? data.stepDetails : [];
     const totalAvailable = Number(data?.stepDetailsTotal ?? data?.kpi?.totalTurns ?? rawSteps.length);
-    hydrateStepModelDropdown(rawSteps);
+    hydrateStepModelDropdown(rawSteps, data?.models);
 
     const q = uiState.stepSearch.trim().toLowerCase();
     const mdlFilter = uiState.stepModel;
@@ -2352,19 +2377,22 @@
     wfSec.append(wfHead, wfBar, wfLegend);
     box.appendChild(wfSec);
 
-    // 2. 4-Way Token Breakdown (Input / CacheRead / Thinking / TextOut)
+    // 2. Token Breakdown (Input / CacheRead / Thinking / TextOut, or combined Output when provider omits thinking split)
     const inp = Math.max(0, Number(step.inputTokens || 0));
     const cache = Math.max(0, Number(step.cacheReadTokens || 0));
     const think = Math.max(0, Number(step.thinkingTokens || 0));
-    const textOut = Math.max(0, Number(step.textOutputTokens ?? Math.max(0, Number(step.outputTokens || 0) - think)));
-    const tokSum = Math.max(1, inp + cache + think + textOut);
+    const rawOut = Math.max(0, Number(step.outputTokens || 0));
+    const hasThinkingSplit = step.hasThinkingSplit !== false && (step.hasThinkingSplit === true || think > 0);
+    const textOut = Math.max(0, Number(step.textOutputTokens ?? Math.max(0, rawOut - think)));
+    const combinedOut = Math.max(rawOut, think + textOut);
+    const tokSum = Math.max(1, inp + cache + (hasThinkingSplit ? (think + textOut) : combinedOut));
 
     const tokSec = document.createElement('div');
     tokSec.className = 'drawer-sec';
     const tokHead = document.createElement('div');
     tokHead.className = 'drawer-sec-head';
     const tokTitle = document.createElement('span');
-    tokTitle.textContent = '4 向 Token 拆分';
+    tokTitle.textContent = hasThinkingSplit ? '4 向 Token 拆分' : '3 向 Token 拆分 (输出含思考)';
     const cacheBadge = document.createElement('span');
     cacheBadge.className = 'tabular';
     cacheBadge.textContent = `缓存命中 ${formatPct1(normPct(step.cacheHitPct ?? step.cacheRate ?? 0))}%`;
@@ -2372,12 +2400,18 @@
 
     const tokBar = document.createElement('div');
     tokBar.className = 'waterfall-bar';
-    const tokParts = [
-      { label: 'Input', val: inp, color: '#3b82f6' },
-      { label: 'CacheRead', val: cache, color: '#14b8a6' },
-      { label: 'Thinking', val: think, color: '#a855f7' },
-      { label: 'TextOut', val: textOut, color: '#ec4899' },
-    ];
+    const tokParts = hasThinkingSplit
+      ? [
+          { label: 'Input', val: inp, color: '#3b82f6' },
+          { label: 'CacheRead', val: cache, color: '#14b8a6' },
+          { label: 'Thinking', val: think, color: '#a855f7' },
+          { label: 'TextOut', val: textOut, color: '#ec4899' },
+        ]
+      : [
+          { label: 'Input', val: inp, color: '#3b82f6' },
+          { label: 'CacheRead', val: cache, color: '#14b8a6' },
+          { label: 'Output(含思考)', val: combinedOut, color: '#ec4899' },
+        ];
     for (const p of tokParts) {
       if (p.val <= 0) continue;
       const seg = document.createElement('div');
@@ -3611,7 +3645,7 @@
 
   els.stepModelFilter?.addEventListener('change', () => {
     uiState.stepModel = els.stepModelFilter.value;
-    if (lastData) renderStepsTable(lastData);
+    loadAnalytics({ preserveScroll: true });
   });
 
   if (els.stepAnomalyChips) {

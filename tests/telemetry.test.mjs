@@ -510,7 +510,7 @@ test("quota engine handles honest usage default, legacy budget upgrade, USD-weig
         inputTokens: 500_000,
         cacheReadTokens: 0,
         outputTokens: 100_000,
-        totalTokens: 600_000, // cost: 0.5*15 + 0.1*75 = $15.00
+        totalTokens: 600_000, // cost: 0.5*5 + 0.1*25 = $5.00
       },
     ];
 
@@ -538,7 +538,7 @@ test("quota engine handles honest usage default, legacy budget upgrade, USD-weig
     assert.equal(cUsage.fiveHour.turns, 0);
     assert.equal(cUsage.weekly.windowLabel, "7d");
     assert.equal(cUsage.weekly.usedTokens, 600_000);
-    assert.ok(Math.abs(cUsage.weekly.usedCostUsd - 15.0) < 1e-9);
+    assert.ok(Math.abs(cUsage.weekly.usedCostUsd - 5.0) < 1e-9);
     assert.equal(cUsage.weekly.turns, 1);
 
     // 2. Legacy untouched mode: "budget" config auto-upgrades to mode: "usage"
@@ -1349,9 +1349,9 @@ test("pricing.mjs estimates call costs by longest prefix and supports pricing.js
       },
       DEFAULT_PRICING_TABLE
     );
-    // 0.1*15 + 0.01*75 + 1*1.50 = 1.5 + 0.75 + 1.5 = 3.75
+    // 0.1*5 + 0.01*25 + 1*0.50 = 0.5 + 0.25 + 0.5 = 1.25
     assert.equal(opus.priced, true);
-    assert.ok(Math.abs(opus.costUsd - 3.75) < 1e-9);
+    assert.ok(Math.abs(opus.costUsd - 1.25) < 1e-9);
 
     const unknown = estimateCallCost(
       { model: "mystery-model-x", inputTokens: 5000, outputTokens: 1000, cacheReadTokens: 0 },
@@ -1790,22 +1790,22 @@ test("v3.1: desktopPetEnabled toggle, planTier estimatedRemainingPct, batch cali
         cacheReadTokens: 0,
         outputTokens: 0,
         totalTokens: 1_000_000,
-        costUsd: 15.0,
+        costUsd: 5.0,
       },
     ];
 
     assert.equal(PLAN_TIER_USD_PRESETS.ultra.gemini.fiveHourBudgetUsd, 600);
     assert.equal(PLAN_TIER_USD_PRESETS.ultra.gemini.weeklyBudgetUsd, 2000);
-    assert.equal(PLAN_TIER_USD_PRESETS.ultra.claudeGpt.fiveHourBudgetUsd, 150);
-    assert.equal(PLAN_TIER_USD_PRESETS.ultra.claudeGpt.weeklyBudgetUsd, 300);
+    assert.equal(PLAN_TIER_USD_PRESETS.ultra.claudeGpt.fiveHourBudgetUsd, 50);
+    assert.equal(PLAN_TIER_USD_PRESETS.ultra.claudeGpt.weeklyBudgetUsd, 100);
     assert.equal(PLAN_TIER_USD_PRESETS.ultra5x.gemini.fiveHourBudgetUsd, 200);
     assert.equal(PLAN_TIER_USD_PRESETS.ultra5x.gemini.weeklyBudgetUsd, 800);
-    assert.equal(PLAN_TIER_USD_PRESETS.ultra5x.claudeGpt.fiveHourBudgetUsd, 52);
-    assert.equal(PLAN_TIER_USD_PRESETS.ultra5x.claudeGpt.weeklyBudgetUsd, 105);
+    assert.equal(PLAN_TIER_USD_PRESETS.ultra5x.claudeGpt.fiveHourBudgetUsd, 17);
+    assert.equal(PLAN_TIER_USD_PRESETS.ultra5x.claudeGpt.weeklyBudgetUsd, 35);
     assert.equal(PLAN_TIER_USD_PRESETS.pro.gemini.fiveHourBudgetUsd, 40);
     assert.equal(PLAN_TIER_USD_PRESETS.pro.gemini.weeklyBudgetUsd, 160);
-    assert.equal(PLAN_TIER_USD_PRESETS.pro.claudeGpt.fiveHourBudgetUsd, 12);
-    assert.equal(PLAN_TIER_USD_PRESETS.pro.claudeGpt.weeklyBudgetUsd, 25);
+    assert.equal(PLAN_TIER_USD_PRESETS.pro.claudeGpt.fiveHourBudgetUsd, 4);
+    assert.equal(PLAN_TIER_USD_PRESETS.pro.claudeGpt.weeklyBudgetUsd, 8);
 
     // Default ultra (20x) tier
     const ultraPools = computeQuotaPools(turns, { configDir: fx.configDir, nowMs });
@@ -1822,8 +1822,8 @@ test("v3.1: desktopPetEnabled toggle, planTier estimatedRemainingPct, batch cali
     assert.equal(gUltra.fiveHour.estimatedUsedPct, 1.7);
     // 100 - (10 / 2000 * 100) = 99.5
     assert.equal(gUltra.weekly.estimatedRemainingPct, 99.5);
-    assert.equal(cUltra.fiveHour.estimatedBudgetUsd, 150);
-    // 100 - (15 / 150 * 100) = 90.0
+    assert.equal(cUltra.fiveHour.estimatedBudgetUsd, 50);
+    // 100 - (5 / 50 * 100) = 90.0
     assert.equal(cUltra.fiveHour.estimatedRemainingPct, 90);
     assert.equal(cUltra.fiveHour.estimatedUsedPct, 10);
 
@@ -1835,8 +1835,9 @@ test("v3.1: desktopPetEnabled toggle, planTier estimatedRemainingPct, batch cali
     const cU5 = u5Pools.find((p) => p.id === "claudeGpt");
     assert.equal(gU5.fiveHour.estimatedBudgetUsd, 200);
     assert.equal(gU5.fiveHour.estimatedRemainingPct, 95);
-    assert.equal(cU5.fiveHour.estimatedBudgetUsd, 52);
-    assert.equal(cU5.fiveHour.estimatedRemainingPct, 71.2);
+    assert.equal(cU5.fiveHour.estimatedBudgetUsd, 17);
+    // 100 - (5 / 17 * 100) = 70.588 -> 70.6
+    assert.equal(cU5.fiveHour.estimatedRemainingPct, 70.6);
 
     // Switch planTier only -> "pro"
     calibrateQuota({ planTier: "pro" }, { configDir: fx.configDir, nowMs });
@@ -1850,8 +1851,8 @@ test("v3.1: desktopPetEnabled toggle, planTier estimatedRemainingPct, batch cali
     // 100 - (10 / 40 * 100) = 75.0
     assert.equal(gPro.fiveHour.estimatedRemainingPct, 75);
     assert.equal(gPro.fiveHour.estimatedUsedPct, 25);
-    assert.equal(cPro.fiveHour.estimatedBudgetUsd, 12);
-    // 100 - (15 / 12 * 100) = -25 -> clamped to 0
+    assert.equal(cPro.fiveHour.estimatedBudgetUsd, 4);
+    // 100 - (5 / 4 * 100) = -25 -> clamped to 0
     assert.equal(cPro.fiveHour.estimatedRemainingPct, 0);
 
     // computePetState pill exposes estimatedFiveHourRemainingPct & estimatedWeeklyRemainingPct
@@ -1905,10 +1906,10 @@ test("v3.1: desktopPetEnabled toggle, planTier estimatedRemainingPct, batch cali
     assert.equal(gCal.weekly.resetInText, "4d 12h");
     assert.equal(cCal.sourceMode, "calibrated");
     assert.equal(cCal.fiveHour.remainingPct, 55);
-    assert.equal(cCal.fiveHour.budgetUsd, 150);
+    assert.equal(cCal.fiveHour.budgetUsd, 50);
     assert.equal(cCal.fiveHour.resetInText, "1h 30m");
     assert.equal(cCal.weekly.remainingPct, 90);
-    assert.equal(cCal.weekly.budgetUsd, 300);
+    assert.equal(cCal.weekly.budgetUsd, 100);
     assert.equal(cCal.weekly.resetInText, "6d 0h");
 
     // Switching planTier refreshes non-custom calibrated budgetUsd automatically
@@ -1916,8 +1917,8 @@ test("v3.1: desktopPetEnabled toggle, planTier estimatedRemainingPct, batch cali
     const calProPools = computeQuotaPools(turns, { configDir: fx.configDir, nowMs });
     assert.equal(calProPools.find((p) => p.id === "gemini").fiveHour.budgetUsd, 40);
     assert.equal(calProPools.find((p) => p.id === "gemini").weekly.budgetUsd, 160);
-    assert.equal(calProPools.find((p) => p.id === "claudeGpt").fiveHour.budgetUsd, 12);
-    assert.equal(calProPools.find((p) => p.id === "claudeGpt").weekly.budgetUsd, 25);
+    assert.equal(calProPools.find((p) => p.id === "claudeGpt").fiveHour.budgetUsd, 4);
+    assert.equal(calProPools.find((p) => p.id === "claudeGpt").weekly.budgetUsd, 8);
 
     // Restore ultra5x + test two-point self-learning and <3% / post-reset guards
     const learnFx = createTempFixture();
@@ -2384,9 +2385,10 @@ test("v3.2: model catalog, pricing coverage, and kpi/model cacheSavedUsd accurac
   assert.equal(resolveModelInfo("gemini-3.8-flash-n").displayName, "Gemini 3.8 Flash");
   assert.equal(resolveModelInfo("gemini-flash-worker-agy").displayName, "Gemini Flash Worker (AGY)");
   assert.equal(resolveModelInfo("claude-opus-4-6-thinking").displayName, "Claude Opus 4.6 (Thinking)");
-  assert.equal(resolveModelInfo("claude-opus-4-6-thinking").contextWindow, 200_000);
+  assert.equal(resolveModelInfo("claude-opus-4-6-thinking").contextWindow, 1_000_000);
   assert.equal(resolveModelInfo("claude-sonnet-4-6").displayName, "Claude Sonnet 4.6");
-  assert.equal(resolveModelInfo("claude-sonnet-4-6").contextWindow, 200_000);
+  assert.equal(resolveModelInfo("claude-sonnet-4-6").contextWindow, 1_000_000);
+  assert.equal(resolveModelInfo("claude-opus-5-5-high").contextWindow, 1_000_000);
   assert.equal(resolveModelInfo("gemini-pro-orchestrator-neon").displayName, "Orchestrator (Neon)");
   assert.equal(resolveModelInfo("gemini-pro-orchestrator-argon").displayName, "Orchestrator (Argon)");
   assert.equal(resolveModelInfo("gpt-oss-120b-medium").displayName, "GPT-OSS 120B (Medium)");
@@ -2582,14 +2584,14 @@ test("v3.2: Interval Union activeDurationSec, date-scoped timing, contextWindow 
     assert.ok(ovShanghai.insights.agentSplit.subagentCostUsd > 0);
     assert.ok(ovShanghai.kpi.cacheSavedUsd > 0);
 
-    // Context Window Dead-Code Fix: Claude session with ctxLimit=0 uses 200,000 (50.0% for 100K used), NOT 512,000!
+    // Context Window Dead-Code Fix: Claude Opus 5.5 session with ctxLimit=0 uses 1,000,000 (10.0% for 100K used), NOT 512,000!
     const sessClaude = computeAnalytics(
       { view: "session", session: rootClaudeId },
       { snapshot: snapUtc, timeZone: "Asia/Shanghai", nowMs, pools: [] }
     );
-    assert.equal(sessClaude.session.contextLimit, 200_000);
+    assert.equal(sessClaude.session.contextLimit, 1_000_000);
     assert.equal(sessClaude.session.contextUsed, 100_000);
-    assert.equal(sessClaude.session.contextPct, 50);
+    assert.equal(sessClaude.session.contextPct, 10);
 
     // Incremental SQLite append without clearing cache + fast refreshTelemetryCache()
     await new Promise((r) => setTimeout(r, 20));
@@ -4732,5 +4734,223 @@ test("v3.3.1: CLI server isolates configDir via GEMIPULSE_CONFIG_DIR and --confi
   } finally {
     fxEnv.cleanup();
     fxCli.cleanup();
+  }
+});
+
+test("v3.3.1+: Claude Opus 5.5 pricing/quota calibration, pool isolation, stepModel filtering, and subagent context attribution", () => {
+  const fx = createTempFixture();
+  try {
+    // 1. Claude Opus 5.5 uses $5/$25/$0.50 pricing & family fallbacks are always priced
+    const opus55 = estimateCallCost({
+      model: "claude-opus-5-5-high",
+      inputTokens: 423_762,
+      cacheReadTokens: 28_380_086,
+      outputTokens: 92_849,
+    });
+    assert.equal(opus55.priced, true);
+    assert.ok(Math.abs(opus55.costUsd - 18.630078) < 1e-4, `Expected ~$18.63, got ${opus55.costUsd}`);
+    assert.equal(estimateCallCost({ model: "claude-opus-4-7", inputTokens: 1_000_000 }).costUsd, 5.0);
+    assert.equal(estimateCallCost({ model: "claude-haiku-4-5", inputTokens: 1_000_000 }).costUsd, 1.0);
+    assert.equal(estimateCallCost({ model: "claude-opus-future-preview", inputTokens: 1_000_000 }).priced, true);
+
+    // 2. Legacy Claude default budgets (150/300, 52/105) auto-migrate cleanly while custom budgets stick
+    fs.writeFileSync(
+      path.join(fx.configDir, "quota_config.json"),
+      JSON.stringify({
+        version: 1,
+        planTier: "ultra",
+        pools: {
+          claudeGpt: {
+            mode: "calibrated",
+            fiveHour: { budgetUsd: 150, customBudgetUsd: false, remainingPct: 100, anchorAt: "2026-11-26T10:00:00.000Z", resetAt: "2026-11-26T15:00:00.000Z" },
+            weekly: { budgetUsd: 300, customBudgetUsd: false, remainingPct: 0, anchorAt: "2026-11-26T10:00:00.000Z", resetAt: "2026-12-01T06:00:00.000Z" },
+          },
+        },
+      }),
+      "utf8"
+    );
+    const migrated = loadQuotaConfig(fx.configDir);
+    assert.equal(migrated.pools.claudeGpt.fiveHour.budgetUsd, 50);
+    assert.equal(migrated.pools.claudeGpt.weekly.budgetUsd, 100);
+
+    // 3. Fresh 100% calibration (0 turns since anchor) does not inherit pre-anchor burn rate
+    const nowMs = Date.parse("2026-11-26T11:30:00.000Z");
+    const preAnchorClaudeTurns = [
+      {
+        model: "claude-opus-5-5-high",
+        createdAtMs: Date.parse("2026-11-26T09:00:00.000Z"),
+        inputTokens: 1_000_000,
+        cacheReadTokens: 0,
+        outputTokens: 0,
+        totalTokens: 1_000_000,
+        costUsd: 5.0,
+      },
+    ];
+    const poolsAfterSwitch = computeQuotaPools(preAnchorClaudeTurns, { configDir: fx.configDir, nowMs });
+    const cSwitch = poolsAfterSwitch.find((p) => p.id === "claudeGpt");
+    assert.equal(cSwitch.burnRateUsdPerHour, 0);
+    assert.equal(cSwitch.estExhaustHours, null);
+    assert.equal(cSwitch.willExhaustBeforeReset, false);
+
+    // 4. Pool=claudeGpt isolation + subagent DB context attribution + server-side stepModel past 500 recent Gemini turns
+    const rootId = "a0000000-0000-4000-8000-000000000001";
+    const claudeSubId = "a0000000-0000-4000-8000-000000000002";
+    createSummariesDb(fx.dbPath, [
+      {
+        conversation_id: rootId,
+        title: "Mixed Swarm Root",
+        step_count: 600,
+        last_modified_time: "2026-11-26 11:25:00+00:00",
+        status: "CASCADE_RUN_STATUS_IDLE",
+        workspace_uris: '["file:///workspace/gemipulse"]',
+      },
+      {
+        conversation_id: claudeSubId,
+        title: "",
+        step_count: 10,
+        last_modified_time: "2026-11-26 06:30:00+00:00",
+        status: "CASCADE_RUN_STATUS_IDLE",
+        agent_name: "opus-auditor",
+        parent_conversation_id: rootId,
+        nesting_depth: 1,
+        workspace_uris: '["file:///workspace/gemipulse"]',
+      },
+    ]);
+
+    // Build SQLite helper with ctx[3] breakdown and optional u[9] thinking split
+    function writeFixtureConvDb(dbFile, calls, ctxSections) {
+      fs.mkdirSync(path.dirname(dbFile), { recursive: true });
+      const db = new DatabaseSync(dbFile);
+      db.exec("CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB)");
+      db.exec("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB)");
+      const ctx3Buf = Buffer.concat(
+        ctxSections.map((sec) => {
+          const parts = [
+            pbFieldBytes(1, sec.name),
+            pbFieldVarint(2, sec.typeId),
+            pbFieldVarint(4, sec.tokens),
+          ];
+          for (const ch of sec.children || []) {
+            parts.push(
+              pbFieldBytes(
+                5,
+                Buffer.concat([pbFieldBytes(1, ch.label), pbFieldVarint(3, ch.tokens)])
+              )
+            );
+          }
+          return pbFieldBytes(1, Buffer.concat(parts));
+        })
+      );
+      const insGm = db.prepare("INSERT INTO gen_metadata (idx, data) VALUES (?, ?)");
+      const insStep = db.prepare("INSERT INTO steps (idx, step_type, metadata) VALUES (?, 15, ?)");
+      calls.forEach((c, idx) => {
+        const usageParts = [
+          pbFieldVarint(2, c.inputTokens),
+          pbFieldVarint(3, c.outputTokens),
+          pbFieldVarint(5, c.cacheReadTokens),
+          pbFieldVarint(10, c.textOutputTokens),
+        ];
+        if (!c.omitThinkingField) {
+          usageParts.push(pbFieldVarint(9, c.thinkingTokens || 0));
+        }
+        const ctxInner = Buffer.concat([
+          pbFieldVarint(1, c.ctxUsed),
+          pbFieldBytes(3, ctx3Buf),
+          pbFieldVarint(4, c.ctxCap),
+        ]);
+        const meta = Buffer.concat([
+          pbFieldBytes(4, Buffer.concat(usageParts)),
+          pbFieldBytes(9, pbFieldBytes(10, ctxInner)),
+          pbFieldBytes(19, c.model),
+        ]);
+        insGm.run(idx, Buffer.concat([pbFieldBytes(1, meta), pbFieldBytes(4, `${c.model}-${idx}`)]));
+        insStep.run(idx, encodeStep15Timestamp(1, Math.floor(c.tsMs / 1000)));
+      });
+      db.close();
+    }
+
+    // Build 510 newer Gemini turns on rootId (so Claude subagent falls outside the latest-500 window)
+    const gemCalls = [];
+    for (let i = 0; i < 510; i++) {
+      gemCalls.push({
+        model: "gemini-4-hydrogen",
+        inputTokens: 1000,
+        outputTokens: 100,
+        cacheReadTokens: 10000,
+        thinkingTokens: 40,
+        textOutputTokens: 60,
+        ctxUsed: 50_000,
+        ctxCap: 512_000,
+        tsMs: Date.parse("2026-11-26T08:00:00.000Z") + i * 1000,
+      });
+    }
+    writeFixtureConvDb(
+      path.join(fx.antigravityDir, "conversations", `${rootId}.db`),
+      gemCalls,
+      [
+        { name: "System Prompt", typeId: 1, tokens: 10_000 },
+        { name: "Chat Messages", typeId: 7, tokens: 40_000, children: [{ label: "1: USER_INPUT", tokens: 40_000 }] },
+      ]
+    );
+
+    // Build 3 older Claude turns on subagent (no u[9] thinking split, ctxCap=840_000, ctxUsed=260_000)
+    const claudeCalls = [0, 1, 2].map((i) => ({
+      model: "claude-opus-5-5-high",
+      inputTokens: 10_000,
+      outputTokens: 500,
+      cacheReadTokens: 250_000,
+      omitThinkingField: true,
+      textOutputTokens: 500,
+      ctxUsed: 260_000,
+      ctxCap: 840_000,
+      tsMs: Date.parse("2026-11-26T06:20:00.000Z") + i * 5000,
+    }));
+    writeFixtureConvDb(
+      path.join(fx.antigravityDir, "conversations", `${claudeSubId}.db`),
+      claudeCalls,
+      [
+        { name: "System Prompt", typeId: 1, tokens: 60_000 },
+        { name: "Chat Messages", typeId: 7, tokens: 200_000, children: [{ label: "1: PLANNER_RESPONSE", tokens: 200_000 }] },
+      ]
+    );
+
+    clearTelemetryCache();
+    const snap = loadTelemetrySnapshot({ antigravityDir: fx.antigravityDir, dbPath: fx.dbPath, brainDir: fx.brainDir, configDir: fx.configDir, timeZone: "Asia/Shanghai", nowMs });
+    const anAll = computeAnalytics({ view: "overview", range: "today" }, { snapshot: snap, timeZone: "Asia/Shanghai", nowMs, pools: [] });
+    // Without stepModel, latest 500 are all Gemini (with hasThinkingSplit === true)
+    assert.equal(anAll.stepDetails.length, 500);
+    assert.equal(anAll.stepDetails.filter((s) => s.model === "claude-opus-5-5-high").length, 0);
+    assert.equal(anAll.stepDetails[0].hasThinkingSplit, true);
+
+    // With stepModel=claude-opus-5-5-high, backend filters BEFORE 500-row cap -> all 3 Claude turns appear with hasThinkingSplit === false!
+    const anClaudeStep = computeAnalytics(
+      { view: "overview", range: "today", stepModel: "claude-opus-5-5-high" },
+      { snapshot: snap, timeZone: "Asia/Shanghai", nowMs, pools: [] }
+    );
+    assert.equal(anClaudeStep.stepDetails.length, 3);
+    assert.equal(anClaudeStep.stepDetailsTotal, 3);
+    assert.equal(anClaudeStep.stepDetails[0].model, "claude-opus-5-5-high");
+    assert.equal(anClaudeStep.stepDetails[0].hasThinkingSplit, false);
+
+    // With pool=claudeGpt, todayCostUsd / dailySeries / daily7d / tokenComposition / sessionCards all stay strictly Claude!
+    const anClaudePool = computeAnalytics(
+      { view: "overview", range: "today", pool: "claudeGpt" },
+      { snapshot: snap, timeZone: "Asia/Shanghai", nowMs, pools: [] }
+    );
+    assert.equal(anClaudePool.kpi.totalTurns, 3);
+    assert.ok(Math.abs(anClaudePool.kpi.todayCostUsd - anClaudePool.kpi.estimatedCostUsd) < 1e-6);
+    assert.ok(Math.abs(anClaudePool.kpi.last30dCostUsd - anClaudePool.kpi.estimatedCostUsd) < 1e-6);
+    const dailySeriesTokens = anClaudePool.insights.dailySeries.reduce((a, b) => a + b.totalTokens, 0);
+    assert.equal(dailySeriesTokens, anClaudePool.kpi.totalTokens);
+    const daily7dTokens = anClaudePool.insights.daily7d.reduce((a, b) => a + b.totalTokens, 0);
+    assert.equal(daily7dTokens, anClaudePool.kpi.totalTokens);
+    // Token composition & session card must read Claude subagent DB (260k/840k), NOT Gemini root DB (50k/512k)!
+    assert.equal(anClaudePool.insights.tokenComposition.contextTotal, 260_000);
+    assert.equal(anClaudePool.insights.sessionCards.length, 1);
+    assert.equal(anClaudePool.insights.sessionCards[0].contextUsed, 260_000);
+    assert.equal(anClaudePool.insights.sessionCards[0].contextLimit, 840_000);
+    assert.equal(anClaudePool.insights.sessionCards[0].drillConversationId, claudeSubId);
+  } finally {
+    fx.cleanup();
   }
 });

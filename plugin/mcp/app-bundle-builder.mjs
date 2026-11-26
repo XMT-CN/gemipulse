@@ -389,13 +389,13 @@ function createMcpBridgeShim(embeddedPetsData) {
           reqPageSize === 10 &&
           (reqView !== 'model' || d.model === reqModel) &&
           (reqView !== 'session' || d.session?.conversationId === (p.get('session') || ''));
-        if (match && !p.get('tool') && !p.get('workspace') && !p.get('skill') && !p.get('command') && !p.get('q') && (Number(p.get('page') || 1) === 1)) {
+        if (match && !p.get('tool') && !p.get('workspace') && !p.get('skill') && !p.get('command') && !p.get('stepModel') && !p.get('q') && (Number(p.get('page') || 1) === 1)) {
           cachedResult = null;
           return jsonRes(d);
         }
       }
       const args = { view: reqView, range: reqRange };
-      for (const k of ['model', 'session', 'from', 'to', 'day', 'workspace', 'skill', 'command', 'pool', 'clientSource', 'q', 'sort', 'tab', 'tool']) {
+      for (const k of ['model', 'session', 'from', 'to', 'day', 'workspace', 'skill', 'command', 'pool', 'stepModel', 'clientSource', 'q', 'sort', 'tab', 'tool']) {
         const v = p.get(k);
         if (v) args[k] = v;
       }
