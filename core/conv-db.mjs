@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { pathToFileURL } from "node:url";
 import { resolveModelInfo } from "./model-catalog.mjs";
 
 const DEFAULT_ANTIGRAVITY_DIR = path.join(os.homedir(), ".gemini", "antigravity");
@@ -26,6 +27,17 @@ const MAX_VALID_MS = Date.UTC(2100, 0, 1);
 
 const MAX_CACHE_SIZE = 1024;
 const convDbCache = new Map();
+const dbStatusByPath = new Map();
+let lastDbError = null;
+let lastCacheDate = getLocalYmd();
+
+export function getLocalYmd(nowMs = Date.now()) {
+  const dt = new Date(nowMs);
+  const y = dt.getFullYear();
+  const m = String(dt.getMonth() + 1).padStart(2, "0");
+  const d = String(dt.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
 
 function statSafe(targetPath) {
   try {
@@ -37,6 +49,9 @@ function statSafe(targetPath) {
 
 export function clearConvDbCache() {
   convDbCache.clear();
+  dbStatusByPath.clear();
+  lastDbError = null;
+  lastCacheDate = getLocalYmd();
 }
 
 /**
@@ -46,8 +61,28 @@ export function pruneConvDbCache() {
   for (const dbPath of [...convDbCache.keys()]) {
     if (!statSafe(dbPath)) {
       convDbCache.delete(dbPath);
+      dbStatusByPath.delete(dbPath);
     }
   }
+}
+
+export function getConvDbHealth() {
+  let openedNormal = 0;
+  let openedImmutableFallback = 0;
+  let failedDbs = 0;
+  for (const status of dbStatusByPath.values()) {
+    if (status === "normal") openedNormal += 1;
+    else if (status === "immutable") openedImmutableFallback += 1;
+    else if (status === "failed") failedDbs += 1;
+  }
+  return {
+    totalDbs: dbStatusByPath.size,
+    openedNormal,
+    openedImmutableFallback,
+    failedDbs,
+    lastError: lastDbError ? { ...lastDbError } : null,
+    cacheDate: getLocalYmd(),
+  };
 }
 
 function setLruCache(key, value) {
@@ -674,10 +709,28 @@ function queryConvDbIncremental(db, prevAcc, fallbackMtimeMs) {
   return { acc, parsed: finalizeAccumulator(acc, fallbackMtimeMs) };
 }
 
+function isRetryableSqliteOpenOrLockError(err) {
+  if (!err) return false;
+  const hay = `${err.code || ""} ${err.errstr || ""} ${err.message || ""}`;
+  return /SQLITE_BUSY|SQLITE_LOCKED|SQLITE_CANTOPEN|SQLITE_READONLY|SQLITE_IOERR|database is locked|database is busy|unable to open|readonly database|disk I\/O error/i.test(
+    hay
+  );
+}
+
 function readConvDbEntry(dbPath) {
   if (typeof dbPath !== "string" || !dbPath.trim()) return null;
   const st = statSafe(dbPath);
   if (!st || !st.isFile()) return null;
+
+  const today = getLocalYmd();
+  if (today !== lastCacheDate) {
+    for (const [k, v] of convDbCache.entries()) {
+      if (v?.cachedDate !== today) {
+        convDbCache.delete(k);
+      }
+    }
+    lastCacheDate = today;
+  }
 
   const fallbackMtimeMs = Math.round(st.mtimeMs || Date.now());
   const rawBirth = Number(st.birthtimeMs);
@@ -694,20 +747,61 @@ function readConvDbEntry(dbPath) {
   const walSize = walSt ? walSt.size : 0;
   const sig = `${birthtimeMs}:${st.mtimeMs}:${st.size}:${walMtimeMs}:${walSize}`;
   const cached = convDbCache.get(dbPath);
-  if (cached && cached.sig === sig) {
+  if (cached && cached.sig === sig && cached.cachedDate === today) {
     setLruCache(dbPath, cached);
     return cached.data;
   }
+  if (cached && cached.cachedDate !== today) {
+    convDbCache.delete(dbPath);
+  }
 
+  const fileUriBase = pathToFileURL(path.resolve(dbPath)).href;
   let db = null;
   let result = null;
+  let openMode = "normal";
+
   try {
-    db = new DatabaseSync(dbPath, { readOnly: true });
-    result = cached?.acc
-      ? queryConvDbIncremental(db, cached.acc, fallbackMtimeMs)
-      : queryConvDbFull(db, fallbackMtimeMs);
-  } catch {
-    return cached?.data || null;
+    db = new DatabaseSync(`${fileUriBase}?mode=ro`, { readOnly: true });
+    db.exec("PRAGMA busy_timeout = 3000;");
+    result =
+      cached?.acc && cached?.cachedDate === today
+        ? queryConvDbIncremental(db, cached.acc, fallbackMtimeMs)
+        : queryConvDbFull(db, fallbackMtimeMs);
+  } catch (err) {
+    if (db) {
+      try {
+        db.close();
+      } catch {
+        // ignore
+      }
+      db = null;
+    }
+
+    if (isRetryableSqliteOpenOrLockError(err)) {
+      try {
+        openMode = "immutable";
+        db = new DatabaseSync(`${fileUriBase}?mode=ro&immutable=1`, { readOnly: true });
+        result = queryConvDbFull(db, fallbackMtimeMs);
+      } catch (immErr) {
+        dbStatusByPath.set(dbPath, "failed");
+        lastDbError = {
+          dbPath,
+          code: String(immErr?.code || err?.code || ""),
+          message: String(immErr?.message || immErr || err?.message || err),
+          at: new Date().toISOString(),
+        };
+        return cached?.data || null;
+      }
+    } else {
+      dbStatusByPath.set(dbPath, "failed");
+      lastDbError = {
+        dbPath,
+        code: String(err?.code || ""),
+        message: String(err?.message || err),
+        at: new Date().toISOString(),
+      };
+      return cached?.data || null;
+    }
   } finally {
     if (db) {
       try {
@@ -718,6 +812,8 @@ function readConvDbEntry(dbPath) {
     }
   }
 
+  dbStatusByPath.set(dbPath, openMode);
+
   const convId = path.basename(dbPath, ".db");
   const entry = {
     conversationId: convId,
@@ -727,7 +823,7 @@ function readConvDbEntry(dbPath) {
     ...result.parsed,
   };
 
-  setLruCache(dbPath, { sig, acc: result.acc, data: entry });
+  setLruCache(dbPath, { sig, cachedDate: today, openMode, acc: result.acc, data: entry });
   return entry;
 }
 

@@ -901,3 +901,348 @@ body.is-suspended *::after {
   background: rgba(22, 163, 74, 0.1);
   border-color: rgba(22, 163, 74, 0.25);
 }
+
+/* --- P2-A Hover Readonly Mini-HUD (strictly pointer-events: none) --- */
+.pet-hover-hud {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 6px);
+  z-index: 11;
+  min-width: 176px;
+  max-width: 248px;
+  padding: 5px 10px;
+  border-radius: 11px;
+  background: var(--bubble-bg, rgba(15, 20, 32, 0.92));
+  border: 1px solid var(--bubble-border, rgba(255, 255, 255, 0.16));
+  box-shadow: var(--bubble-shadow, 0 8px 20px rgba(0, 0, 0, 0.44), 0 0 0 0.5px rgba(255, 255, 255, 0.06) inset);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  color: var(--text-primary);
+  pointer-events: none !important;
+  user-select: none;
+  -webkit-user-select: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  transform: translate3d(calc(-50% + var(--hover-hud-shift-x, 0px)), 0, 0);
+  transition: opacity 150ms ease, transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  white-space: nowrap;
+}
+
+body.has-control-bar .pet-hover-hud {
+  bottom: calc(100% + 36px);
+}
+
+body.is-edge-peeking .pet-hover-hud,
+body.is-window-dragging .pet-hover-hud,
+.pet-hover-hud.hidden {
+  display: none !important;
+}
+
+.pet-hover-hud.has-alert {
+  border-color: rgba(245, 158, 11, 0.52);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.44), 0 0 12px rgba(245, 158, 11, 0.2);
+}
+
+.hover-hud-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 10.5px;
+  line-height: 1.25;
+}
+
+.hover-hud-tps {
+  font-weight: 600;
+  color: var(--cyan, #38bdf8);
+}
+
+.hover-hud-tps.is-idle {
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.hover-hud-trust {
+  font-size: 9px;
+  font-weight: 600;
+  color: var(--text-muted);
+  padding: 0 5px;
+  height: 14px;
+  line-height: 14px;
+  border-radius: 999px;
+  background: var(--card-inset, rgba(255, 255, 255, 0.06));
+  border: 1px solid var(--border-soft, rgba(255, 255, 255, 0.1));
+}
+
+.hover-hud-trust.is-alert {
+  color: #fbbf24;
+  background: rgba(245, 158, 11, 0.15);
+  border-color: rgba(245, 158, 11, 0.38);
+}
+
+.hover-hud-bottom {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  font-size: 10.5px;
+  line-height: 1.25;
+  color: var(--text-primary);
+}
+
+.hover-hud-metric {
+  font-weight: 600;
+}
+
+.hover-hud-metric.warn {
+  color: var(--amber, #f59e0b);
+}
+
+.hover-hud-metric.danger {
+  color: var(--rose, #f43f5e);
+}
+
+.hover-hud-sep {
+  color: var(--text-dim, #64748b);
+}
+
+.hover-hud-reset {
+  color: var(--cyan, #38bdf8);
+  font-weight: 500;
+}
+
+/* --- P2-A Popover Live Summary, Runway, 1-Click Calibration & Alerts --- */
+.popover-live-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  margin-bottom: 8px;
+  border-radius: 8px;
+  background: var(--card-inset, rgba(255, 255, 255, 0.04));
+  border: 1px solid var(--border-soft, rgba(255, 255, 255, 0.08));
+  font-size: 10.5px;
+  line-height: 1.3;
+}
+
+.popover-ws {
+  color: var(--text-secondary);
+  font-weight: 500;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.popover-live-metrics {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.popover-live-sep {
+  color: var(--text-dim);
+}
+
+.popover-tps {
+  color: var(--cyan, #38bdf8);
+  font-weight: 600;
+}
+
+.popover-tps.is-idle {
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.popover-alert-banner {
+  margin-bottom: 8px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1.35;
+  color: #fde68a;
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.34);
+}
+
+.popover-alert-banner.is-danger {
+  color: #fecdd3;
+  background: rgba(244, 63, 94, 0.14);
+  border-color: rgba(244, 63, 94, 0.36);
+}
+
+.pool-section.has-alert {
+  padding: 5px 6px;
+  margin: -2px -6px;
+  border-radius: 8px;
+  background: rgba(245, 158, 11, 0.07);
+  border: 1px solid rgba(245, 158, 11, 0.24);
+}
+
+.quota-runway-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 10px;
+  line-height: 1.3;
+  color: var(--text-muted);
+  padding-left: 26px;
+}
+
+.quota-runway-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-secondary);
+}
+
+.quota-runway-pill.is-burning {
+  color: #fbbf24;
+  font-weight: 500;
+}
+
+.quick-cal-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  padding-top: 7px;
+  border-top: 1px solid var(--border-soft);
+}
+
+.quick-paste-btn {
+  flex: 1;
+  height: 25px;
+  font-size: 10.5px;
+}
+
+.quick-paste-status {
+  font-size: 10px;
+  color: var(--green);
+  white-space: nowrap;
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.quick-paste-status:empty {
+  display: none;
+}
+
+.quick-paste-status.error {
+  color: var(--rose);
+}
+
+.cal-paste-wrap {
+  margin-bottom: 2px;
+}
+
+.cal-paste-input {
+  width: 100%;
+  min-height: 40px;
+  max-height: 76px;
+  resize: vertical;
+  background: rgba(255, 255, 255, 0.055);
+  border: 1px dashed rgba(99, 102, 241, 0.45);
+  border-radius: 7px;
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+  line-height: 1.35;
+  padding: 5px 7px;
+  outline: none;
+}
+
+.cal-paste-input:focus {
+  border-style: solid;
+  border-color: rgba(99, 102, 241, 0.85);
+}
+
+/* --- P2-A Synced Privacy Blur --- */
+.gp-privacy-blur .gp-sensitive {
+  filter: blur(5px);
+  transition: filter 160ms ease;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* --- P2-B Hysteresis Alert Pulse Indicator --- */
+.pet-alert-indicator {
+  position: absolute;
+  left: 14px;
+  top: 14px;
+  z-index: 6;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--amber, #f59e0b);
+  border: 1.5px solid rgba(255, 255, 255, 0.85);
+  box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.65);
+  pointer-events: none !important;
+  animation: gpAlertPulse 2.1s ease-out infinite;
+}
+
+.pet-alert-indicator.is-danger {
+  background: var(--rose, #f43f5e);
+  box-shadow: 0 0 0 0 rgba(244, 63, 94, 0.68);
+}
+
+body.is-edge-peeking .pet-alert-indicator,
+.pet-alert-indicator.hidden {
+  display: none !important;
+}
+
+.quota-pill.has-alert {
+  border-color: rgba(245, 158, 11, 0.55);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45), 0 0 12px rgba(245, 158, 11, 0.22);
+}
+
+@keyframes gpAlertPulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.68);
+    transform: scale(1);
+  }
+  70% {
+    box-shadow: 0 0 0 8px rgba(245, 158, 11, 0);
+    transform: scale(1.06);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(245, 158, 11, 0);
+    transform: scale(1);
+  }
+}
+
+/* Light mode additions */
+[data-theme="light"] .pet-hover-hud {
+  --bubble-bg: rgba(255, 255, 255, 0.96);
+  --bubble-border: rgba(15, 23, 42, 0.14);
+  --bubble-shadow: 0 8px 22px rgba(15, 23, 42, 0.14), 0 0 0 0.5px rgba(255, 255, 255, 0.85) inset;
+}
+
+[data-theme="light"] .popover-alert-banner {
+  color: #92400e;
+  background: rgba(245, 158, 11, 0.12);
+  border-color: rgba(217, 119, 6, 0.32);
+}
+
+[data-theme="light"] .popover-alert-banner.is-danger {
+  color: #be123c;
+  background: rgba(244, 63, 94, 0.1);
+  border-color: rgba(225, 29, 72, 0.3);
+}
+
+[data-theme="light"] .quota-runway-pill.is-burning {
+  color: #b45309;
+}
+
+[data-theme="light"] .cal-paste-input {
+  background: rgba(15, 23, 42, 0.035);
+  border-color: rgba(79, 70, 229, 0.42);
+}

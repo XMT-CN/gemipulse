@@ -253,6 +253,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
     // Pet Settings & Smooth Velocity-Coupled Roam state
     private var petScale: CGFloat = 1.0
+    private var petOpacity: CGFloat = 1.0
+    private var privacyBlur = false
     private var activePetId: String = "gemini-neko-tan"
     private var themeMode: String = "system"
     private var availablePets: [(id: String, name: String)] = [
@@ -633,6 +635,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         let isInsideStage = stageRect.insetBy(dx: -2, dy: -2).contains(mouse)
         if isInsideStage != cursorWasInsidePet {
             cursorWasInsidePet = isInsideStage
+            if isPetLoaded && !petPanel.isPopoverExpanded && edgePeekSide == nil {
+                let flag = isInsideStage ? "true" : "false"
+                petWebView.evaluateJavaScript("window.__agyNativeStageHover?.(\(flag))", completionHandler: nil)
+            }
             if isInsideStage && edgePeekSide == nil {
                 if isApproachingEdgePeek {
                     cancelEdgePeekApproach()
@@ -731,6 +737,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         return submenu
     }
 
+    private func buildOpacitySubmenu() -> NSMenu {
+        let submenu = NSMenu()
+        let options: [(value: Double, title: String)] = [
+            (1.0, "100%"),
+            (0.85, "85%"),
+            (0.70, "70%"),
+            (0.50, "50%")
+        ]
+        for opt in options {
+            let item = NSMenuItem(title: opt.title, action: #selector(handleSelectOpacity(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = NSNumber(value: opt.value)
+            item.state = abs(Double(petOpacity) - opt.value) < 0.03 ? .on : .off
+            submenu.addItem(item)
+        }
+        return submenu
+    }
+
     private func buildSharedActionItems(into menu: NSMenu, includeConfigDir: Bool) {
         menu.addItem(makeMenuItem("打开 GemiPulse", action: #selector(handleOpenOverview)))
         menu.addItem(makeMenuItem("投喂香蕉星糖", action: #selector(handleFeedTreat)))
@@ -747,7 +771,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         themeItem.submenu = buildThemeSubmenu()
         menu.addItem(themeItem)
 
+        let opacityItem = NSMenuItem(title: "星灵透明度", action: nil, keyEquivalent: "")
+        opacityItem.submenu = buildOpacitySubmenu()
+        menu.addItem(opacityItem)
+
         menu.addItem(.separator())
+
+        let blurItem = makeMenuItem("隐私打码模式", action: #selector(handleTogglePrivacyBlur))
+        blurItem.state = privacyBlur ? .on : .off
+        menu.addItem(blurItem)
 
         let roamItem = makeMenuItem("桌面漫步", action: #selector(handleToggleRoam))
         roamItem.state = roamEnabled ? .on : .off
@@ -807,6 +839,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         petPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         petPanel.isOpaque = false
         petPanel.backgroundColor = .clear
+        petPanel.alphaValue = petOpacity
         petPanel.hasShadow = false
         petPanel.hidesOnDeactivate = false
         petPanel.isFloatingPanel = true
@@ -1418,6 +1451,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         let petURL = urlWithToken(baseURL.appendingPathComponent("pet.html"))
         petWebView.load(URLRequest(url: petURL))
         fetchPetCatalogFromServer()
+        fetchPetSettingsFromServer()
 
         if let target = pendingModalTarget {
             loadModalURL(baseURL: baseURL, view: target.view, model: target.model, subview: target.subview)
@@ -1836,6 +1870,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         }
         if let roam = settings["roamEnabled"] as? Bool {
             setRoamEnabled(roam)
+        }
+        if let blur = settings["privacyBlur"] as? Bool {
+            privacyBlur = blur
+        }
+        if let opacityNum = settings["opacity"] as? NSNumber {
+            let nextOpacity = clampedOpacity(opacityNum.doubleValue)
+            if abs(nextOpacity - petOpacity) > 0.005 || abs((petPanel?.alphaValue ?? 1.0) - nextOpacity) > 0.005 {
+                setPetOpacity(nextOpacity, animated: true)
+            }
         }
         refreshTrayMenu()
     }
@@ -2451,6 +2494,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
     // MARK: - Server API Sync
 
+    private func clampedOpacity(_ value: Double) -> CGFloat {
+        guard value.isFinite else { return 1.0 }
+        return max(0.35, min(1.0, CGFloat(value)))
+    }
+
+    private func setPetOpacity(_ nextOpacity: CGFloat, animated: Bool = true) {
+        let clamped = max(0.35, min(1.0, nextOpacity))
+        petOpacity = clamped
+        guard let panel = petPanel else { return }
+        if animated && abs(panel.alphaValue - clamped) > 0.005 {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.18
+                panel.animator().alphaValue = clamped
+            }
+        } else {
+            panel.alphaValue = clamped
+        }
+        refreshTrayMenu()
+    }
+
+    private func fetchPetSettingsFromServer() {
+        guard let baseURL = serverBaseURL else { return }
+        let url = urlWithToken(baseURL.appendingPathComponent("api/pet-settings"))
+        let request = authorizedRequest(url: url, method: "GET")
+        URLSession.shared.dataTask(with: request) { [weak self] data, _, _ in
+            guard let data,
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let settings = obj["settings"] as? [String: Any] else {
+                return
+            }
+            Task { @MainActor in
+                self?.applyNativePetSettings(settings)
+            }
+        }.resume()
+    }
+
     private func fetchPetCatalogFromServer() {
         guard let baseURL = serverBaseURL else { return }
         let url = urlWithToken(baseURL.appendingPathComponent("api/pets"))
@@ -2656,6 +2735,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         postPetSettingsUpdate(["roamEnabled": next])
     }
 
+    @objc private func handleTogglePrivacyBlur() {
+        let next = !privacyBlur
+        privacyBlur = next
+        refreshTrayMenu()
+        postPetSettingsUpdate(["privacyBlur": next])
+        if isPetLoaded {
+            petWebView.evaluateJavaScript("window.__agySetPrivacyBlur?.(\(next ? "true" : "false"))", completionHandler: nil)
+        }
+    }
+
+    @objc private func handleSelectOpacity(_ sender: NSMenuItem) {
+        guard let raw = (sender.representedObject as? NSNumber)?.doubleValue else { return }
+        let next = clampedOpacity(raw)
+        setPetOpacity(next, animated: true)
+        postPetSettingsUpdate(["opacity": Double(next)])
+    }
+
     @objc private func handleToggleAlwaysOnTop() {
         let next = !alwaysOnTop
         setAlwaysOnTop(next)
@@ -2680,6 +2776,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
     @objc private func handleRefreshData() {
         fetchPetCatalogFromServer()
+        fetchPetSettingsFromServer()
         guard let baseURL = serverBaseURL else { return }
         let request = authorizedRequest(
             url: baseURL.appendingPathComponent("api/refresh"),

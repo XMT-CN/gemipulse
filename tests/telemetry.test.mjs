@@ -14,12 +14,28 @@ import {
   ensureMigratedConfigDir,
 } from "../core/config-dir.mjs";
 import {
+  scanBrainStorage,
+  validateBrainRevealPath,
+} from "../core/brain-stats.mjs";
+import {
   clearConvDbCache,
+  getConvDbHealth,
+  getLocalYmd,
   loadAllConvDbCalls,
   loadAllConvDbMetrics,
   readConversationDbCalls,
   readConversationDbMetrics,
 } from "../core/conv-db.mjs";
+import {
+  buildMarkdownReport,
+  buildSafeCsv,
+  buildSafeXlsxBuffer,
+  sanitizeFormulaCell,
+} from "../core/export-xlsx.mjs";
+import {
+  computeLoessCurve,
+  computeMultiModelLoess,
+} from "../core/loess.mjs";
 import { getPoolById, listPools, resolveModelInfo } from "../core/model-catalog.mjs";
 import {
   DEFAULT_PET_SETTINGS,
@@ -32,33 +48,46 @@ import {
 } from "../core/pet-store.mjs";
 import {
   DEFAULT_PRICING_TABLE,
+  LONG_CONTEXT_THRESHOLD_TOKENS,
   PRICING_DISCLAIMER,
+  PRICING_VERSION,
   estimateCallCost,
   estimateTurnCostUsd,
   loadPricingTable,
 } from "../core/pricing.mjs";
 import {
   DEFAULT_POOL_USD_BUDGETS,
+  LEGACY_DEFAULT_USD_BUDGETS,
   PLAN_TIER_USD_PRESETS,
+  applyDisplayHysteresis,
   calibrateQuota,
   computeQuotaPools,
+  computeRunwayRegression,
+  evaluatePoolAlert,
   formatResetIn,
   loadQuotaConfig,
+  parseOfficialUsageText,
   parseResetDurationInput,
   rollForwardFiveHourWindow,
 } from "../core/quota.mjs";
 import { startServer } from "../core/server.mjs";
 import {
+  buildDoctorInfo,
+  buildExportReportPayload,
   buildUsageChartSeries,
   clearTelemetryCache,
   computeAnalytics,
   computePetState,
   formatDisplayTime,
   formatLocalDate,
+  importSettingsBackup,
   loadTelemetrySnapshot,
+  normalizeClientSource,
   refreshTelemetryCache,
+  resetAlertState,
   resolveDateRange,
 } from "../core/telemetry.mjs";
+import { buildDashboardHtml } from "../plugin/mcp/app-bundle-builder.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, "..");
@@ -499,7 +528,7 @@ test("quota engine handles honest usage default, legacy budget upgrade, USD-weig
     assert.equal(gUsage.fiveHour.resetInText, null);
     assert.equal(gUsage.fiveHour.windowLabel, "5h");
     assert.equal(gUsage.fiveHour.usedTokens, 1_100_000);
-    assert.ok(Math.abs(gUsage.fiveHour.usedCostUsd - 5.625) < 1e-9);
+    assert.ok(Math.abs(gUsage.fiveHour.usedCostUsd - 4.0) < 1e-9);
     assert.equal(gUsage.fiveHour.turns, 1);
 
     assert.equal(cUsage.sourceMode, "usage");
@@ -534,7 +563,7 @@ test("quota engine handles honest usage default, legacy budget upgrade, USD-weig
     assert.equal(upgradedPools[0].fiveHour.remainingPct, null);
 
     // 3. USD-weighted calibrated deduction + stale (>12h) + auto-reset + switch back to usage
-    assert.equal(DEFAULT_POOL_USD_BUDGETS.gemini.fiveHourBudgetUsd, 204);
+    assert.equal(DEFAULT_POOL_USD_BUDGETS.gemini.fiveHourBudgetUsd, 200);
     assert.equal(DEFAULT_POOL_USD_BUDGETS.gemini.weeklyBudgetUsd, 800);
 
     calibrateQuota(
@@ -553,7 +582,7 @@ test("quota engine handles honest usage default, legacy budget upgrade, USD-weig
     assert.equal(savedUsdCfg.pools.gemini.fiveHour.budgetUsd, 50);
     assert.equal(savedUsdCfg.pools.gemini.weekly.budgetUsd, 200);
 
-    // Burn $7.50 of Gemini AFTER anchorAt (+10m, >200K long-context neon): 15% of $50 5h budget, 3.75% of $200 weekly budget
+    // Burn $5.00 of Gemini AFTER anchorAt (+10m, flat neon $2.50/M): 10% of $50 5h budget, 2.5% of $200 weekly budget
     const afterUsdAnchorTurns = [
       ...turns,
       {
@@ -562,7 +591,7 @@ test("quota engine handles honest usage default, legacy budget upgrade, USD-weig
         inputTokens: 2_000_000,
         cacheReadTokens: 0,
         outputTokens: 0,
-        totalTokens: 2_000_000, // cost: 2 * $3.75 (>200K) = $7.50
+        totalTokens: 2_000_000, // cost: 2 * $2.50 = $5.00
       },
     ];
     const calUsdPools = computeQuotaPools(afterUsdAnchorTurns, {
@@ -571,16 +600,16 @@ test("quota engine handles honest usage default, legacy budget upgrade, USD-weig
     });
     const gCalUsd = calUsdPools.find((p) => p.id === "gemini");
     assert.equal(gCalUsd.sourceMode, "calibrated");
-    assert.equal(gCalUsd.fiveHour.remainingPct, 65); // 80 - (7.5 / 50 * 100)
-    assert.equal(gCalUsd.fiveHour.usedPct, 35);
+    assert.equal(gCalUsd.fiveHour.remainingPct, 70); // 80 - (5.0 / 50 * 100)
+    assert.equal(gCalUsd.fiveHour.usedPct, 30);
     assert.equal(gCalUsd.fiveHour.budgetUsd, 50);
     assert.equal(gCalUsd.fiveHour.calibratedAt, new Date(nowMs).toISOString());
     assert.equal(gCalUsd.fiveHour.stale, false);
     assert.equal(gCalUsd.fiveHour.usedTokens, 3_100_000);
-    assert.ok(Math.abs(gCalUsd.fiveHour.usedCostUsd - 13.125) < 1e-9);
+    assert.ok(Math.abs(gCalUsd.fiveHour.usedCostUsd - 9.0) < 1e-9);
     assert.equal(gCalUsd.fiveHour.turns, 2);
     assert.equal(gCalUsd.fiveHour.resetInText, "1h 45m");
-    assert.equal(gCalUsd.weekly.remainingPct, 56.3); // 60 - (7.5 / 200 * 100) = 56.25 -> 56.3
+    assert.equal(gCalUsd.weekly.remainingPct, 57.5); // 60 - (5.0 / 200 * 100) = 57.5
     assert.equal(gCalUsd.weekly.stale, false);
 
     // Advance past 12h (weekly still not reset since 3d reset): stale === true; 5h auto-resets!
@@ -673,7 +702,7 @@ test("quota engine handles honest usage default, legacy budget upgrade, USD-weig
     assert.equal(gSnap.fiveHour.usedPct, 55.5);
     assert.equal(gSnap.fiveHour.resetInText, "1h 30m");
     assert.equal(gSnap.fiveHour.usedTokens, 1_100_000);
-    assert.ok(Math.abs(gSnap.fiveHour.usedCostUsd - 5.625) < 1e-9);
+    assert.ok(Math.abs(gSnap.fiveHour.usedCostUsd - 4.0) < 1e-9);
     assert.equal(gSnap.fiveHour.turns, 1);
     assert.equal(gSnap.fiveHour.windowLabel, "5h");
   } finally {
@@ -1272,8 +1301,8 @@ test("SQLite-first conv-db & dual-source fusion preserves pre-compaction calls, 
 test("pricing.mjs estimates call costs by longest prefix and supports pricing.json overrides", () => {
   const fx = createTempFixture();
   try {
-    // Base Hydrogen <=200K: 0.1M input @ $2.0 + 0.1M output @ $12.0 + 0.1M cacheRead @ $0.20 = $1.42
-    // Long-Context Hydrogen >200K: 1M input @ $3.0 + 1M output @ $15.0 + 1M cacheRead @ $0.30 = $18.30
+    // Base Hydrogen (flat rate in v3.3.0): 0.1M input @ $2.0 + 0.1M output @ $12.0 + 0.1M cacheRead @ $0.20 = $1.42
+    // Large-context Hydrogen (flat rate in v3.3.0): 1M input @ $2.0 + 1M output @ $12.0 + 1M cacheRead @ $0.20 = $14.20
     // Tiered-High Hydrogen: 1M input @ $4.0 + 1M output @ $24.0 + 1M cacheRead @ $0.40 = $28.40
     const hydro = estimateCallCost(
       {
@@ -1297,7 +1326,7 @@ test("pricing.mjs estimates call costs by longest prefix and supports pricing.js
       DEFAULT_PRICING_TABLE
     );
     assert.equal(hydroLong.priced, true);
-    assert.ok(Math.abs(hydroLong.costUsd - 18.3) < 1e-9);
+    assert.ok(Math.abs(hydroLong.costUsd - 14.2) < 1e-9);
 
     const hydroTiered = estimateCallCost(
       {
@@ -1593,14 +1622,14 @@ test("ensureMigratedConfigDir copies legacy files & pets once non-destructively 
       '{"activePetId":"gemini-neko-tan"}\n'
     );
 
-    // estimateTurnCostUsd works on synthetic turns too (>200K neon @ $3.75/M)
+    // estimateTurnCostUsd works on synthetic turns too (flat neon @ $2.50/M in v3.3.0)
     const turnUsd = estimateTurnCostUsd({
       model: "gemini-4-neon-xhigh",
       inputTokens: 1_000_000,
       outputTokens: 0,
       cacheReadTokens: 0,
     });
-    assert.ok(Math.abs(turnUsd - 3.75) < 1e-9);
+    assert.ok(Math.abs(turnUsd - 2.5) < 1e-9);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -1765,7 +1794,7 @@ test("v3.1: desktopPetEnabled toggle, planTier estimatedRemainingPct, batch cali
       },
     ];
 
-    assert.equal(PLAN_TIER_USD_PRESETS.ultra.gemini.fiveHourBudgetUsd, 204);
+    assert.equal(PLAN_TIER_USD_PRESETS.ultra.gemini.fiveHourBudgetUsd, 200);
     assert.equal(PLAN_TIER_USD_PRESETS.ultra.gemini.weeklyBudgetUsd, 800);
     assert.equal(PLAN_TIER_USD_PRESETS.ultra.claudeGpt.fiveHourBudgetUsd, 52);
     assert.equal(PLAN_TIER_USD_PRESETS.ultra.claudeGpt.weeklyBudgetUsd, 105);
@@ -1783,10 +1812,10 @@ test("v3.1: desktopPetEnabled toggle, planTier estimatedRemainingPct, batch cali
     assert.equal(gUltra.fiveHour.remainingPct, null);
     assert.equal(gUltra.fiveHour.usedPct, null);
     assert.equal(gUltra.fiveHour.planTier, "ultra");
-    assert.equal(gUltra.fiveHour.estimatedBudgetUsd, 204);
-    // 100 - (10 / 204 * 100) = 95.098 -> 95.1
-    assert.equal(gUltra.fiveHour.estimatedRemainingPct, 95.1);
-    assert.equal(gUltra.fiveHour.estimatedUsedPct, 4.9);
+    assert.equal(gUltra.fiveHour.estimatedBudgetUsd, 200);
+    // 100 - (10 / 200 * 100) = 95.0
+    assert.equal(gUltra.fiveHour.estimatedRemainingPct, 95);
+    assert.equal(gUltra.fiveHour.estimatedUsedPct, 5);
     // 100 - (10 / 800 * 100) = 98.75 -> 98.8
     assert.equal(gUltra.weekly.estimatedRemainingPct, 98.8);
     assert.equal(cUltra.fiveHour.estimatedBudgetUsd, 52);
@@ -1854,7 +1883,7 @@ test("v3.1: desktopPetEnabled toggle, planTier estimatedRemainingPct, batch cali
     const cCal = batchPools.find((p) => p.id === "claudeGpt");
     assert.equal(gCal.sourceMode, "calibrated");
     assert.equal(gCal.fiveHour.remainingPct, 82);
-    assert.equal(gCal.fiveHour.budgetUsd, 204);
+    assert.equal(gCal.fiveHour.budgetUsd, 200);
     assert.equal(gCal.fiveHour.resetInText, "3h 15m");
     assert.equal(gCal.weekly.remainingPct, 68);
     assert.equal(gCal.weekly.budgetUsd, 800);
@@ -1898,7 +1927,7 @@ test("v3.1: desktopPetEnabled toggle, planTier estimatedRemainingPct, batch cali
           costUsd: 30.0,
         },
       ];
-      // Re-calibrate +2h later at 60% (deltaPct=20%, deltaCostUsd=$30 -> observed=$150, EMA(204,150)=177)
+      // Re-calibrate +2h later at 60% (deltaPct=20%, deltaCostUsd=$30 -> observed=$150, EMA(200,150)=175)
       const t2 = nowMs + 2 * 3600_000;
       calibrateQuota(
         {
@@ -1909,9 +1938,9 @@ test("v3.1: desktopPetEnabled toggle, planTier estimatedRemainingPct, batch cali
       );
       const learnedCfg = loadQuotaConfig(learnFx.configDir);
       assert.equal(learnedCfg.pools.gemini.fiveHour.customBudgetUsd, true);
-      assert.equal(learnedCfg.pools.gemini.fiveHour.budgetUsd, 177);
+      assert.equal(learnedCfg.pools.gemini.fiveHour.budgetUsd, 175);
 
-      // Post-learn deduction uses $177: $17.70 burn -> 10.0% drop (60% -> 50%)
+      // Post-learn deduction uses $175: $17.50 burn -> 10.0% drop (60% -> 50%)
       const postLearnTurns = [
         ...learnTurns,
         {
@@ -1921,14 +1950,14 @@ test("v3.1: desktopPetEnabled toggle, planTier estimatedRemainingPct, batch cali
           cacheReadTokens: 0,
           outputTokens: 0,
           totalTokens: 1,
-          costUsd: 17.7,
+          costUsd: 17.5,
         },
       ];
       const postLearnPools = computeQuotaPools(postLearnTurns, {
         configDir: learnFx.configDir,
         nowMs: t2 + 20 * 60_000,
       });
-      assert.equal(postLearnPools.find((p) => p.id === "gemini").fiveHour.budgetUsd, 177);
+      assert.equal(postLearnPools.find((p) => p.id === "gemini").fiveHour.budgetUsd, 175);
       assert.equal(postLearnPools.find((p) => p.id === "gemini").fiveHour.remainingPct, 50);
 
       // Guard 1: <3% delta (60 -> 58, delta=2%) does not alter budgetUsd
@@ -1939,7 +1968,7 @@ test("v3.1: desktopPetEnabled toggle, planTier estimatedRemainingPct, batch cali
         },
         { configDir: learnFx.configDir, nowMs: t2 + 30 * 60_000, allTurns: postLearnTurns }
       );
-      assert.equal(loadQuotaConfig(learnFx.configDir).pools.gemini.fiveHour.budgetUsd, 177);
+      assert.equal(loadQuotaConfig(learnFx.configDir).pools.gemini.fiveHour.budgetUsd, 175);
 
       // Guard 2: calibration after previous resetAt boundary does not alter budgetUsd
       calibrateQuota(
@@ -1949,7 +1978,7 @@ test("v3.1: desktopPetEnabled toggle, planTier estimatedRemainingPct, batch cali
         },
         { configDir: learnFx.configDir, nowMs: t2 + 5 * 3600_000, allTurns: postLearnTurns }
       );
-      assert.equal(loadQuotaConfig(learnFx.configDir).pools.gemini.fiveHour.budgetUsd, 177);
+      assert.equal(loadQuotaConfig(learnFx.configDir).pools.gemini.fiveHour.budgetUsd, 175);
     } finally {
       learnFx.cleanup();
     }
@@ -2196,9 +2225,9 @@ test("MCP server get_pet_studio and save_pet_settings support read-write desktop
     });
     assert.equal(saveTrue.result?.structuredContent?.settings?.desktopPetEnabled, true);
 
-    // v3.2 MCP schema & pure GemiPulse branding assertions
+    // v3.3 MCP schema & pure GemiPulse branding assertions
     const initRes = await rpc(6, "initialize", { protocolVersion: "2025-03-26" });
-    assert.equal(initRes.result?.serverInfo?.version, "3.2.4");
+    assert.equal(initRes.result?.serverInfo?.version, "3.3.0");
     const openTool = (listRes.result?.tools || []).find((t) => t.name === "open_usage_dashboard");
     assert.equal(openTool?.title, "GemiPulse");
     assert.equal(openTool?._meta?.["com.google.antigravity/ui"]?.entrypoints?.[0]?.title, "GemiPulse");
@@ -2275,8 +2304,8 @@ test("v3.2: zero legacy brand strings and version 3.2.0 across metadata, skills,
     fs.readFileSync(path.join(PROJECT_ROOT, "pets", "gemini-ichimaru", "pet.json"), "utf8")
   );
 
-  assert.equal(pkg.version, "3.2.4");
-  assert.equal(pluginJson.version, "3.2.4");
+  assert.equal(pkg.version, "3.3.0");
+  assert.equal(pluginJson.version, "3.3.0");
   assert.equal(pluginJson.displayName, "GemiPulse");
   assert.equal(sidecarJson.display_name, "GemiPulse");
   assert.equal(sidecarJson.ui_config.views[0].title, "GemiPulse");
@@ -2324,7 +2353,7 @@ test("v3.2: model catalog, pricing coverage, and kpi/model cacheSavedUsd accurac
   assert.equal(resolveModelInfo("gpt-oss-120b-medium").displayName, "GPT-OSS 120B (Medium)");
   assert.equal(resolveModelInfo("gpt-oss-120b-medium").contextWindow, 128_000);
 
-  // Pricing coverage & orchestrator-neon precedence (<=200K: $2.50/$15/$0.25 vs >200K: $3.75/$18.75/$0.375)
+  // Pricing coverage & orchestrator-neon precedence (flat $2.50/$15/$0.25 in v3.3.0)
   const neonOrchBase = estimateCallCost({
     model: "gemini-pro-orchestrator-neon",
     inputTokens: 100_000,
@@ -2342,9 +2371,9 @@ test("v3.2: model catalog, pricing coverage, and kpi/model cacheSavedUsd accurac
     cacheReadTokens: 1_000_000,
   });
   assert.equal(neonOrch.priced, true);
-  assert.ok(Math.abs(neonOrch.costUsd - 22.875) < 1e-9);
-  // cacheSavedUsd = 1M * (3.75 - 0.375) / 1M = 3.375
-  assert.ok(Math.abs(neonOrch.cacheSavedUsd - 3.375) < 1e-9);
+  assert.ok(Math.abs(neonOrch.costUsd - 17.75) < 1e-9);
+  // cacheSavedUsd = 1M * (2.50 - 0.25) / 1M = 2.25
+  assert.ok(Math.abs(neonOrch.cacheSavedUsd - 2.25) < 1e-9);
 
   const argonOrch = estimateCallCost({
     model: "gemini-pro-orchestrator-argon",
@@ -2825,7 +2854,7 @@ test("v3.2.1: first-turn-after-reset 5h rollover, parseResetDurationInput offici
     assert.equal(gPre.fiveHour.resetInText, "5h 0m");
     assert.equal(gPre.fiveHour.stale, false);
 
-    // Case B: First post-reset turn arrives at 16:51:23+08:00 ($20.40 on tFirst + $75.48 at 17:30 -> $95.88 / $204 = 47% used -> 53% left!)
+    // Case B: First post-reset turn arrives at 16:51:23+08:00 ($20.00 on tFirst + $74.00 at 17:30 -> $94.00 / $200 = 47% used -> 53% left!)
     const firstTurnMs = Date.parse("2026-11-25T08:51:23.000Z"); // 16:51:23+08:00
     const checkAt1845Ms = Date.parse("2026-11-25T10:45:00.000Z"); // 18:45:00+08:00 -> 21:51:23 - 18:45:00 = 3h 6m 23s -> "3h 6m"
     const postResetTurns = [
@@ -2838,13 +2867,13 @@ test("v3.2.1: first-turn-after-reset 5h rollover, parseResetDurationInput offici
       {
         model: "gemini-4-carbon-high",
         createdAtMs: firstTurnMs, // exact tFirst boundary turn MUST be deducted!
-        costUsd: 20.4,
+        costUsd: 20.0,
         totalTokens: 1_000_000,
       },
       {
         model: "gemini-4-carbon-high",
         createdAtMs: Date.parse("2026-11-25T09:30:00.000Z"),
-        costUsd: 75.48,
+        costUsd: 74.0,
         totalTokens: 2_000_000,
       },
     ];
@@ -2854,7 +2883,7 @@ test("v3.2.1: first-turn-after-reset 5h rollover, parseResetDurationInput offici
     });
     const gActive = activePools.find((p) => p.id === "gemini");
     assert.equal(gActive.fiveHour.waitingForFirstTurn, false);
-    assert.equal(gActive.fiveHour.remainingPct, 53); // 100 - (95.88 / 204 * 100) = 53%
+    assert.equal(gActive.fiveHour.remainingPct, 53); // 100 - (94 / 200 * 100) = 53%
     assert.equal(gActive.fiveHour.resetAt, new Date(firstTurnMs + 5 * 3600_000).toISOString());
     assert.equal(gActive.fiveHour.resetInText, "3h 6m");
 
@@ -2865,7 +2894,7 @@ test("v3.2.1: first-turn-after-reset 5h rollover, parseResetDurationInput offici
       {
         model: "gemini-4-hydrogen",
         createdAtMs: cycle2FirstMs,
-        costUsd: 10.2,
+        costUsd: 10.0,
         totalTokens: 500_000,
       },
     ];
@@ -2875,7 +2904,7 @@ test("v3.2.1: first-turn-after-reset 5h rollover, parseResetDurationInput offici
       nowMs: cycle2CheckMs,
     }).find((p) => p.id === "gemini");
     assert.equal(gCycle2.fiveHour.waitingForFirstTurn, false);
-    assert.equal(gCycle2.fiveHour.remainingPct, 95); // 100 - (10.2 / 204 * 100) = 95%
+    assert.equal(gCycle2.fiveHour.remainingPct, 95); // 100 - (10 / 200 * 100) = 95%
     assert.equal(gCycle2.fiveHour.resetAt, "2026-11-26T01:56:09.000Z");
     assert.equal(gCycle2.fiveHour.resetInText, "2h 8m");
 
@@ -2932,6 +2961,7 @@ test("v3.2.3: gemini-4-hydrogen-tiered-high 2x rates and MCP stdio worker_thread
   assert.ok(Math.abs(tieredCall.costUsd - 7.2) < 1e-9);
 
   const fx = createTempFixture();
+  let child = null;
   try {
     // Copy plugin/mcp + core into temp fixture to verify worker_threads hot-reload without restarting stdio server
     const tmpCoreDir = path.join(fx.root, "core");
@@ -2961,7 +2991,7 @@ test("v3.2.3: gemini-4-hydrogen-tiered-high 2x rates and MCP stdio worker_thread
       },
     ]);
 
-    const child = spawn(process.execPath, ["--no-warnings", path.join(tmpMcpDir, "server.mjs")], {
+    child = spawn(process.execPath, ["--no-warnings", path.join(tmpMcpDir, "server.mjs")], {
       env: {
         ...process.env,
         GEMIPULSE_CONFIG_DIR: fx.configDir,
@@ -3001,7 +3031,7 @@ test("v3.2.3: gemini-4-hydrogen-tiered-high 2x rates and MCP stdio worker_thread
 
     const initRes = await sendRpc(1, "initialize", { protocolVersion: "2025-03-26" });
     assert.equal(initRes.result.serverInfo.name, "gemipulse");
-    assert.equal(initRes.result.serverInfo.version, "3.2.4");
+    assert.equal(initRes.result.serverInfo.version, "3.3.0");
 
     const call1 = await sendRpc(2, "tools/call", { name: "get_usage_analytics", arguments: { range: "all" } });
     assert.equal(call1.result.structuredContent.kpi.estimatedCostUsd, 4);
@@ -3033,47 +3063,862 @@ test("v3.2.3: gemini-4-hydrogen-tiered-high 2x rates and MCP stdio worker_thread
     });
     assert.equal(exitCode, 0);
   } finally {
+    if (child && child.exitCode === null) {
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        // ignore
+      }
+    }
     fx.cleanup();
   }
 });
 
-test("v3.2.4: >200K long-context tiered pricing for gemini-4-hydrogen and gemini-4-neon", () => {
-  // Exact boundary: promptTokens = inputTokens + cacheReadTokens === 200_000 stays on base rate
-  const hydroAt200k = estimateCallCost({
-    model: "gemini-4-hydrogen",
-    inputTokens: 50_000,
-    cacheReadTokens: 150_000,
-    outputTokens: 10_000,
+test("v3.3.0: pricing.mjs PRICING_VERSION, flat hydrogen/neon >200K, tiered hydrogen preserved, explicit longContext override", () => {
+  assert.equal(PRICING_VERSION, "3.3.0");
+  assert.equal(LONG_CONTEXT_THRESHOLD_TOKENS, 200_000);
+  assert.equal(DEFAULT_PRICING_TABLE["gemini-4-hydrogen"].longContext, undefined);
+  assert.equal(DEFAULT_PRICING_TABLE["gemini-4-neon"].longContext, undefined);
+  assert.equal(DEFAULT_PRICING_TABLE["gemini-pro-orchestrator-neon"].longContext, undefined);
+  assert.deepEqual(DEFAULT_PRICING_TABLE["gemini-4-hydrogen-tiered-high"], {
+    input: 4.0,
+    output: 24.0,
+    cacheRead: 0.4,
   });
-  // 0.05*2.0 + 0.15*0.2 + 0.01*12.0 = 0.10 + 0.03 + 0.12 = $0.25
-  assert.ok(Math.abs(hydroAt200k.costUsd - 0.25) < 1e-9);
 
-  // Just above 200K (200_001) switches to longContext rate (3.0 / 15.0 / 0.3)
+  // Hydrogen stays flat at >200K (2.0 / 12.0 / 0.2)
   const hydroOver200k = estimateCallCost({
     model: "gemini-4-hydrogen",
     inputTokens: 50_001,
     cacheReadTokens: 150_000,
     outputTokens: 10_000,
   });
-  const expectedHydroOver = (50_001 * 3.0 + 150_000 * 0.3 + 10_000 * 15.0) / 1_000_000;
+  const expectedHydroOver = (50_001 * 2.0 + 150_000 * 0.2 + 10_000 * 12.0) / 1_000_000;
   assert.ok(Math.abs(hydroOver200k.costUsd - expectedHydroOver) < 1e-9);
 
-  // Neon <=200K vs >200K
-  const neonBase = estimateCallCost({
-    model: "gemini-4-neon-xhigh",
-    inputTokens: 100_000,
-    cacheReadTokens: 100_000,
-    outputTokens: 10_000,
-  });
-  // 0.1*2.5 + 0.1*0.25 + 0.01*15.0 = 0.25 + 0.025 + 0.15 = $0.425
-  assert.ok(Math.abs(neonBase.costUsd - 0.425) < 1e-9);
-
+  // Neon stays flat at >200K (2.5 / 15.0 / 0.25)
   const neonOver = estimateCallCost({
     model: "gemini-4-neon-xhigh",
     inputTokens: 200_001,
     cacheReadTokens: 0,
     outputTokens: 10_000,
   });
-  const expectedNeonOver = (200_001 * 3.75 + 10_000 * 18.75) / 1_000_000;
+  const expectedNeonOver = (200_001 * 2.5 + 10_000 * 15.0) / 1_000_000;
   assert.ok(Math.abs(neonOver.costUsd - expectedNeonOver) < 1e-9);
+
+  // Explicit longContext in custom pricing table still triggers above 200K
+  const customTable = {
+    "custom-lc": {
+      input: 1.0,
+      output: 5.0,
+      cacheRead: 0.1,
+      longContext: { input: 2.0, output: 10.0, cacheRead: 0.2 },
+    },
+  };
+  const lcUnder = estimateCallCost(
+    { model: "custom-lc", inputTokens: 100_000, cacheReadTokens: 100_000, outputTokens: 10_000 },
+    customTable
+  );
+  assert.ok(Math.abs(lcUnder.costUsd - (0.1 * 1 + 0.1 * 0.1 + 0.01 * 5)) < 1e-9);
+  const lcOver = estimateCallCost(
+    { model: "custom-lc", inputTokens: 100_001, cacheReadTokens: 100_000, outputTokens: 10_000 },
+    customTable
+  );
+  assert.ok(Math.abs(lcOver.costUsd - ((100_001 * 2 + 100_000 * 0.2 + 10_000 * 10) / 1e6)) < 1e-9);
+});
+
+test("v3.3.0: quota.mjs Ultra $200/$800, legacy 204 auto-migration, parseOfficialUsageText, runway OLS, hysteresis, alerts & rawText calibration", () => {
+  const fx = createTempFixture();
+  try {
+    const nowMs = Date.parse("2026-11-26T04:00:00.000Z");
+
+    // 1. Ultra Gemini preset $200/$800 & legacy 204 auto-migration
+    assert.equal(PLAN_TIER_USD_PRESETS.ultra.gemini.fiveHourBudgetUsd, 200);
+    assert.equal(PLAN_TIER_USD_PRESETS.ultra.gemini.weeklyBudgetUsd, 800);
+    assert.equal(LEGACY_DEFAULT_USD_BUDGETS.has(204), true);
+    assert.equal(LEGACY_DEFAULT_USD_BUDGETS.has(200), false);
+
+    fs.writeFileSync(
+      path.join(fx.configDir, "quota_config.json"),
+      JSON.stringify({
+        version: 1,
+        planTier: "ultra",
+        pools: {
+          gemini: {
+            mode: "calibrated",
+            fiveHour: { budgetUsd: 204, remainingPct: 75, anchorAt: new Date(nowMs).toISOString(), resetAt: new Date(nowMs + 3600_000).toISOString() },
+            weekly: { budgetUsd: 800, remainingPct: 80, anchorAt: new Date(nowMs).toISOString(), resetAt: new Date(nowMs + 86400_000).toISOString() },
+          },
+        },
+      }),
+      "utf8"
+    );
+    const migratedCfg = loadQuotaConfig(fx.configDir);
+    assert.equal(migratedCfg.pools.gemini.fiveHour.budgetUsd, 200);
+    assert.equal(migratedCfg.pools.gemini.fiveHour.customBudgetUsd, false);
+
+    // 2. parseOfficialUsageText: EN + ZH + 100% no-reset-line + multi-pool + % used
+    const enMulti = parseOfficialUsageText(
+      [
+        "Gemini Models",
+        "5h limit",
+        "78% left",
+        "Resets in 2h 45m",
+        "Weekly limit",
+        "100% remaining",
+        "Claude and GPT models",
+        "5h limit",
+        "40% used",
+        "Resets in 45m",
+        "Weekly limit",
+        "62.5% left",
+        "Resets in 4d 12h",
+      ].join("\n"),
+      nowMs
+    );
+    assert.equal(enMulti.ok, true);
+    assert.equal(enMulti.parsedCount, 4);
+    assert.equal(enMulti.pools.gemini.fiveHour.remainingPct, 78);
+    assert.equal(enMulti.pools.gemini.fiveHour.resetInText, "2h 45m");
+    assert.equal(enMulti.pools.gemini.weekly.remainingPct, 100);
+    assert.equal(enMulti.pools.gemini.weekly.resetAt, null);
+    assert.equal(enMulti.pools.claude_gpt.fiveHour.remainingPct, 60);
+    assert.equal(enMulti.pools.claude_gpt.fiveHour.resetInText, "45m");
+    assert.equal(enMulti.pools.claude_gpt.weekly.remainingPct, 62.5);
+    assert.equal(enMulti.pools.claude_gpt.weekly.resetInText, "4d 12h");
+
+    const zhText = parseOfficialUsageText(
+      [
+        "Gemini 模型",
+        "5小时限额",
+        "剩余 85%",
+        "3小时20分钟后重置",
+        "每周限额",
+        "已用 15%",
+        "5天12小时后重置",
+      ].join("\n"),
+      nowMs
+    );
+    assert.equal(zhText.ok, true);
+    assert.equal(zhText.parsedCount, 2);
+    assert.equal(zhText.pools.gemini.fiveHour.remainingPct, 85);
+    assert.equal(zhText.pools.gemini.fiveHour.resetInText, "3h 20m");
+    assert.equal(zhText.pools.gemini.weekly.remainingPct, 85);
+    assert.equal(zhText.pools.gemini.weekly.resetInText, "5d 12h");
+
+    assert.equal(parseOfficialUsageText("", nowMs).ok, false);
+    assert.equal(parseOfficialUsageText("random unrelated text", nowMs).ok, false);
+
+    // 3. computeRunwayRegression: <3 pts / <0.5h / R² < 0.4 -> Stable; steady burn -> reliable ETA; cycle-cut
+    assert.equal(
+      computeRunwayRegression([
+        { tMs: nowMs, pct: 90 },
+        { tMs: nowMs + 3600_000, pct: 80 },
+      ]).reliable,
+      false
+    );
+    assert.equal(
+      computeRunwayRegression([
+        { tMs: nowMs, pct: 90 },
+        { tMs: nowMs + 600_000, pct: 85 },
+        { tMs: nowMs + 1200_000, pct: 80 },
+      ]).label,
+      "Stable"
+    );
+    assert.equal(
+      computeRunwayRegression([
+        { tMs: nowMs, pct: 80 },
+        { tMs: nowMs + 1800_000, pct: 90 },
+        { tMs: nowMs + 3600_000, pct: 75 },
+        { tMs: nowMs + 5400_000, pct: 85 },
+      ]).reliable,
+      false
+    );
+
+    // Cycle-cut jumps from 10% -> 100%, then burns steadily at 20 pp/h from 100% -> 60% over 2h -> ETA = 3.0h
+    const steady = computeRunwayRegression([
+      { tMs: nowMs - 3 * 3600_000, pct: 40 },
+      { tMs: nowMs - 2.5 * 3600_000, pct: 10 },
+      { tMs: nowMs - 2 * 3600_000, pct: 100 }, // cycle-cut starts here!
+      { tMs: nowMs - 1 * 3600_000, pct: 80 },
+      { tMs: nowMs, pct: 60 },
+    ]);
+    assert.equal(steady.reliable, true);
+    assert.equal(steady.sampleCount, 3);
+    assert.equal(steady.burnRatePpPerHour, 20);
+    assert.equal(steady.etaHours, 3);
+    assert.ok(steady.rSquared >= 0.999);
+
+    // 4. applyDisplayHysteresis: 1% deadband + exact 0/100 boundaries
+    assert.equal(applyDisplayHysteresis(79.4, 80, 1), 80);
+    assert.equal(applyDisplayHysteresis(78.5, 80, 1), 78.5);
+    assert.equal(applyDisplayHysteresis(0, 0.5, 1), 0);
+    assert.equal(applyDisplayHysteresis(100, 99.5, 1), 100);
+
+    // 5. evaluatePoolAlert: 5pt hysteresis + 30m cooldown
+    const a1 = evaluatePoolAlert({ usedPct: 82 }, {}, { thresholdUsedPct: 80, hysteresisPct: 5, cooldownMs: 30 * 60_000, nowMs });
+    assert.equal(a1.active, true);
+    assert.equal(a1.triggered, true);
+    // Still inside hysteresis band (77% >= 75%) -> remains active, does not re-trigger
+    const a2 = evaluatePoolAlert({ usedPct: 77 }, a1.nextState, { thresholdUsedPct: 80, hysteresisPct: 5, cooldownMs: 30 * 60_000, nowMs: nowMs + 5 * 60_000 });
+    assert.equal(a2.active, true);
+    assert.equal(a2.triggered, false);
+    // Drops below re-arm threshold (74% < 75%) -> disarms
+    const a3 = evaluatePoolAlert({ usedPct: 74 }, a2.nextState, { thresholdUsedPct: 80, hysteresisPct: 5, cooldownMs: 30 * 60_000, nowMs: nowMs + 10 * 60_000 });
+    assert.equal(a3.active, false);
+    assert.equal(a3.triggered, false);
+    // Spikes back to 85% within 30m cooldown -> active=true, triggered=false
+    const a4 = evaluatePoolAlert({ usedPct: 85 }, a3.nextState, { thresholdUsedPct: 80, hysteresisPct: 5, cooldownMs: 30 * 60_000, nowMs: nowMs + 20 * 60_000 });
+    assert.equal(a4.active, true);
+    assert.equal(a4.triggered, false);
+    // Disarms again, then spikes after 30m cooldown -> triggered=true
+    const a5 = evaluatePoolAlert({ usedPct: 70 }, a4.nextState, { thresholdUsedPct: 80, hysteresisPct: 5, cooldownMs: 30 * 60_000, nowMs: nowMs + 25 * 60_000 });
+    const a6 = evaluatePoolAlert({ usedPct: 86 }, a5.nextState, { thresholdUsedPct: 80, hysteresisPct: 5, cooldownMs: 30 * 60_000, nowMs: nowMs + 35 * 60_000 });
+    assert.equal(a6.active, true);
+    assert.equal(a6.triggered, true);
+
+    // 6. calibrateQuota({ rawText }) + computeQuotaPools trustMeta & runway
+    const calRes = calibrateQuota(
+      {
+        rawText: "Gemini Models\n5h limit\n72% left\nResets in 3h 10m\nWeekly limit\n91% left\nResets in 5d 2h",
+      },
+      { configDir: fx.configDir, nowMs }
+    );
+    assert.equal(calRes.parsed.ok, true);
+    const pools = computeQuotaPools([], { configDir: fx.configDir, nowMs });
+    const gPool = pools.find((p) => p.id === "gemini");
+    assert.equal(gPool.sourceMode, "calibrated");
+    assert.equal(gPool.fiveHour.remainingPct, 72);
+    assert.equal(gPool.weekly.remainingPct, 91);
+    assert.equal(gPool.trustMeta.mode, "local_estimate");
+    assert.equal(gPool.trustMeta.tolerancePp, 2);
+    assert.ok(gPool.fiveHour.runway && typeof gPool.fiveHour.runway.reliable === "boolean");
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test("v3.3.0: conv-db.mjs getConvDbHealth(), midnight cache rollover invalidation, and immutable fallback resilience", () => {
+  clearConvDbCache();
+  const fx = createTempFixture();
+  try {
+    const convDir = path.join(fx.antigravityDir, "conversations");
+    fs.mkdirSync(convDir, { recursive: true });
+    const convId = "99999999-9999-4999-8999-999999999999";
+    const dbPath = path.join(convDir, `${convId}.db`);
+
+    const db = new DatabaseSync(dbPath);
+    db.exec(`
+      PRAGMA journal_mode = WAL;
+      CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+      CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB);
+    `);
+    db.prepare("INSERT INTO gen_metadata (idx, data) VALUES (?, ?)").run(
+      0,
+      encodeGenMeta({ uuid: "conv-health-1", model: "gemini-4-hydrogen", inputTokens: 1000, outputTokens: 200 })
+    );
+    db.prepare("INSERT INTO steps (idx, step_type, metadata) VALUES (?, ?, ?)").run(
+      0,
+      15,
+      encodeStep15Timestamp(1, Math.floor(Date.parse("2026-11-26T02:00:00Z") / 1000))
+    );
+    db.close();
+
+    assert.match(getLocalYmd(Date.parse("2026-11-26T04:00:00Z")), /^\d{4}-\d{2}-\d{2}$/);
+    const firstRead = readConversationDbCalls(dbPath);
+    assert.equal(firstRead.calls.length, 1);
+
+    const healthNormal = getConvDbHealth();
+    assert.equal(healthNormal.totalDbs, 1);
+    assert.equal(healthNormal.openedNormal, 1);
+    assert.equal(healthNormal.failedDbs, 0);
+    assert.equal(healthNormal.cacheDate, getLocalYmd());
+
+    // Simulate midnight date rollover via Date.prototype.getDate override? Even cleaner: verify read on a WAL DB in a read-only dir triggers ?mode=ro&immutable=1 fallback!
+    const roDir = path.join(fx.root, "ro_conv");
+    fs.mkdirSync(roDir, { recursive: true });
+    const roDbPath = path.join(roDir, "88888888-8888-4888-8888-888888888888.db");
+    const roDb = new DatabaseSync(roDbPath);
+    roDb.exec(`
+      PRAGMA journal_mode = WAL;
+      CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+      CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB);
+    `);
+    roDb.prepare("INSERT INTO gen_metadata (idx, data) VALUES (?, ?)").run(
+      0,
+      encodeGenMeta({ uuid: "ro-imm-1", model: "gemini-4-neon", inputTokens: 500, outputTokens: 100 })
+    );
+    roDb.close();
+    // Remove -shm/-wal if any and chmod dir read-only so WAL shm creation cannot write -> forces immutable=1 fallback
+    fs.rmSync(`${roDbPath}-shm`, { force: true });
+    fs.rmSync(`${roDbPath}-wal`, { force: true });
+    fs.chmodSync(roDbPath, 0o444);
+    fs.chmodSync(roDir, 0o555);
+    try {
+      const roEntry = readConversationDbCalls(roDbPath);
+      assert.ok(roEntry && roEntry.calls.length === 1);
+      const hAfter = getConvDbHealth();
+      assert.equal(hAfter.totalDbs, 2);
+      assert.ok(hAfter.openedNormal + hAfter.openedImmutableFallback === 2);
+    } finally {
+      fs.chmodSync(roDir, 0o755);
+      fs.chmodSync(roDbPath, 0o644);
+    }
+
+    // Corrupt non-SQLite file increments failedDbs and records lastError without crashing
+    const badPath = path.join(convDir, "bad-corrupt.db");
+    fs.writeFileSync(badPath, "not a sqlite file", "utf8");
+    const badEntry = readConversationDbCalls(badPath);
+    assert.equal(badEntry, null);
+    const hFail = getConvDbHealth();
+    assert.equal(hFail.failedDbs, 1);
+    assert.ok(hFail.lastError && hFail.lastError.dbPath === badPath);
+
+    // Midnight rollover invalidation: mock Date.prototype.getDate temporarily to simulate next day
+    const origGetDate = Date.prototype.getDate;
+    try {
+      Date.prototype.getDate = function () {
+        const d = origGetDate.call(this);
+        return d === 28 ? 1 : d + 1;
+      };
+      const rolledRead = readConversationDbCalls(dbPath);
+      assert.equal(rolledRead.calls.length, 1);
+      assert.equal(getConvDbHealth().cacheDate, getLocalYmd());
+    } finally {
+      Date.prototype.getDate = origGetDate;
+    }
+  } finally {
+    fx.cleanup();
+    clearConvDbCache();
+  }
+});
+
+test("v3.3.0: export-xlsx.mjs formula sanitization, Markdown report, BOM CSV, and valid OOXML XLSX buffer", () => {
+  assert.equal(sanitizeFormulaCell("=SUM(A1:A2)"), "'=SUM(A1:A2)");
+  assert.equal(sanitizeFormulaCell("+cmd|' /C calc'!A0"), "'+cmd|' /C calc'!A0");
+  assert.equal(sanitizeFormulaCell("-1+1"), "'-1+1");
+  assert.equal(sanitizeFormulaCell("@SUM(1,2)"), "'@SUM(1,2)");
+  assert.equal(sanitizeFormulaCell("\t=1"), "'\t=1");
+  assert.equal(sanitizeFormulaCell("\r=1"), "'\r=1");
+  assert.equal(sanitizeFormulaCell("safe text"), "safe text");
+  assert.equal(sanitizeFormulaCell(42), 42);
+  assert.equal(sanitizeFormulaCell(null), "");
+
+  const md = buildMarkdownReport(
+    {
+      range: "today",
+      dateRange: { start: "2026-11-26", end: "2026-11-26" },
+      kpi: { totalTokens: 50000, inputTokens: 10000, cacheReadTokens: 35000, outputTokens: 5000, estimatedCostUsd: 0.25, cacheSavedUsd: 0.75, cacheHitRate: 0.777, totalTurns: 5, mainTurns: 3, subagentTurns: 2, sessionCount: 2, avgPerTurn: 10000 },
+      models: [{ model: "gemini-4-neon", modelDisplay: "Gemini 4 Neon", poolName: "Gemini Models", turns: 5, totalTokens: 50000, sharePct: 100, cacheHitRate: 0.777, estimatedCostUsd: 0.25 }],
+      pools: [],
+    },
+    { generatedAt: "2026-11-26T04:00:00.000Z" }
+  );
+  assert.match(md, /# GemiPulse Telemetry Summary/);
+  assert.match(md, /## 2\. Cache ROI/);
+  assert.match(md, /Gemini 4 Neon/);
+
+  const csv = buildSafeCsv(
+    [
+      { name: '=HYPERLINK("http://evil")', note: 'hello, "world"', amount: 12.5 },
+      { name: "+123", note: "ok", amount: 99 },
+    ],
+    [
+      { key: "name", label: "Name" },
+      { key: "note", label: "Note" },
+      { key: "amount", label: "Amount" },
+    ]
+  );
+  assert.equal(csv.charCodeAt(0), 0xfeff, "CSV starts with UTF-8 BOM");
+  assert.match(csv, /"'=HYPERLINK\(""http:\/\/evil""\)"/);
+  assert.match(csv, /"hello, ""world"""/);
+  assert.match(csv, /\r\n'\+123,ok,99\r\n/);
+
+  const xlsxBuf = buildSafeXlsxBuffer([
+    {
+      name: "Overview/Bad:Chars*LongSheetNameExceeding31Chars",
+      columns: [
+        { key: "label", label: "Label" },
+        { key: "val", label: "Value" },
+      ],
+      rows: [
+        { label: "=1+1", val: 12345 },
+        { label: "@ALERT", val: 3.1415 },
+      ],
+    },
+  ]);
+  assert.ok(Buffer.isBuffer(xlsxBuf));
+  // Valid ZIP PK\x03\x04 local header and PK\x05\x06 EOCD
+  assert.equal(xlsxBuf.readUInt32LE(0), 0x04034b50);
+  assert.ok(xlsxBuf.includes(Buffer.from([0x50, 0x4b, 0x05, 0x06])));
+  const xlsxAscii = xlsxBuf.toString("utf8");
+  assert.match(xlsxAscii, /t="inlineStr"><is><t>&apos;=1\+1<\/t><\/is>/);
+  assert.match(xlsxAscii, /t="inlineStr"><is><t>&apos;@ALERT<\/t><\/is>/);
+  assert.match(xlsxAscii, /t="n"><v>12345<\/v>/);
+  assert.match(xlsxAscii, /\[Content_Types\]\.xml/);
+  assert.match(xlsxAscii, /xl\/worksheets\/sheet1\.xml/);
+});
+
+test("v3.3.0: loess.mjs computeLoessCurve (OLS fallback, tri-cube CI, n>200 grid) & computeMultiModelLoess", () => {
+  assert.equal(computeLoessCurve([]).ok, false);
+  assert.equal(computeLoessCurve([{ x: 100, y: 2 }]).method, "constant");
+
+  // OLS fallback for n <= 5
+  const ols = computeLoessCurve([
+    { x: 1000, y: 1.0 },
+    { x: 2000, y: 2.0 },
+    { x: 3000, y: 3.1 },
+    { x: 4000, y: 3.9 },
+  ]);
+  assert.equal(ols.ok, true);
+  assert.equal(ols.method, "ols");
+  assert.ok(ols.curve.length >= 8);
+  assert.ok(ols.curve.every((p) => p.ciLow <= p.y && p.y <= p.ciHigh));
+
+  // Standard LOESS for 6 <= n <= 200
+  const pts20 = Array.from({ length: 20 }, (_, i) => ({
+    x: (i + 1) * 5000,
+    y: 0.5 + i * 0.15 + (i % 2 === 0 ? 0.1 : -0.1),
+  }));
+  const fit20 = computeLoessCurve(pts20, { span: 0.5, minVal: 0 });
+  assert.equal(fit20.ok, true);
+  assert.equal(fit20.method, "loess");
+  assert.ok(fit20.curve.every((p) => p.ciLow >= 0 && p.ciLow <= p.y && p.y <= p.ciHigh));
+
+  // Grid interpolation fast path for n > 200
+  const pts250 = Array.from({ length: 250 }, (_, i) => ({
+    x: (i + 1) * 1000,
+    y: 1.0 + Math.sin(i / 25) * 0.4 + i * 0.01,
+  }));
+  const fit250 = computeLoessCurve(pts250, { span: 0.4, gridSize: 48, minVal: 0 });
+  assert.equal(fit250.ok, true);
+  assert.equal(fit250.method, "loess_grid");
+  assert.equal(fit250.curve.length, 48);
+  assert.equal(fit250.points.length, 250);
+
+  // computeMultiModelLoess extracts ttftVsContext, tpsVsContext, costVsContext
+  const turns = Array.from({ length: 10 }, (_, i) => ({
+    model: "gemini-4-neon-xhigh",
+    inputTokens: 10_000 * (i + 1),
+    cacheReadTokens: 20_000 * (i + 1),
+    outputTokens: 500,
+    ttftSec: 1.0 + i * 0.2,
+    streamingSec: 5.0 + i * 0.5,
+    costUsd: 0.05 * (i + 1),
+    priced: true,
+  }));
+  const multi = computeMultiModelLoess(turns);
+  assert.equal(multi.totalValidTurns, 10);
+  assert.equal(multi.metrics.ttftVsContext.models.length, 1);
+  assert.equal(multi.metrics.tpsVsContext.models.length, 1);
+  assert.equal(multi.metrics.costVsContext.models.length, 1);
+  assert.equal(multi.metrics.ttftVsContext.models[0].model, "gemini-4-neon-xhigh");
+});
+
+test("v3.3.0: brain-stats.mjs strictly read-only scanBrainStorage & validateBrainRevealPath security", () => {
+  const fx = createTempFixture();
+  try {
+    const s1 = path.join(fx.brainDir, "11111111-1111-4111-8111-111111111111");
+    fs.mkdirSync(path.join(s1, ".system_generated", "logs"), { recursive: true });
+    fs.mkdirSync(path.join(s1, "scratch"), { recursive: true });
+    fs.mkdirSync(path.join(s1, ".user_uploaded"), { recursive: true });
+    fs.writeFileSync(path.join(s1, "task.md"), "# Implement v3.3.0 Telemetry\n- item 1\n", "utf8");
+    fs.writeFileSync(path.join(s1, ".system_generated", "logs", "transcript.jsonl"), "x".repeat(4096), "utf8");
+    fs.writeFileSync(path.join(s1, "scratch", "tmp.txt"), "y".repeat(2048), "utf8");
+    fs.writeFileSync(path.join(s1, ".user_uploaded", "img.bin"), "z".repeat(1024), "utf8");
+
+    const scan = scanBrainStorage({ brainDir: fx.brainDir, thresholdBytes: 4000 });
+    assert.equal(scan.ok, true);
+    assert.equal(scan.dirCount, 1);
+    assert.equal(scan.overThreshold, true);
+    assert.equal(scan.breakdown.logsBytes, 4096);
+    assert.equal(scan.breakdown.scratchBytes, 2048);
+    assert.equal(scan.breakdown.uploadsBytes, 1024);
+    assert.ok(scan.breakdown.artifactsBytes > 0);
+    assert.equal(scan.topSessions[0].title, "Implement v3.3.0 Telemetry");
+
+    // Path reveal validation
+    const okReveal = validateBrainRevealPath(path.join(s1, "task.md"), fx.brainDir);
+    assert.equal(okReveal.ok, true);
+    assert.equal(validateBrainRevealPath(fx.brainDir, fx.brainDir).ok, false);
+    assert.equal(validateBrainRevealPath(path.join(fx.brainDir, "..", "config"), fx.brainDir).ok, false);
+    assert.equal(validateBrainRevealPath("/etc/hosts", fx.brainDir).ok, false);
+    assert.equal(validateBrainRevealPath("", fx.brainDir).ok, false);
+
+    // Symlink escaping brainDir is rejected by realpathSync containment
+    const outsideFile = path.join(fx.root, "outside-secret.txt");
+    fs.writeFileSync(outsideFile, "secret", "utf8");
+    const escapeLink = path.join(s1, "escape.txt");
+    fs.symlinkSync(outsideFile, escapeLink);
+    assert.equal(validateBrainRevealPath(escapeLink, fx.brainDir).ok, false);
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test("v3.3.0: pet-store.mjs opacity, privacyBlur, uiScale, alert settings clamping & persistence", () => {
+  const fx = createTempFixture();
+  try {
+    const def = loadPetSettings(fx.configDir);
+    assert.equal(def.opacity, 1.0);
+    assert.equal(def.privacyBlur, false);
+    assert.equal(def.uiScale, 1.0);
+    assert.equal(def.alertUsedThresholdPct, 80);
+    assert.equal(def.alertEnabled, true);
+    assert.equal(def.alertCooldownMin, 30);
+
+    // Out-of-bounds values clamp cleanly
+    const high = savePetSettings(
+      {
+        opacity: 5.0,
+        privacyBlur: true,
+        uiScale: 9.0,
+        alertUsedThresholdPct: 120,
+        alertEnabled: false,
+        alertCooldownMin: 999,
+      },
+      fx.configDir
+    );
+    assert.equal(high.opacity, 1.0);
+    assert.equal(high.privacyBlur, true);
+    assert.equal(high.uiScale, 1.25);
+    assert.equal(high.alertUsedThresholdPct, 98);
+    assert.equal(high.alertEnabled, false);
+    assert.equal(high.alertCooldownMin, 180);
+
+    const low = savePetSettings(
+      {
+        opacity: 0.05,
+        uiScale: 0.2,
+        alertUsedThresholdPct: 10,
+        alertCooldownMin: 1,
+      },
+      fx.configDir
+    );
+    assert.equal(low.opacity, 0.35);
+    assert.equal(low.uiScale, 0.85);
+    assert.equal(low.alertUsedThresholdPct, 50);
+    assert.equal(low.alertCooldownMin, 5);
+
+    const reloaded = loadPetSettings(fx.configDir);
+    assert.equal(reloaded.opacity, 0.35);
+    assert.equal(reloaded.privacyBlur, true);
+    assert.equal(reloaded.uiScale, 0.85);
+    assert.equal(reloaded.alertUsedThresholdPct, 50);
+    assert.equal(reloaded.alertEnabled, false);
+    assert.equal(reloaded.alertCooldownMin, 5);
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test("v3.3.0: telemetry, HTTP routes (/brain-stats, /reveal-path, /doctor, /quota/parse, /export, /settings/backup+import), MCP 3.3.0 & bundle integrity", async () => {
+  clearTelemetryCache();
+  resetAlertState();
+  const fx = createTempFixture();
+  const tz = "Asia/Shanghai";
+  const nowMs = Date.parse("2026-11-26T04:00:00.000Z"); // 12:00+08:00
+  fs.writeFileSync(path.join(fx.uiDir, "pet.html"), "<html><body>Pet</body></html>", "utf8");
+  fs.writeFileSync(path.join(fx.uiDir, "modal.html"), "<html><body>Modal</body></html>", "utf8");
+
+  let server = null;
+  let mcpChild = null;
+  try {
+    const appConvId = "aa111111-1111-4111-8111-111111111111";
+    const ideConvId = "bb222222-2222-4222-8222-222222222222";
+    const convDir = path.join(fx.antigravityDir, "conversations");
+    fs.mkdirSync(convDir, { recursive: true });
+
+    createSummariesDb(fx.dbPath, [
+      {
+        conversation_id: appConvId,
+        title: "App Client Session",
+        source: "CONVERSATION_SOURCE_DESKTOP_APP",
+        status: "CASCADE_RUN_STATUS_RUNNING",
+        last_modified_time: "2026-11-26 03:59:30+00:00",
+      },
+      {
+        conversation_id: ideConvId,
+        title: "IDE Client Session",
+        source: "CONVERSATION_SOURCE_IDE",
+        status: "CASCADE_RUN_STATUS_IDLE",
+        last_modified_time: "2026-11-26 03:50:00+00:00",
+      },
+    ]);
+
+    assert.equal(normalizeClientSource("CONVERSATION_SOURCE_DESKTOP_APP"), "app");
+    assert.equal(normalizeClientSource("CONVERSATION_SOURCE_IDE"), "ide");
+    assert.equal(normalizeClientSource("CONVERSATION_SOURCE_CLI"), "cli");
+
+    // Populate appConvId with slow_ttft (>15s), low_cache (<20%), high_cost (>=$0.50) turns
+    const dbApp = new DatabaseSync(path.join(convDir, `${appConvId}.db`));
+    dbApp.exec(`
+      CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+      CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB);
+    `);
+    const insGm = dbApp.prepare("INSERT INTO gen_metadata (idx, data) VALUES (?, ?)");
+    const insStep = dbApp.prepare("INSERT INTO steps (idx, step_type, metadata) VALUES (?, ?, ?)");
+    const baseSec = Math.floor(Date.parse("2026-11-26T03:30:00Z") / 1000);
+    for (let i = 0; i < 6; i++) {
+      insGm.run(
+        i,
+        encodeGenMetaWithTiming({
+          uuid: `app-step-${i}`,
+          model: "gemini-4-neon-xhigh",
+          inputTokens: i === 0 ? 300_000 : 10_000 * (i + 1),
+          cacheReadTokens: i === 0 ? 10_000 : 80_000,
+          outputTokens: 500,
+          ctxUsed: 90_000,
+          ctxLimit: 1_000_000,
+          ttftSec: i === 0 ? 18 : 2,
+          streamingSec: 5,
+        })
+      );
+      insStep.run(i, 15, encodeStep15Timestamp(1, baseSec + i * 180));
+    }
+    dbApp.close();
+
+    // Also create a task.md inside brainDir for brain-stats
+    fs.mkdirSync(path.join(fx.brainDir, appConvId), { recursive: true });
+    fs.writeFileSync(path.join(fx.brainDir, appConvId, "task.md"), "# App Session Task\n", "utf8");
+
+    writeTranscript(fx.brainDir, ideConvId, [
+      {
+        step_index: 0,
+        source: "USER_EXPLICIT",
+        type: "USER_INPUT",
+        created_at: "2026-11-26T03:49:00Z",
+        content: "<USER_REQUEST>IDE task in /Users/wulp/wulp-design/gemipulse</USER_REQUEST>",
+      },
+      {
+        step_index: 1,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: "2026-11-26T03:50:00Z",
+        model: "claude-opus-5-5-high",
+        input_tokens: 10_000,
+        cache_read_tokens: 90_000,
+        output_tokens: 1_000,
+        tool_calls: [{ name: "read_file", args: { Path: "/Users/wulp/wulp-design/gemipulse/README.md" } }],
+      },
+    ]);
+
+    const snapshot = loadTelemetrySnapshot({
+      antigravityDir: fx.antigravityDir,
+      configDir: fx.configDir,
+      timeZone: tz,
+      nowMs,
+    });
+    const pools = computeQuotaPools(snapshot.allTurns, { configDir: fx.configDir, nowMs });
+
+    const ovAll = computeAnalytics(
+      { view: "overview", range: "today" },
+      { snapshot, pools, timeZone: tz, nowMs }
+    );
+    assert.ok(ovAll.cacheRoi && ovAll.cacheRoi.dollarsSavedUsd > 0);
+    assert.ok(ovAll.live && Array.isArray(ovAll.live.activeTree) && ovAll.live.activeTree.length >= 1);
+    assert.ok(Array.isArray(ovAll.projectRankings) && ovAll.projectRankings.length >= 1);
+    assert.ok(Array.isArray(ovAll.monthlyModelSeries) && ovAll.monthlyModelSeries.length === 12);
+    assert.equal(ovAll.adaptiveTrend.mode, "hourly");
+    assert.ok(Array.isArray(ovAll.stepDetails) && ovAll.stepDetails.length === 7);
+    const anomalousStep = ovAll.stepDetails.find((s) => s.anomalies.includes("slow_ttft"));
+    assert.ok(anomalousStep, "Detects slow_ttft anomaly");
+    assert.ok(anomalousStep.anomalies.includes("low_cache"));
+    assert.ok(anomalousStep.anomalies.includes("high_cost"));
+    assert.ok(ovAll.loess && ovAll.loess.metrics.ttftVsContext.models.length >= 1);
+    assert.equal(ovAll.doctor.version, "3.3.0");
+    assert.equal(ovAll.doctor.pricingVersion, "3.3.0");
+
+    // clientSource filter isolates IDE vs App turns
+    const ovIde = computeAnalytics(
+      { view: "overview", range: "today", clientSource: "ide" },
+      { snapshot, pools, timeZone: tz, nowMs }
+    );
+    assert.equal(ovIde.kpi.totalTurns, 1);
+    assert.equal(ovIde.models[0].model, "claude-opus-5-5-high");
+
+    // 90d range resolves to daily adaptiveTrend; >90d custom range resolves to heatmap
+    const ov90d = computeAnalytics(
+      { view: "overview", range: "90d" },
+      { snapshot, pools, timeZone: tz, nowMs }
+    );
+    assert.equal(ov90d.adaptiveTrend.mode, "daily");
+    assert.equal(ov90d.adaptiveTrend.buckets.length, 90);
+    const ovLong = computeAnalytics(
+      { view: "overview", range: "custom", from: "2026-06-01", to: "2026-11-26" },
+      { snapshot, pools, timeZone: tz, nowMs }
+    );
+    assert.equal(ovLong.adaptiveTrend.mode, "heatmap");
+
+    // HTTP routes integration
+    server = await startServer({
+      port: 0,
+      host: "127.0.0.1",
+      antigravityDir: fx.antigravityDir,
+      configDir: fx.configDir,
+      uiDir: fx.uiDir,
+      timeZone: tz,
+      getNowMs: () => nowMs,
+    });
+
+    const brainStats = await fetch(`${server.url}/api/brain-stats`).then((r) => r.json());
+    assert.equal(brainStats.ok, true);
+    assert.ok(brainStats.dirCount >= 2);
+
+    const revealOutside = await fetch(`${server.url}/api/reveal-path`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path: "/etc/hosts" }),
+    });
+    assert.equal(revealOutside.status, 403);
+
+    const doctorRes = await fetch(`${server.url}/api/doctor`).then((r) => r.json());
+    assert.equal(doctorRes.ok, true);
+    assert.equal(doctorRes.version, "3.3.0");
+    assert.equal(doctorRes.pricingVersion, "3.3.0");
+
+    const parseRes = await fetch(`${server.url}/api/quota/parse`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ rawText: "Gemini Models\n5h limit\n81% left\nResets in 2h 15m" }),
+    }).then((r) => r.json());
+    assert.equal(parseRes.ok, true);
+    assert.equal(parseRes.pools.gemini.fiveHour.remainingPct, 81);
+
+    const mdExp = await fetch(`${server.url}/api/export`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ format: "md", range: "today" }),
+    }).then((r) => r.json());
+    assert.equal(mdExp.ok, true);
+    assert.equal(mdExp.format, "md");
+    assert.match(mdExp.text, /GemiPulse Telemetry Summary/);
+
+    const csvExp = await fetch(`${server.url}/api/export?format=csv&range=today`).then((r) => r.json());
+    assert.equal(csvExp.ok, true);
+    assert.equal(csvExp.text.charCodeAt(0), 0xfeff);
+
+    const xlsxDownload = await fetch(`${server.url}/api/export?format=xlsx&range=today&download=1`);
+    assert.equal(xlsxDownload.status, 200);
+    const xlsxBuf = Buffer.from(await xlsxDownload.arrayBuffer());
+    assert.equal(xlsxBuf.readUInt32LE(0), 0x04034b50);
+
+    // Settings backup + import roundtrip
+    await fetch(`${server.url}/api/pet-settings`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ opacity: 0.7, privacyBlur: true, uiScale: 1.1, alertUsedThresholdPct: 85 }),
+    });
+    const backup = await fetch(`${server.url}/api/settings/backup`).then((r) => r.json());
+    assert.equal(backup.ok, true);
+    assert.equal(backup.version, "3.3.0");
+    assert.equal(backup.petSettings.opacity, 0.7);
+    assert.equal(backup.petSettings.privacyBlur, true);
+
+    await fetch(`${server.url}/api/pet-settings`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ opacity: 1.0, privacyBlur: false, uiScale: 1.0 }),
+    });
+    const importRes = await fetch(`${server.url}/api/settings/import`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(backup),
+    }).then((r) => r.json());
+    assert.equal(importRes.ok, true);
+    assert.equal(importRes.petSettings.opacity, 0.7);
+    assert.equal(importRes.petSettings.privacyBlur, true);
+    assert.equal(importRes.petSettings.uiScale, 1.1);
+
+    // MCP 3.3.0 new tools verification
+    mcpChild = spawn(process.execPath, ["--no-warnings", path.join(PROJECT_ROOT, "plugin", "mcp", "server.mjs")], {
+      env: {
+        ...process.env,
+        GEMIPULSE_CONFIG_DIR: fx.configDir,
+        GEMIPULSE_ANTIGRAVITY_DIR: fx.antigravityDir,
+      },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    let mcpBuf = "";
+    const mcpWaiters = new Map();
+    mcpChild.stdout.on("data", (chunk) => {
+      mcpBuf += chunk.toString("utf8");
+      const lines = mcpBuf.split("\n");
+      mcpBuf = lines.pop() || "";
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        const msg = JSON.parse(line);
+        const w = mcpWaiters.get(msg.id);
+        if (w) {
+          mcpWaiters.delete(msg.id);
+          w(msg);
+        }
+      }
+    });
+    const mcpRpc = (id, method, params = {}) =>
+      new Promise((resolve, reject) => {
+        const t = setTimeout(() => reject(new Error(`MCP RPC ${method} timeout`)), 5000);
+        mcpWaiters.set(id, (msg) => {
+          clearTimeout(t);
+          resolve(msg);
+        });
+        mcpChild.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+      });
+
+    const mcpInit = await mcpRpc(1, "initialize", { protocolVersion: "2025-03-26" });
+    assert.equal(mcpInit.result.serverInfo.version, "3.3.0");
+    const mcpList = await mcpRpc(2, "tools/list");
+    const mcpNames = new Set((mcpList.result?.tools || []).map((t) => t.name));
+    for (const expectedTool of [
+      "parse_quota_text",
+      "get_brain_stats",
+      "reveal_brain_path",
+      "get_doctor",
+      "export_report",
+      "backup_settings",
+      "import_settings",
+    ]) {
+      assert.ok(mcpNames.has(expectedTool), `MCP missing tool ${expectedTool}`);
+    }
+    const mcpParse = await mcpRpc(3, "tools/call", {
+      name: "parse_quota_text",
+      arguments: { rawText: "Gemini Models\n5h limit\n70% left\nResets in 1h 20m" },
+    });
+    assert.equal(mcpParse.result.structuredContent.ok, true);
+    const mcpDoctor = await mcpRpc(4, "tools/call", { name: "get_doctor", arguments: {} });
+    assert.equal(mcpDoctor.result.structuredContent.version, "3.3.0");
+    const mcpRevealBlocked = await mcpRpc(5, "tools/call", {
+      name: "reveal_brain_path",
+      arguments: { path: "/etc/hosts" },
+    });
+    assert.equal(mcpRevealBlocked.result.isError, true);
+    const mcpXlsx = await mcpRpc(6, "tools/call", {
+      name: "export_report",
+      arguments: { format: "xlsx", range: "today" },
+    });
+    assert.equal(mcpXlsx.result.structuredContent.ok, true);
+    assert.equal(Buffer.from(mcpXlsx.result.structuredContent.base64, "base64").readUInt32LE(0), 0x04034b50);
+
+    // MCP dashboard bundle integrity check
+    const bundledHtml = buildDashboardHtml();
+    assert.ok(bundledHtml.length > 50_000);
+    assert.match(bundledHtml, /\/api\/quota\/parse/);
+    assert.match(bundledHtml, /\/api\/brain-stats/);
+    assert.match(bundledHtml, /\/api\/export/);
+    assert.match(bundledHtml, /\/api\/doctor/);
+    assert.match(bundledHtml, /\/api\/settings\/backup/);
+  } finally {
+    if (mcpChild && mcpChild.exitCode === null) {
+      try {
+        mcpChild.kill("SIGTERM");
+      } catch {
+        // ignore
+      }
+    }
+    if (server) await server.close();
+    fx.cleanup();
+    clearTelemetryCache();
+    resetAlertState();
+  }
 });

@@ -242,12 +242,78 @@ function createMcpBridgeShim(embeddedPetsData) {
       refreshNext = true;
       return jsonRes({ ok: true });
     }
+    if (url.pathname === '/api/quota/parse' && init?.method?.toUpperCase() === 'POST') {
+      try {
+        const body = init?.body ? JSON.parse(String(init.body)) : {};
+        return jsonRes(await callTool('parse_quota_text', body));
+      } catch (err) {
+        return jsonRes({ ok: false, error: err?.message || 'Quota parse failed' }, 400);
+      }
+    }
     if (url.pathname === '/api/quota/calibrate') {
       try {
         const body = init?.body ? JSON.parse(String(init.body)) : {};
+        cachedResult = null;
         return jsonRes(await callTool('calibrate_quota', body));
       } catch (err) {
         return jsonRes({ ok: false, error: err?.message || 'Calibration failed' }, 400);
+      }
+    }
+    if (url.pathname === '/api/brain-stats') {
+      try {
+        const refresh = url.searchParams.get('refresh') === '1';
+        return jsonRes(await callTool('get_brain_stats', { refresh }));
+      } catch (err) {
+        return jsonRes({ ok: false, error: err?.message || 'Brain stats failed' }, 500);
+      }
+    }
+    if (url.pathname === '/api/reveal-path' && init?.method?.toUpperCase() === 'POST') {
+      try {
+        const body = init?.body ? JSON.parse(String(init.body)) : {};
+        return jsonRes(await callTool('reveal_brain_path', body));
+      } catch (err) {
+        return jsonRes({ ok: false, error: err?.message || 'Reveal path rejected' }, 403);
+      }
+    }
+    if (url.pathname === '/api/doctor') {
+      try {
+        return jsonRes(await callTool('get_doctor', {}));
+      } catch (err) {
+        return jsonRes({ ok: false, error: err?.message || 'Doctor check failed' }, 500);
+      }
+    }
+    if (url.pathname === '/api/export') {
+      try {
+        const method = init?.method?.toUpperCase() || 'GET';
+        let args = {};
+        if (method === 'POST') {
+          args = init?.body ? JSON.parse(String(init.body)) : {};
+        } else {
+          for (const k of ['format', 'range', 'startDate', 'endDate', 'from', 'to', 'pool', 'clientSource']) {
+            const v = url.searchParams.get(k);
+            if (v) args[k] = v;
+          }
+        }
+        return jsonRes(await callTool('export_report', args));
+      } catch (err) {
+        return jsonRes({ ok: false, error: err?.message || 'Export failed' }, 400);
+      }
+    }
+    if (url.pathname === '/api/settings/backup') {
+      try {
+        return jsonRes(await callTool('backup_settings', {}));
+      } catch (err) {
+        return jsonRes({ ok: false, error: err?.message || 'Backup failed' }, 500);
+      }
+    }
+    if (url.pathname === '/api/settings/import' && init?.method?.toUpperCase() === 'POST') {
+      try {
+        const body = init?.body ? JSON.parse(String(init.body)) : {};
+        clearStudioCache();
+        cachedResult = null;
+        return jsonRes(await callTool('import_settings', body));
+      } catch (err) {
+        return jsonRes({ ok: false, error: err?.message || 'Import failed' }, 400);
       }
     }
     if (url.pathname === '/api/analytics') {
@@ -266,13 +332,13 @@ function createMcpBridgeShim(embeddedPetsData) {
       if (cachedResult && Date.now() - cachedResult.ts < 3000) {
         const d = cachedResult.data;
         const match = d.view === reqView && (!d.range || d.range === reqRange) && (reqView !== 'model' || d.model === reqModel) && (reqView !== 'session' || d.session?.conversationId === (p.get('session') || ''));
-        if (match && !p.get('tool') && !p.get('day') && !p.get('workspace') && !p.get('skill') && !p.get('command') && !p.get('q') && (Number(p.get('page') || 1) === 1)) {
+        if (match && !p.get('tool') && !p.get('day') && !p.get('workspace') && !p.get('skill') && !p.get('command') && !p.get('pool') && !p.get('clientSource') && !p.get('q') && (Number(p.get('page') || 1) === 1)) {
           cachedResult = null;
           return jsonRes(d);
         }
       }
       const args = { view: reqView, range: reqRange };
-      for (const k of ['model', 'session', 'from', 'to', 'day', 'workspace', 'skill', 'command', 'q', 'sort', 'tab', 'tool']) {
+      for (const k of ['model', 'session', 'from', 'to', 'day', 'workspace', 'skill', 'command', 'pool', 'clientSource', 'q', 'sort', 'tab', 'tool']) {
         const v = p.get(k);
         if (v) args[k] = v;
       }
@@ -308,6 +374,12 @@ function createMcpBridgeShim(embeddedPetsData) {
             activePetId: 'gemini-neko-tan',
             desktopPetEnabled: true,
             scale: 1.0,
+            opacity: 1.0,
+            privacyBlur: false,
+            uiScale: 1.0,
+            alertUsedThresholdPct: 80,
+            alertEnabled: true,
+            alertCooldownMin: 30,
             showSpeechBubble: true,
             showPill: false,
             compactPill: false,
@@ -359,7 +431,7 @@ function createMcpBridgeShim(embeddedPetsData) {
   };
 
   (async () => {
-    const info = { name: 'gemipulse', version: '3.2.4' };
+    const info = { name: 'gemipulse', version: '3.3.0' };
     try {
       let res;
       try {

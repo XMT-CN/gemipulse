@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { parentPort, workerData } from "node:worker_threads";
@@ -6,8 +7,16 @@ const { coreDir, petsDir, configDir, antigravityDir } = workerData;
 
 const importCore = (file) => import(pathToFileURL(path.join(coreDir, file)).href);
 const [
-  { clearTelemetryCache, computeAnalytics, loadTelemetrySnapshot },
-  { calibrateQuota, computeQuotaPools },
+  {
+    buildDoctorInfo,
+    buildExportReportPayload,
+    clearTelemetryCache,
+    computeAnalytics,
+    DEFAULT_ANTIGRAVITY_DIR,
+    importSettingsBackup,
+    loadTelemetrySnapshot,
+  },
+  { calibrateQuota, computeQuotaPools, loadQuotaConfig, parseOfficialUsageText },
   {
     deleteUserPetPack,
     getPetAsset,
@@ -16,10 +25,12 @@ const [
     savePetSettings,
     uploadPetPack,
   },
+  { scanBrainStorage, validateBrainRevealPath },
 ] = await Promise.all([
   importCore("telemetry.mjs"),
   importCore("quota.mjs"),
   importCore("pet-store.mjs"),
+  importCore("brain-stats.mjs"),
 ]);
 
 const MAX_BYTES = 900 * 1024;
@@ -48,10 +59,12 @@ function formatPoolSummary(p) {
 function trimPayloadIfNeeded(data) {
   if (Buffer.byteLength(JSON.stringify(data), "utf8") <= MAX_BYTES) return data;
   const clone = structuredClone(data);
+  if (Array.isArray(clone.stepDetails)) clone.stepDetails = clone.stepDetails.slice(0, 100);
   if (Array.isArray(clone.calls?.items)) clone.calls.items = clone.calls.items.slice(0, 10);
   if (Array.isArray(clone.sessions?.items)) clone.sessions.items = clone.sessions.items.slice(0, 10);
   if (Array.isArray(clone.insights?.sessionCards)) clone.insights.sessionCards = clone.insights.sessionCards.slice(0, 30);
   if (Buffer.byteLength(JSON.stringify(clone), "utf8") > MAX_BYTES) {
+    if (Array.isArray(clone.stepDetails)) clone.stepDetails = clone.stepDetails.slice(0, 30);
     if (clone.calls) clone.calls.items = [];
     if (clone.sessions) clone.sessions.items = [];
     if (clone.insights?.sessionCards) clone.insights.sessionCards = clone.insights.sessionCards.slice(0, 12);
@@ -63,7 +76,7 @@ function trimPayloadIfNeeded(data) {
 function runAnalytics(args = {}) {
   if (args.refresh === true) clearTelemetryCache();
   const nowMs = Date.now();
-  const snapshot = loadTelemetrySnapshot({ antigravityDir, nowMs });
+  const snapshot = loadTelemetrySnapshot({ antigravityDir, configDir, nowMs });
   const pools = computeQuotaPools(snapshot.allTurns, { configDir, nowMs });
   const query = {
     view: args.view === "model" ? "model" : args.view === "session" ? "session" : "overview",
@@ -74,6 +87,8 @@ function runAnalytics(args = {}) {
     to: args.to || undefined,
     day: args.day || undefined,
     workspace: args.workspace || undefined,
+    pool: args.pool || undefined,
+    clientSource: args.clientSource || undefined,
     skill: args.skill || undefined,
     command: args.command || undefined,
     q: args.q || undefined,
@@ -148,18 +163,114 @@ function buildPetStudioPayload() {
   return { ok: true, pets, settings };
 }
 
-function handleToolCall(name, args = {}) {
+async function handleToolCall(name, args = {}) {
+  const resolvedAntigravityDir = antigravityDir || DEFAULT_ANTIGRAVITY_DIR;
+  const resolvedBrainDir = path.join(resolvedAntigravityDir, "brain");
+
   if (name === "open_usage_dashboard" || name === "get_usage_analytics") {
     const data = runAnalytics(args);
     return { content: [{ type: "text", text: summarizeAnalytics(data) }], structuredContent: trimPayloadIfNeeded(data) };
   }
+  if (name === "parse_quota_text") {
+    const parsed = parseOfficialUsageText(args?.rawText, Date.now());
+    return {
+      content: [{ type: "text", text: `解析完成：识别 ${parsed.parsedCount || 0} 个额度窗口` }],
+      structuredContent: parsed,
+    };
+  }
   if (name === "calibrate_quota") {
     const nowMs = Date.now();
-    const snapshot = loadTelemetrySnapshot({ antigravityDir, nowMs });
+    const snapshot = loadTelemetrySnapshot({ antigravityDir, configDir, nowMs });
     calibrateQuota(args, { configDir, nowMs, allTurns: snapshot.allTurns });
     const pools = computeQuotaPools(snapshot.allTurns, { configDir, nowMs });
     const summary = pools.map(formatPoolSummary).join(" | ");
     return { content: [{ type: "text", text: `已更新本地额度配置: ${summary}` }], structuredContent: { ok: true, pools } };
+  }
+  if (name === "get_brain_stats") {
+    const stats = scanBrainStorage({
+      brainDir: resolvedBrainDir,
+      force: args?.refresh === true,
+      nowMs: Date.now(),
+    });
+    return {
+      content: [{ type: "text", text: `Brain 占用 ${stats.totalMB || 0} MB (${stats.dirCount || 0} 会话)` }],
+      structuredContent: stats,
+    };
+  }
+  if (name === "reveal_brain_path") {
+    const check = validateBrainRevealPath(args?.path, resolvedBrainDir);
+    if (!check.ok || !check.resolvedPath) {
+      return {
+        isError: true,
+        content: [{ type: "text", text: check.error || "Forbidden path" }],
+        structuredContent: { ok: false, error: check.error || "Forbidden path" },
+      };
+    }
+    if (process.platform === "darwin") {
+      await new Promise((resolve, reject) => {
+        execFile("open", ["-R", check.resolvedPath], (err) => {
+          if (err) reject(err);
+          else resolve();
+        });
+      });
+    }
+    return {
+      content: [{ type: "text", text: `已在 Finder 中显示: ${check.resolvedPath}` }],
+      structuredContent: { ok: true, path: check.resolvedPath },
+    };
+  }
+  if (name === "get_doctor") {
+    const nowMs = Date.now();
+    const snapshot = loadTelemetrySnapshot({ antigravityDir, configDir, nowMs });
+    const pools = computeQuotaPools(snapshot.allTurns, { configDir, nowMs });
+    const doctor = buildDoctorInfo(snapshot, pools, {
+      nowMs,
+      antigravityDir: resolvedAntigravityDir,
+      configDir,
+    });
+    return {
+      content: [{ type: "text", text: `GemiPulse v${doctor.version} (pricing ${doctor.pricingVersion})` }],
+      structuredContent: { ok: true, ...doctor },
+    };
+  }
+  if (name === "export_report") {
+    const nowMs = Date.now();
+    const analytics = runAnalytics({
+      view: "overview",
+      range: args.range || "today",
+      from: args.startDate || args.from,
+      to: args.endDate || args.to,
+      pool: args.pool,
+      clientSource: args.clientSource,
+      pageSize: 100,
+    });
+    const report = buildExportReportPayload(analytics, args.format || "md", { nowMs });
+    const { buffer: _buf, ...jsonPayload } = report;
+    return {
+      content: [{ type: "text", text: `已生成导出文件 ${report.filename}` }],
+      structuredContent: jsonPayload,
+    };
+  }
+  if (name === "backup_settings") {
+    const backup = {
+      ok: true,
+      version: "3.3.0",
+      exportedAt: new Date().toISOString(),
+      quotaConfig: loadQuotaConfig(configDir),
+      petSettings: loadPetSettings(configDir),
+    };
+    return {
+      content: [{ type: "text", text: "已生成配置备份 JSON" }],
+      structuredContent: backup,
+    };
+  }
+  if (name === "import_settings") {
+    const restored = importSettingsBackup(args, { configDir, nowMs: Date.now() });
+    clearTelemetryCache();
+    return {
+      content: [{ type: "text", text: "已导入并恢复配置" }],
+      structuredContent: { ok: true, ...restored },
+    };
   }
   if (name === "get_pet_studio") {
     const payload = buildPetStudioPayload();
@@ -192,16 +303,17 @@ function handleToolCall(name, args = {}) {
   return { isError: true, content: [{ type: "text", text: `Unknown tool: ${name}` }] };
 }
 
-parentPort.on("message", (msg) => {
+parentPort.on("message", async (msg) => {
   const { id, name, args } = msg || {};
   try {
-    const result = handleToolCall(name, args || {});
+    const result = await handleToolCall(name, args || {});
     parentPort.postMessage({ id, result });
   } catch (err) {
+    const code = Number.isInteger(err?.code) ? err.code : -32603;
     parentPort.postMessage({
       id,
       error: {
-        code: err?.code || -32603,
+        code,
         message: err?.message || "Worker tool error",
         stack: err?.stack || "",
       },

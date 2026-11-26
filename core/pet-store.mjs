@@ -40,6 +40,12 @@ export const LEGACY_REMOVED_BUILTIN_IDS = Object.freeze(
 export const DEFAULT_PET_SETTINGS = Object.freeze({
   activePetId: "gemini-neko-tan",
   scale: 1.0,
+  opacity: 1.0,
+  privacyBlur: false,
+  uiScale: 1.0,
+  alertUsedThresholdPct: 80,
+  alertEnabled: true,
+  alertCooldownMin: 30,
   desktopPetEnabled: true,
   showSpeechBubble: true,
   showPill: false,
@@ -250,8 +256,16 @@ export function getPetAsset(packId, filename, options = {}) {
   return null;
 }
 
+function clampRounded(value, min, max, decimals, fallback) {
+  if (value === undefined || value === null || value === "") return fallback;
+  const num = Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  const clamped = Math.min(max, Math.max(min, num));
+  return decimals === 0 ? Math.round(clamped) : Number(clamped.toFixed(decimals));
+}
+
 function normalizeSettings(raw, configDir = DEFAULT_CONFIG_DIR) {
-  const s = raw && typeof raw === "object" ? raw : {};
+  const s = raw && typeof raw !== "object" ? {} : (raw || {});
   const scaleNum = Number(s.scale);
   let activePetId =
     typeof s.activePetId === "string" && PACK_ID_RE.test(s.activePetId.trim())
@@ -276,6 +290,26 @@ function normalizeSettings(raw, configDir = DEFAULT_CONFIG_DIR) {
       Number.isFinite(scaleNum) && scaleNum >= 0.5 && scaleNum <= 2.0
         ? Number(scaleNum.toFixed(2))
         : DEFAULT_PET_SETTINGS.scale,
+    opacity: clampRounded(s.opacity, 0.35, 1.0, 2, DEFAULT_PET_SETTINGS.opacity),
+    privacyBlur:
+      typeof s.privacyBlur === "boolean" ? s.privacyBlur : DEFAULT_PET_SETTINGS.privacyBlur,
+    uiScale: clampRounded(s.uiScale, 0.85, 1.25, 2, DEFAULT_PET_SETTINGS.uiScale),
+    alertUsedThresholdPct: clampRounded(
+      s.alertUsedThresholdPct,
+      50,
+      98,
+      0,
+      DEFAULT_PET_SETTINGS.alertUsedThresholdPct
+    ),
+    alertEnabled:
+      typeof s.alertEnabled === "boolean" ? s.alertEnabled : DEFAULT_PET_SETTINGS.alertEnabled,
+    alertCooldownMin: clampRounded(
+      s.alertCooldownMin,
+      5,
+      180,
+      0,
+      DEFAULT_PET_SETTINGS.alertCooldownMin
+    ),
     desktopPetEnabled:
       typeof s.desktopPetEnabled === "boolean"
         ? s.desktopPetEnabled

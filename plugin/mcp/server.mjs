@@ -43,6 +43,8 @@ const QUERY_PROPS = {
   page: { type: "integer", minimum: 1, description: "页码，默认 1" },
   pageSize: { type: "integer", minimum: 1, maximum: 100, description: "每页条数，默认 10" },
   tool: { type: "string", description: "按工具名筛选调用明细" },
+  pool: { type: "string", enum: ["all", "gemini", "claudeGpt"], description: "按额度池筛选：all、gemini 或 claudeGpt" },
+  clientSource: { type: "string", enum: ["all", "app", "ide", "cli", "unknown"], description: "按客户端来源筛选：all、app、ide、cli" },
 };
 
 const TOOLS = [
@@ -80,6 +82,7 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
+        rawText: { type: "string", description: "直接粘贴 View Usage 原始多行文本进行一次性解析与全池校准" },
         planTier: { type: "string", enum: ["ultra", "pro"], description: "套餐档位：ultra 或 pro" },
         poolId: { type: "string", enum: ["gemini", "claudeGpt"] },
         mode: { type: "string", enum: ["usage", "calibrated", "budget"] },
@@ -141,6 +144,77 @@ const TOOLS = [
       properties: { id: { type: "string" } },
       required: ["id"],
     },
+    _meta: { ui: { visibility: ["app"] } },
+  },
+  {
+    name: "parse_quota_text",
+    title: "解析 View Usage 文本",
+    description: "只读解析 Antigravity View Usage 粘贴文本并返回结构化额度预览。",
+    inputSchema: {
+      type: "object",
+      properties: { rawText: { type: "string" } },
+    },
+    _meta: { ui: { visibility: ["app"] } },
+  },
+  {
+    name: "get_brain_stats",
+    title: "读取 Brain 存储诊断",
+    description: "只读扫描 ~/.gemini/antigravity/brain 目录占用分布与会话体积排行。",
+    inputSchema: {
+      type: "object",
+      properties: { refresh: { type: "boolean" } },
+    },
+    _meta: { ui: { visibility: ["app"] } },
+  },
+  {
+    name: "reveal_brain_path",
+    title: "在 Finder 中定位 Brain 目录",
+    description: "校验路径严格位于 brain 目录内后，在 Finder 中选中显示该路径（只读，绝不删除）。",
+    inputSchema: {
+      type: "object",
+      properties: { path: { type: "string" } },
+      required: ["path"],
+    },
+    _meta: { ui: { visibility: ["app"] } },
+  },
+  {
+    name: "get_doctor",
+    title: "读取 GemiPulse 自检诊断",
+    description: "返回版本、定价表版本、SQLite 只读回退状态、额度锚点新鲜度与缓存状态。",
+    inputSchema: { type: "object", properties: {} },
+    _meta: { ui: { visibility: ["app"] } },
+  },
+  {
+    name: "export_report",
+    title: "导出用量报告",
+    description: "生成 Markdown、CSV 或 5-Sheet Excel (.xlsx) 用量报告并返回 Base64 / 文本内容。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        format: { type: "string", enum: ["md", "csv", "xlsx"] },
+        range: { type: "string" },
+        startDate: { type: "string" },
+        endDate: { type: "string" },
+        from: { type: "string" },
+        to: { type: "string" },
+        pool: { type: "string" },
+        clientSource: { type: "string" },
+      },
+    },
+    _meta: { ui: { visibility: ["app"] } },
+  },
+  {
+    name: "backup_settings",
+    title: "导出配置备份",
+    description: "导出当前 quota_config.json 与 pet_settings.json 备份 JSON。",
+    inputSchema: { type: "object", properties: {} },
+    _meta: { ui: { visibility: ["app"] } },
+  },
+  {
+    name: "import_settings",
+    title: "恢复配置备份",
+    description: "校验并恢复 quotaConfig 与 petSettings 配置。",
+    inputSchema: { type: "object", additionalProperties: true },
     _meta: { ui: { visibility: ["app"] } },
   },
 ];
@@ -264,7 +338,7 @@ function handleRequest(req) {
     return {
       protocolVersion: typeof params.protocolVersion === "string" ? params.protocolVersion : "2025-03-26",
       capabilities: { tools: {}, resources: {} },
-      serverInfo: { name: "gemipulse", version: "3.2.4" },
+      serverInfo: { name: "gemipulse", version: "3.3.0" },
     };
   }
   if (method === "ping") return {};

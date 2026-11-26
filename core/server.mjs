@@ -1,11 +1,15 @@
+import { execFile } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { scanBrainStorage, validateBrainRevealPath } from "./brain-stats.mjs";
 import {
   DEFAULT_CONFIG_DIR,
   calibrateQuota,
   computeQuotaPools,
+  loadQuotaConfig,
+  parseOfficialUsageText,
 } from "./quota.mjs";
 import {
   DEFAULT_PETS_DIR,
@@ -18,8 +22,11 @@ import {
 } from "./pet-store.mjs";
 import {
   DEFAULT_ANTIGRAVITY_DIR,
+  buildDoctorInfo,
+  buildExportReportPayload,
   computeAnalytics,
   computePetState,
+  importSettingsBackup,
   loadTelemetrySnapshot,
   refreshTelemetryCache,
 } from "./telemetry.mjs";
@@ -120,6 +127,11 @@ function stateSignature(state) {
     today: state.today,
     last30d: state.last30d,
     petSettings: state.petSettings,
+    opacity: state.opacity,
+    privacyBlur: state.privacyBlur,
+    uiScale: state.uiScale,
+    alerts: state.alerts,
+    live: state.live,
   });
 }
 
@@ -209,10 +221,16 @@ export function createAppServer(options = {}) {
       configDir,
       nowMs,
     });
-    const petState = computePetState(snapshot, pools, { nowMs, timeZone });
+    const petSettings = loadPetSettings(configDir);
+    const petState = computePetState(snapshot, pools, {
+      nowMs,
+      timeZone,
+      configDir,
+      petSettings,
+    });
     return {
       ...petState,
-      petSettings: loadPetSettings(configDir),
+      petSettings,
     };
   }
 
@@ -234,6 +252,8 @@ export function createAppServer(options = {}) {
         to: searchParams.get("to") || undefined,
         day: searchParams.get("day") || undefined,
         workspace: searchParams.get("workspace") || undefined,
+        pool: searchParams.get("pool") || undefined,
+        clientSource: searchParams.get("clientSource") || undefined,
         skill: searchParams.get("skill") || undefined,
         command: searchParams.get("command") || undefined,
         q: searchParams.get("q") || undefined,
@@ -632,6 +652,79 @@ export function createAppServer(options = {}) {
         return;
       }
 
+      if (method === "GET" && pathname === "/api/brain-stats") {
+        const resolvedBrainDir = brainDir || path.join(antigravityDir, "brain");
+        const stats = scanBrainStorage({
+          brainDir: resolvedBrainDir,
+          force: url.searchParams.get("refresh") === "1",
+          nowMs: getNowMs(),
+        });
+        sendJson(req, res, 200, stats);
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/reveal-path") {
+        let body;
+        try {
+          body = await readJsonBody(req);
+        } catch (err) {
+          sendJson(req, res, 400, { ok: false, error: err.message });
+          return;
+        }
+        const resolvedBrainDir = brainDir || path.join(antigravityDir, "brain");
+        const check = validateBrainRevealPath(body?.path, resolvedBrainDir);
+        if (!check.ok || !check.resolvedPath) {
+          sendJson(req, res, 403, { ok: false, error: check.error || "Forbidden path" });
+          return;
+        }
+        try {
+          if (process.platform === "darwin") {
+            await new Promise((resolve, reject) => {
+              execFile("open", ["-R", check.resolvedPath], (err) => {
+                if (err) reject(err);
+                else resolve();
+              });
+            });
+          }
+          sendJson(req, res, 200, { ok: true, path: check.resolvedPath });
+        } catch (err) {
+          sendJson(req, res, 500, { ok: false, error: err?.message || "Failed to reveal path" });
+        }
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/doctor") {
+        const nowMs = getNowMs();
+        const snapshot = getSnapshot(nowMs, false);
+        const pools = computeQuotaPools(snapshot.allTurns, { configDir, nowMs });
+        const doctor = buildDoctorInfo(snapshot, pools, {
+          nowMs,
+          timeZone,
+          antigravityDir,
+          configDir,
+        });
+        sendJson(req, res, 200, {
+          ok: true,
+          ...doctor,
+          port: boundPort,
+          uptimeMs: Math.max(0, Date.now() - startedAtMs),
+        });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/quota/parse") {
+        let body;
+        try {
+          body = await readJsonBody(req);
+        } catch (err) {
+          sendJson(req, res, 400, { ok: false, error: err.message });
+          return;
+        }
+        const parsed = parseOfficialUsageText(body?.rawText, getNowMs());
+        sendJson(req, res, 200, parsed);
+        return;
+      }
+
       if (method === "POST" && pathname === "/api/quota/calibrate") {
         let body;
         try {
@@ -640,13 +733,101 @@ export function createAppServer(options = {}) {
           sendJson(req, res, 400, { ok: false, error: err.message });
           return;
         }
-        const nowMs = getNowMs();
-        const snapshot = getSnapshot(nowMs, false);
-        calibrateQuota(body, { configDir, nowMs, allTurns: snapshot.allTurns });
-        invalidateMemo();
-        const nextState = buildState(true);
-        broadcastState(nextState);
-        sendJson(req, res, 200, nextState);
+        try {
+          const nowMs = getNowMs();
+          const snapshot = getSnapshot(nowMs, false);
+          calibrateQuota(body, { configDir, nowMs, allTurns: snapshot.allTurns });
+          invalidateMemo();
+          const nextState = buildState(true);
+          broadcastState(nextState);
+          sendJson(req, res, 200, nextState);
+        } catch (err) {
+          sendJson(req, res, err?.statusCode || 400, { ok: false, error: err?.message || "Calibration failed" });
+        }
+        return;
+      }
+
+      if ((method === "GET" || method === "POST") && pathname === "/api/export") {
+        let params = {};
+        if (method === "POST") {
+          try {
+            params = await readJsonBody(req);
+          } catch (err) {
+            sendJson(req, res, 400, { ok: false, error: err.message });
+            return;
+          }
+        } else {
+          for (const k of ["format", "range", "startDate", "endDate", "from", "to", "pool", "clientSource"]) {
+            const v = url.searchParams.get(k);
+            if (v) params[k] = v;
+          }
+        }
+        try {
+          const nowMs = getNowMs();
+          const snapshot = getSnapshot(nowMs, false);
+          const pools = computeQuotaPools(snapshot.allTurns, { configDir, nowMs });
+          const analytics = computeAnalytics(
+            {
+              view: "overview",
+              range: params.range || "today",
+              from: params.startDate || params.from || undefined,
+              to: params.endDate || params.to || undefined,
+              pool: params.pool || undefined,
+              clientSource: params.clientSource || undefined,
+              pageSize: 100,
+            },
+            { snapshot, pools, timeZone, nowMs }
+          );
+          const report = buildExportReportPayload(analytics, params.format || "md", { nowMs, timeZone });
+          if (method === "GET" && url.searchParams.get("download") === "1") {
+            res.writeHead(200, {
+              "Content-Type": report.mimeType,
+              "Content-Disposition": `attachment; filename="${report.filename}"`,
+              "Cache-Control": "no-store",
+              ...buildCorsHeaders(req),
+            });
+            res.end(report.buffer);
+            return;
+          }
+          const { buffer: _buf, ...jsonPayload } = report;
+          sendJson(req, res, 200, jsonPayload);
+        } catch (err) {
+          sendJson(req, res, err?.statusCode || 400, { ok: false, error: err?.message || "Export failed" });
+        }
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/settings/backup") {
+        sendJson(req, res, 200, {
+          ok: true,
+          version: "3.3.0",
+          exportedAt: new Date(getNowMs()).toISOString(),
+          quotaConfig: loadQuotaConfig(configDir),
+          petSettings: loadPetSettings(configDir),
+        });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/settings/import") {
+        let body;
+        try {
+          body = await readJsonBody(req);
+        } catch (err) {
+          sendJson(req, res, 400, { ok: false, error: err.message });
+          return;
+        }
+        try {
+          const nowMs = getNowMs();
+          const restored = importSettingsBackup(body, { configDir, nowMs });
+          refreshTelemetryCache();
+          invalidateMemo();
+          const nextState = buildState(true);
+          if (restored.petSettings) broadcastPetSettings(restored.petSettings);
+          broadcastState(nextState);
+          sendJson(req, res, 200, { ok: true, ...restored, state: nextState });
+        } catch (err) {
+          sendJson(req, res, err?.statusCode || 400, { ok: false, error: err?.message || "Settings import failed" });
+        }
         return;
       }
 

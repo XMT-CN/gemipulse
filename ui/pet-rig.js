@@ -43,6 +43,8 @@
     activePetId: 'gemini-neko-tan',
     desktopPetEnabled: true,
     scale: 1.0,
+    opacity: 1.0,
+    privacyBlur: false,
     showSpeechBubble: true,
     showPill: false,
     compactPill: false,
@@ -97,9 +99,19 @@
     quotaPopover: document.getElementById('quotaPopover'),
     popoverHeader: document.getElementById('popoverHeader'),
     popoverModeBadge: document.getElementById('popoverModeBadge'),
+    popoverCloseBtn: document.getElementById('popoverCloseBtn'),
+    popoverLiveSummary: document.getElementById('popoverLiveSummary'),
+    popoverWorkspaceLabel: document.getElementById('popoverWorkspaceLabel'),
+    popoverTodayLabel: document.getElementById('popoverTodayLabel'),
+    popoverTpsLabel: document.getElementById('popoverTpsLabel'),
+    popoverAlertBanner: document.getElementById('popoverAlertBanner'),
     popoverPools: document.getElementById('popoverPools'),
+    quickCalBar: document.getElementById('quickCalBar'),
+    quickPasteCalBtn: document.getElementById('quickPasteCalBtn'),
+    quickPasteStatus: document.getElementById('quickPasteStatus'),
     calibrateToggleBtn: document.getElementById('calibrateToggleBtn'),
     calibrateDrawer: document.getElementById('calibrateDrawer'),
+    calPasteInput: document.getElementById('calPasteInput'),
     calStaleBadge: document.getElementById('calStaleBadge'),
     calPlanTierSelect: document.getElementById('calPlanTierSelect'),
     calGem5hPct: document.getElementById('calGem5hPct'),
@@ -125,6 +137,13 @@
     pill7dDot: document.getElementById('pill7dDot'),
     pill7dVal: document.getElementById('pill7dVal'),
     petSpeechBubble: document.getElementById('petSpeechBubble'),
+    petHoverHud: document.getElementById('petHoverHud'),
+    hoverHudTps: document.getElementById('hoverHudTps'),
+    hoverHudTrust: document.getElementById('hoverHudTrust'),
+    hoverHud5h: document.getElementById('hoverHud5h'),
+    hoverHud7d: document.getElementById('hoverHud7d'),
+    hoverHudReset: document.getElementById('hoverHudReset'),
+    petAlertIndicator: document.getElementById('petAlertIndicator'),
     petStage: document.getElementById('petStage'),
     petSkinHost: document.getElementById('petSkinHost'),
     petFlightLayer: document.getElementById('petFlightLayer'),
@@ -197,6 +216,13 @@
   let lastPatDir = 0;
   let lastPatImpulseAt = 0;
   let localPointerInside = false;
+  let isStageHovered = false;
+  let singleClickPopoverTimer = null;
+
+  // Hysteresis & Alerting state
+  const hysteresisPctCache = new Map();
+  const lastAlertBubbleAtByKey = new Map();
+  let activeAlerts = [];
 
   // Layout & suspension state
   let popoverOpen = false;
@@ -556,17 +582,224 @@
       els.petSpeechBubble.style.setProperty('--bubble-shift-x', `${bubShift.toFixed(1)}px`);
       els.petSpeechBubble.style.setProperty('--bubble-tail-x', `${tailOffset.toFixed(1)}px`);
     }
+
+    if (els.petHoverHud && !els.petHoverHud.classList.contains('hidden')) {
+      const hudW = Math.max(150, els.petHoverHud.offsetWidth || 190);
+      const desiredLeft = petCenterInView - hudW * 0.5;
+      const clampedLeft = clamp(desiredLeft, visLeft, Math.max(visLeft, visRight - hudW));
+      const hudShift = clampedLeft - desiredLeft;
+      els.petHoverHud.style.setProperty('--hover-hud-shift-x', `${hudShift.toFixed(1)}px`);
+    }
+  }
+
+  function isPrivacyBlurEnabled() {
+    return Boolean(petSettings.privacyBlur ?? currentState?.privacyBlur);
+  }
+
+  function applyPrivacyBlurState(enabled) {
+    document.body.classList.toggle('gp-privacy-blur', Boolean(enabled));
+  }
+
+  function applyDisplayHysteresisLocal(key, rawPct, deadband = 1) {
+    const next = clampPct(rawPct, 100);
+    const prev = hysteresisPctCache.get(key);
+    if (prev !== undefined && Math.abs(next - prev) <= deadband && next > 0 && next < 100) {
+      return prev;
+    }
+    hysteresisPctCache.set(key, next);
+    return next;
+  }
+
+  function normalizeAlerts(rawAlerts) {
+    const list = [];
+    const pushItem = (item, fallbackPoolId = null) => {
+      if (!item || typeof item !== 'object') return;
+      const poolId = item.poolId || item.pool || fallbackPoolId || 'gemini';
+      const active = Boolean(item.active);
+      const triggered = Boolean(item.triggered);
+      const usedPct = Number.isFinite(Number(item.usedPct)) ? Number(item.usedPct) : null;
+      const remainingPct = Number.isFinite(Number(item.remainingPct)) ? Number(item.remainingPct) : null;
+      list.push({
+        ...item,
+        poolId,
+        active,
+        triggered,
+        usedPct,
+        remainingPct,
+      });
+    };
+
+    if (Array.isArray(rawAlerts)) {
+      for (const item of rawAlerts) pushItem(item);
+    } else if (rawAlerts && typeof rawAlerts === 'object') {
+      const nested = rawAlerts.alerts || rawAlerts.active || rawAlerts.items || rawAlerts.list;
+      if (Array.isArray(nested)) {
+        for (const item of nested) pushItem(item);
+      } else {
+        for (const [key, val] of Object.entries(rawAlerts)) {
+          if (val && typeof val === 'object' && !Array.isArray(val) && (
+            'active' in val || 'triggered' in val || 'usedPct' in val || 'remainingPct' in val
+          )) {
+            pushItem(val, key);
+          }
+        }
+      }
+    }
+
+    return {
+      list,
+      activeAlerts: list.filter((a) => a.active),
+      triggeredAlerts: list.filter((a) => a.triggered),
+    };
+  }
+
+  function formatRunwayText(runway) {
+    if (!runway || typeof runway !== 'object') return '';
+    const rate = Number(runway.burnRatePpPerHour);
+    if (runway.reliable && Number.isFinite(rate) && rate > 0) {
+      let etaPart = '';
+      const etaHours = Number(runway.etaHours);
+      if (Number.isFinite(etaHours) && etaHours >= 0) {
+        if (etaHours < 1) {
+          etaPart = ` · ⏱️ ~${Math.max(1, Math.round(etaHours * 60))}m`;
+        } else if (etaHours < 24) {
+          etaPart = ` · ⏱️ ~${etaHours.toFixed(1).replace(/\.0$/, '')}h`;
+        } else {
+          const days = Math.floor(etaHours / 24);
+          const remHours = Math.round(etaHours % 24);
+          etaPart = remHours > 0 ? ` · ⏱️ ~${days}d ${remHours}h` : ` · ⏱️ ~${days}d`;
+        }
+      }
+      return `🔥 ${rate.toFixed(1)} pp/h${etaPart}`;
+    }
+    return runway.label || 'Stable';
+  }
+
+  function getShortestResetCountdown(pools, activePool) {
+    const now = Date.now();
+    const candidates = [];
+    const inspectPool = (pool) => {
+      if (!pool) return;
+      const isUsage = pool.sourceMode === 'usage' || pool.sourceMode === 'budget';
+      for (const win of [pool.fiveHour, pool.weekly]) {
+        if (!win) continue;
+        const resetAtMs = win.resetAt ? Date.parse(win.resetAt) : NaN;
+        if (Number.isFinite(resetAtMs) && resetAtMs > now) {
+          candidates.push({
+            ms: resetAtMs - now,
+            text: formatCleanResetText(`${Math.max(1, Math.ceil((resetAtMs - now) / 60000))}m`, 3600000),
+          });
+          continue;
+        }
+        if (!isUsage && win.resetInText && win.resetInText !== '--') {
+          const ms = parseResetDurationMs(win.resetInText, 0);
+          if (ms > 0) {
+            candidates.push({ ms, text: win.resetInText });
+          }
+        }
+      }
+    };
+
+    inspectPool(activePool);
+    if (candidates.length === 0 && Array.isArray(pools)) {
+      for (const p of pools) inspectPool(p);
+    }
+    if (candidates.length === 0) return '--';
+    candidates.sort((a, b) => a.ms - b.ms);
+    return `⏳ ${candidates[0].text}`;
+  }
+
+  function updateHoverHud() {
+    if (!els.petHoverHud) return;
+    const shouldShow =
+      isStageHovered &&
+      !popoverOpen &&
+      !edgePeekSide &&
+      !isDraggingNative &&
+      !window.__agyIsSuspended;
+
+    els.petHoverHud.classList.toggle('hidden', !shouldShow);
+    if (!shouldShow) return;
+
+    const st = currentState || {};
+    const pools = Array.isArray(st.pools) ? st.pools : [];
+    const pill = st.pill || {};
+    const activePool = pools.find((p) => p.id === st.pet?.activePoolId) || pools[0];
+    const poolId = activePool?.id || 'gemini';
+
+    const tps = Number(st.live?.tokPerSec ?? st.pet?.tokPerSec ?? 0);
+    const isWorking =
+      Boolean(st.live?.isActive) ||
+      ['thinking', 'working', 'tool', 'swarm', 'high_burn'].includes(liveMood);
+    if (tps > 0 && isWorking) {
+      els.hoverHudTps.textContent = `⚡ ${Math.round(tps)} tok/s`;
+      els.hoverHudTps.classList.remove('is-idle');
+    } else if (tps > 0) {
+      els.hoverHudTps.textContent = `待机 · ${Math.round(tps)} tok/s`;
+      els.hoverHudTps.classList.add('is-idle');
+    } else {
+      els.hoverHudTps.textContent = liveMood === 'sleep' ? '休眠' : '待机';
+      els.hoverHudTps.classList.add('is-idle');
+    }
+
+    const fiveRaw = pill.fiveHourRemainingPct ?? activePool?.fiveHour?.remainingPct ?? null;
+    const weekRaw = pill.weeklyRemainingPct ?? activePool?.weekly?.remainingPct ?? null;
+    const isEst =
+      activePool?.sourceMode === 'usage' ||
+      activePool?.sourceMode === 'budget' ||
+      fiveRaw === null ||
+      weekRaw === null;
+
+    const est5 = isEst
+      ? (pill.estimatedFiveHourRemainingPct ?? activePool?.fiveHour?.estimatedRemainingPct ?? 100)
+      : fiveRaw;
+    const est7 = isEst
+      ? (pill.estimatedWeeklyRemainingPct ?? activePool?.weekly?.estimatedRemainingPct ?? 100)
+      : weekRaw;
+
+    const disp5 = applyDisplayHysteresisLocal(`${poolId}:5h`, est5, 1);
+    const disp7 = applyDisplayHysteresisLocal(`${poolId}:7d`, est7, 1);
+    const prefix = isEst ? '~' : '';
+
+    els.hoverHud5h.textContent = `5h ${prefix}${Math.round(disp5)}%`;
+    els.hoverHud7d.textContent = `周 ${prefix}${Math.round(disp7)}%`;
+    els.hoverHud5h.className = `hover-hud-metric${statusTier(disp5) ? ` ${statusTier(disp5)}` : ''}`;
+    els.hoverHud7d.className = `hover-hud-metric${statusTier(disp7) ? ` ${statusTier(disp7)}` : ''}`;
+    els.hoverHudReset.textContent = getShortestResetCountdown(pools, activePool);
+
+    const hasAlert = activeAlerts.length > 0;
+    els.petHoverHud.classList.toggle('has-alert', hasAlert);
+    if (hasAlert) {
+      els.hoverHudTrust.textContent = '⚠ 余量偏低';
+      els.hoverHudTrust.classList.add('is-alert');
+    } else if (isEst) {
+      els.hoverHudTrust.textContent = '本地估算';
+      els.hoverHudTrust.classList.remove('is-alert');
+    } else if (activePool?.fiveHour?.stale || activePool?.weekly?.stale) {
+      els.hoverHudTrust.textContent = '建议校准';
+      els.hoverHudTrust.classList.remove('is-alert');
+    } else {
+      els.hoverHudTrust.textContent = activePool?.sourceMode === 'snapshot' ? '快照' : '已校准';
+      els.hoverHudTrust.classList.remove('is-alert');
+    }
+
+    applyEdgeHorizontalClamping();
   }
 
   function applyPetSettings(next, notifyNative = true) {
     if (!next || typeof next !== 'object') return;
     lastPetSettingsJson = JSON.stringify(next);
     petSettings = { ...DEFAULT_SETTINGS, ...petSettings, ...next };
+    petSettings.opacity = clamp(Number(petSettings.opacity) || 1.0, 0.35, 1.0);
+    petSettings.privacyBlur = Boolean(petSettings.privacyBlur);
     if (petSettings.themeMode) {
       applyThemeMode(petSettings.themeMode);
     }
-    els.controlBar.classList.toggle('pill-hidden', petSettings.showPill === false);
+    const showPill = petSettings.showPill !== false;
+    document.body.classList.toggle('has-control-bar', showPill);
+    els.controlBar.classList.toggle('pill-hidden', !showPill);
     els.controlBar.classList.toggle('compact', Boolean(petSettings.compactPill));
+    applyPrivacyBlurState(isPrivacyBlurEnabled());
     if (petSettings.showSpeechBubble === false) {
       hideSpeechBubble();
     }
@@ -576,6 +809,7 @@
     resetIdlePeekTimer();
     applyPetSkin(false);
     applyEdgeHorizontalClamping();
+    updateHoverHud();
     measureAndReportLayout(false);
     if (notifyNative) {
       postBridge({ action: 'setPetSettings', settings: petSettings });
@@ -640,10 +874,11 @@
     const st = currentState || {};
     const today = st.today || {};
     const last30d = st.last30d || {};
-    if (Number(today.totalTokens) > 0 || Number(today.turns) > 0) {
+    const blurOn = isPrivacyBlurEnabled();
+    if (!blurOn && (Number(today.totalTokens) > 0 || Number(today.turns) > 0)) {
       list.push(`今日 ${formatTokensShort(today.totalTokens)} · 约 ${formatUsd(today.costUsd)}`);
     }
-    if (Number(last30d.totalTokens) > 0) {
+    if (!blurOn && Number(last30d.totalTokens) > 0) {
       list.push(`近 30 天 ${formatTokensShort(last30d.totalTokens)} · 约 ${formatUsd(last30d.costUsd)}`);
     }
     const modelName = st.pet?.activeModelDisplay || st.activeModel?.displayName;
@@ -800,6 +1035,10 @@
       const r = toRoundedRect(pillBox, 3);
       if (r) rects.push(r);
     }
+    if (popoverOpen && !els.quotaPopover.classList.contains('hidden')) {
+      const popR = toRoundedRect(els.quotaPopover.getBoundingClientRect(), 2);
+      if (popR) rects.push(popR);
+    }
     return rects;
   }
 
@@ -895,6 +1134,7 @@
     } else if (calibrateOpen) {
       setCalibrateOpen(false, false);
     }
+    updateHoverHud();
     noteUserInteraction();
     measureAndReportLayout(true);
   }
@@ -978,7 +1218,7 @@
     remEl.className = `quota-rem-text is-bold${isEstimated ? ' is-est' : ''}`;
     const prefix = document.createElement('span');
     prefix.className = 'prefix';
-    prefix.textContent = '余 ';
+    prefix.textContent = isEstimated ? '余 ~' : '余 ';
     remEl.append(prefix, document.createTextNode(formatRemainingPctText(rem)));
 
     const resetEl = document.createElement('span');
@@ -989,14 +1229,39 @@
     return row;
   }
 
+  function createRunwayRow(fiveRunway, weeklyRunway) {
+    const fhText = fiveRunway ? formatRunwayText(fiveRunway) : '';
+    const wkText = weeklyRunway ? formatRunwayText(weeklyRunway) : '';
+    if (!fhText && !wkText) return null;
+
+    const row = document.createElement('div');
+    row.className = 'quota-runway-row tabular';
+
+    if (fhText) {
+      const span = document.createElement('span');
+      const burning = Boolean(fiveRunway?.reliable && Number(fiveRunway?.burnRatePpPerHour) > 0);
+      span.className = `quota-runway-pill${burning ? ' is-burning' : ''}`;
+      span.textContent = `5h ${fhText}`;
+      row.appendChild(span);
+    }
+    if (wkText) {
+      const span = document.createElement('span');
+      const burning = Boolean(weeklyRunway?.reliable && Number(weeklyRunway?.burnRatePpPerHour) > 0);
+      span.className = `quota-runway-pill${burning ? ' is-burning' : ''}`;
+      span.textContent = `周 ${wkText}`;
+      row.appendChild(span);
+    }
+    return row;
+  }
+
   function renderPools(pools) {
     const list = Array.isArray(pools) ? pools : [];
     els.popoverPools.textContent = '';
-    let hasUsagePool = false;
 
     for (const pool of list) {
       const section = document.createElement('div');
-      section.className = 'pool-section';
+      const poolHasAlert = activeAlerts.some((a) => a.poolId === pool.id || a.pool === pool.id);
+      section.className = `pool-section${poolHasAlert ? ' has-alert' : ''}`;
 
       const headRow = document.createElement('div');
       headRow.className = 'pool-header-row';
@@ -1009,10 +1274,9 @@
       const tier = (pool.planTier || pool.fiveHour?.planTier || currentState?.planTier || 'ultra') === 'pro' ? 'Pro' : 'Ultra';
 
       if (isUsage) {
-        hasUsagePool = true;
         const estBadge = document.createElement('span');
         estBadge.className = 'pool-status-badge';
-        estBadge.textContent = `估算 (${tier})`;
+        estBadge.textContent = pool.trustMeta?.labelZh || `本地估算 ±1~2% (${tier})`;
         headRow.appendChild(estBadge);
       } else if (pool.sourceMode === 'snapshot') {
         const snapBadge = document.createElement('span');
@@ -1037,22 +1301,12 @@
       section.append(headRow, sub);
 
       section.append(createQuotaRow('5h', pool.fiveHour, isUsage), createQuotaRow('周', pool.weekly, isUsage));
-      els.popoverPools.appendChild(section);
-    }
 
-    if (hasUsagePool && !calibrateOpen) {
-      const calRow = document.createElement('div');
-      calRow.className = 'popover-cal-row';
-      const calBtn = document.createElement('button');
-      calBtn.type = 'button';
-      calBtn.className = 'quota-cal-btn';
-      calBtn.textContent = '对齐官方 %';
-      calBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        setCalibrateOpen(true);
-      });
-      calRow.appendChild(calBtn);
-      els.popoverPools.appendChild(calRow);
+      const runwayRow = createRunwayRow(pool.fiveHour?.runway, pool.weekly?.runway);
+      if (runwayRow) {
+        section.appendChild(runwayRow);
+      }
+      els.popoverPools.appendChild(section);
     }
 
     const activePoolId = currentState?.pet?.activePoolId;
@@ -1060,7 +1314,7 @@
     const mode = badgePool?.sourceMode || (badgePool?.fiveHour?.remainingPct == null ? 'usage' : 'calibrated');
     const activeTier = (badgePool?.planTier || currentState?.planTier || 'ultra') === 'pro' ? 'Pro' : 'Ultra';
     els.popoverModeBadge.textContent = mode === 'usage' || mode === 'budget'
-      ? `估算 (${activeTier})`
+      ? `本地估算 (${activeTier})`
       : (MODE_LABELS[mode] || '已校准');
     els.popoverModeBadge.className = `mode-badge mode-${mode}`;
     if (popoverOpen) measureAndReportLayout(false);
@@ -1076,6 +1330,53 @@
       if (nextSettingsJson !== lastPetSettingsJson) {
         lastPetSettingsJson = nextSettingsJson;
         applyPetSettings(state.petSettings, true);
+      }
+    } else {
+      const patch = {};
+      if (state.privacyBlur !== undefined && Boolean(state.privacyBlur) !== Boolean(petSettings.privacyBlur)) {
+        patch.privacyBlur = Boolean(state.privacyBlur);
+      }
+      if (state.opacity !== undefined) {
+        const nextOp = clamp(Number(state.opacity) || 1.0, 0.35, 1.0);
+        if (Math.abs(nextOp - (Number(petSettings.opacity) || 1.0)) > 0.005) {
+          patch.opacity = nextOp;
+        }
+      }
+      if (Object.keys(patch).length > 0) {
+        applyPetSettings(patch, true);
+      } else if (state.privacyBlur !== undefined) {
+        applyPrivacyBlurState(Boolean(state.privacyBlur));
+      }
+    }
+
+    const alertSummary = normalizeAlerts(state.alerts);
+    activeAlerts = alertSummary.activeAlerts;
+    const hasAlert = activeAlerts.length > 0;
+    const hasDangerAlert = activeAlerts.some(
+      (a) => (a.remainingPct !== null && a.remainingPct < 10) || (a.usedPct !== null && a.usedPct >= 90)
+    );
+
+    if (els.petAlertIndicator) {
+      els.petAlertIndicator.classList.toggle('hidden', !hasAlert);
+      els.petAlertIndicator.classList.toggle('is-danger', hasDangerAlert);
+    }
+    if (els.quotaPill) {
+      els.quotaPill.classList.toggle('has-alert', hasAlert);
+    }
+    if (els.popoverAlertBanner) {
+      if (hasAlert) {
+        const parts = activeAlerts.map((a) => {
+          const name = a.poolName || (a.poolId === 'claudeGpt' ? 'Claude / GPT' : 'Gemini');
+          const remTxt = a.remainingPct !== null ? `余 ~${Math.round(a.remainingPct)}%` : (a.usedPct !== null ? `已用 ${Math.round(a.usedPct)}%` : '余量偏低');
+          return `${name} ${remTxt}`;
+        });
+        els.popoverAlertBanner.textContent = `⚠ 额度预警：${parts.join(' · ')}`;
+        els.popoverAlertBanner.classList.remove('hidden');
+        els.popoverAlertBanner.classList.toggle('is-danger', hasDangerAlert);
+      } else {
+        els.popoverAlertBanner.classList.add('hidden');
+        els.popoverAlertBanner.classList.remove('is-danger');
+        els.popoverAlertBanner.textContent = '';
       }
     }
 
@@ -1096,10 +1397,26 @@
     els.pillUsageText.classList.add('hidden');
     els.pillQuotaParts.classList.remove('hidden');
     els.pillPoolLabel.textContent = pill.poolLabel || 'Gemini';
-    els.pill5hVal.textContent = `${clampPct(val5, 100).toFixed(1)}%`;
-    els.pill7dVal.textContent = `${clampPct(val7, 100).toFixed(1)}%`;
+    els.pill5hVal.textContent = `${isUsagePill ? '~' : ''}${clampPct(val5, 100).toFixed(1)}%`;
+    els.pill7dVal.textContent = `${isUsagePill ? '~' : ''}${clampPct(val7, 100).toFixed(1)}%`;
     els.pill5hDot.className = `pill-dot${statusTier(val5) ? ` ${statusTier(val5)}` : ''}`;
     els.pill7dDot.className = `pill-dot${statusTier(val7) ? ` ${statusTier(val7)}` : ''}`;
+
+    if (els.popoverWorkspaceLabel && els.popoverTodayLabel && els.popoverTpsLabel) {
+      const wsName = state.live?.currentSessionTitle || state.pet?.conversationTitle || 'Antigravity';
+      const today = state.today || {};
+      const tps = Number(state.live?.tokPerSec ?? state.pet?.tokPerSec ?? 0);
+      els.popoverWorkspaceLabel.textContent = wsName;
+      els.popoverWorkspaceLabel.title = wsName;
+      els.popoverTodayLabel.textContent = `${formatUsd(today.costUsd)} · ${formatTokensShort(today.totalTokens)}`;
+      if (tps > 0 && (state.live?.isActive || ['thinking', 'working', 'tool', 'swarm', 'high_burn'].includes(state.pet?.mood))) {
+        els.popoverTpsLabel.textContent = `${Math.round(tps)} tok/s`;
+        els.popoverTpsLabel.classList.remove('is-idle');
+      } else {
+        els.popoverTpsLabel.textContent = tps > 0 ? `${Math.round(tps)} tok/s` : '待机';
+        els.popoverTpsLabel.classList.add('is-idle');
+      }
+    }
 
     renderPools(pools);
 
@@ -1127,18 +1444,22 @@
     if (nextMood === 'rest' && petSettings.restReminderEnabled === false) {
       nextMood = 'idle';
     }
+    if (hasAlert && (nextMood === 'idle' || nextMood === 'rest' || nextMood === 'sleep')) {
+      nextMood = 'high_burn';
+    }
     const prevMood = liveMood;
     const prevBurst = livePetMeta.isToolBurst;
     liveMood = nextMood;
     livePetMeta = {
       mood: nextMood,
       activeSubagents: Math.max(0, Number(pet.activeSubagents) || 0),
-      tokPerSec: Math.max(0, Number(pet.tokPerSec) || 0),
+      tokPerSec: Math.max(0, Number(state.live?.tokPerSec ?? pet.tokPerSec) || 0),
       isToolBurst: Boolean(pet.isToolBurst),
     };
 
     applyEffectiveMood();
     syncCuriousPeekState();
+    updateHoverHud();
 
     if (livePetMeta.isToolBurst && !prevBurst && !isDraggingNative && !edgePeekSide) {
       activeSkinCtrl?.burstParticles?.('stars', 4);
@@ -1146,6 +1467,19 @@
     }
 
     const now = Date.now();
+    if (hasRenderedOnce && alertSummary.triggeredAlerts.length > 0 && !popoverOpen && !edgePeekSide) {
+      for (const trig of alertSummary.triggeredAlerts) {
+        const key = `${trig.poolId || 'pool'}:${trig.window || '5h'}`;
+        const lastAt = lastAlertBubbleAtByKey.get(key) || 0;
+        if (now - lastAt >= 29 * 60_000) {
+          lastAlertBubbleAtByKey.set(key, now);
+          const poolLabel = trig.poolName || (trig.poolId === 'claudeGpt' ? 'Claude / GPT' : 'Gemini');
+          const remTxt = trig.remainingPct !== null ? `余 ~${Math.round(trig.remainingPct)}%` : '余量已过阈值';
+          showSpeechBubble(`⚠ ${poolLabel} 额度偏紧（${remTxt}），注意控制消耗节奏 ✦`, 4200);
+          break;
+        }
+      }
+    }
     if (hasRenderedOnce && prevMood !== nextMood && nextMood !== 'idle') {
       if (nextMood === 'rest' && now - lastRestTipAt > 180000) {
         lastRestTipAt = now;
@@ -1525,11 +1859,14 @@
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
       renderState(data);
+      if (calibrateOpen) syncCalibrateInputsFromState();
       els.calStatus.textContent = '已保存';
       setTimeout(() => { if (els.calStatus.textContent === '已保存') els.calStatus.textContent = ''; }, 1800);
+      return { ok: true, data };
     } catch (err) {
       els.calStatus.classList.add('error');
       els.calStatus.textContent = err.message || '保存失败';
+      return { ok: false, error: err };
     } finally {
       els.calSaveBtn.disabled = false;
       els.calResetBtn.disabled = false;
@@ -1734,6 +2071,18 @@
         label: edgePeekSide ? '从屏幕边探出' : '躲进屏幕边探头',
         fn: () => (edgePeekSide ? exitEdgePeek('menu') : enterEdgePeek('right')),
       },
+      {
+        label: isPrivacyBlurEnabled() ? '✓ 隐私打码模式' : '隐私打码模式',
+        fn: () => {
+          const nextBlur = !isPrivacyBlurEnabled();
+          applyPetSettings({ privacyBlur: nextBlur }, false);
+          apiFetch('/api/pet-settings', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ privacyBlur: nextBlur }),
+          }).catch(() => {});
+        },
+      },
       { label: '星灵定制工坊', fn: () => openModal({ subview: 'studio' }) },
       ...(petCatalog.length
         ? petCatalog
@@ -1786,6 +2135,8 @@
   window.__agyNativeDrag = (phase, impactSpeed = 0) => {
     if (phase === 'start') {
       isDraggingNative = true;
+      clearTimeout(singleClickPopoverTimer);
+      singleClickPopoverTimer = null;
       clearNativeWalkWatchdog();
       walkDir = 0;
       els.petStage.classList.remove('is-walking');
@@ -1799,6 +2150,7 @@
       document.body.classList.add('is-window-dragging');
       els.petStage.classList.add('is-dragging');
       hideSpeechBubble();
+      updateHoverHud();
       applyEffectiveMood();
       activeSkinCtrl?.impulse?.({ s: 0.08, yv: -35 });
     } else if (phase === 'end') {
@@ -1810,6 +2162,7 @@
       document.body.classList.remove('is-window-dragging');
       els.petStage.classList.remove('is-dragging');
       activeSkinCtrl?.setDragVelocity?.(0, 0);
+      updateHoverHud();
       noteUserInteraction();
 
       if (edgePeekSide) return;
@@ -1921,6 +2274,19 @@
     activeSkinCtrl?.setGaze?.(nx, ny, Boolean(near));
   };
 
+  window.__agyNativeStageHover = (inside) => {
+    isStageHovered = Boolean(inside);
+    if (!isStageHovered) {
+      localPointerInside = false;
+    }
+    updateHoverHud();
+  };
+
+  window.__agySetPrivacyBlur = (enabled) => {
+    petSettings.privacyBlur = Boolean(enabled);
+    applyPrivacyBlurState(petSettings.privacyBlur);
+  };
+
   window.__agyFeedTreat = () => {
     triggerFeedTreat();
   };
@@ -1950,6 +2316,103 @@
 
   els.openInsightsBtn.addEventListener('click', () => openModal({ subview: 'insights' }));
   els.openStudioBtn.addEventListener('click', () => openModal({ subview: 'studio' }));
+  if (els.popoverCloseBtn) {
+    els.popoverCloseBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      setPopoverOpen(false);
+    });
+  }
+
+  function setQuickPasteFeedback(msg, isError = false) {
+    if (!els.quickPasteStatus) return;
+    els.quickPasteStatus.classList.toggle('error', Boolean(isError));
+    els.quickPasteStatus.textContent = msg || '';
+    if (msg) {
+      setTimeout(() => {
+        if (els.quickPasteStatus.textContent === msg) {
+          els.quickPasteStatus.textContent = '';
+          els.quickPasteStatus.classList.remove('error');
+        }
+      }, 2600);
+    }
+  }
+
+  function openInlinePasteDrawer(hintMsg = '请按 ⌘V 粘贴 View Usage 全文', isError = false) {
+    if (!calibrateOpen) setCalibrateOpen(true);
+    if (els.calStatus) {
+      els.calStatus.classList.toggle('error', Boolean(isError));
+      els.calStatus.textContent = hintMsg;
+    }
+    requestAnimationFrame(() => {
+      els.calPasteInput?.focus();
+    });
+  }
+
+  async function calibrateFromRawText(rawText) {
+    const clean = String(rawText || '').trim();
+    if (!clean) return { ok: false, empty: true };
+    const result = await submitCalibration({ rawText: clean });
+    if (result.ok) {
+      if (els.calPasteInput) els.calPasteInput.value = '';
+      setQuickPasteFeedback('✓ 已校准');
+      return { ok: true };
+    }
+    return { ok: false, error: result.error };
+  }
+
+  if (els.quickPasteCalBtn) {
+    els.quickPasteCalBtn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      noteUserInteraction();
+      let clipText = '';
+      try {
+        if (navigator.clipboard && typeof navigator.clipboard.readText === 'function') {
+          clipText = await navigator.clipboard.readText();
+        }
+      } catch {
+        clipText = '';
+      }
+
+      if (!clipText || !clipText.trim()) {
+        openInlinePasteDrawer('剪贴板为空或不可用，请在此粘贴 View Usage', false);
+        return;
+      }
+
+      els.quickPasteCalBtn.disabled = true;
+      setQuickPasteFeedback('校准中...');
+      try {
+        const res = await calibrateFromRawText(clipText);
+        if (!res.ok) {
+          if (tryApplyViewUsagePaste(clipText)) {
+            if (!calibrateOpen) setCalibrateOpen(true);
+            els.calibrateDrawer.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
+            setQuickPasteFeedback('✓ 已识别校准');
+          } else {
+            openInlinePasteDrawer('未识别 View Usage 文本，请手动粘贴或填写', true);
+            setQuickPasteFeedback('需手动粘贴', true);
+          }
+        }
+      } finally {
+        els.quickPasteCalBtn.disabled = false;
+      }
+    });
+  }
+
+  if (els.calPasteInput) {
+    els.calPasteInput.addEventListener('paste', (e) => {
+      const pasted = e.clipboardData?.getData('text/plain') || '';
+      if (!pasted.trim()) return;
+      e.preventDefault();
+      e.stopPropagation();
+      els.calPasteInput.value = pasted.trim();
+      tryApplyViewUsagePaste(pasted);
+      calibrateFromRawText(pasted).then((res) => {
+        if (res.ok) {
+          setQuickPasteFeedback('✓ 已校准');
+        }
+      });
+    });
+  }
 
   if (els.petTreatBtn) {
     els.petTreatBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
@@ -2079,13 +2542,15 @@
     }, 200);
   }
 
-  // Cursor Gaze Lean, Edge-Peek 200ms Hover Wake & Head-Patting (`摸头杀`)
+  // Cursor Gaze Lean, Edge-Peek 200ms Hover Wake, Hover Mini-HUD & Head-Patting (`摸头杀`)
   els.petStage.addEventListener('pointerenter', () => {
     localPointerInside = true;
+    isStageHovered = true;
     if (edgePeekSide) {
       schedulePeekHoverWakeIfArmed();
     } else {
       noteUserInteraction();
+      updateHoverHud();
     }
   });
 
@@ -2139,14 +2604,16 @@
 
   els.petStage.addEventListener('pointerleave', () => {
     localPointerInside = false;
+    isStageHovered = false;
     clearPeekHoverWakeTimer();
     lastPatX = null;
     lastPatDir = 0;
     activeSkinCtrl?.setGaze?.(0, 0, false);
+    updateHoverHud();
     resetIdlePeekTimer();
   });
 
-  // Click / Edge-Peek Pop-Out / Multi-Poke (>=5 clicks within 2.2s -> Dizzy!) / Double-Click Modal Disambiguation
+  // Click / Interactive Card Toggle / Edge-Peek Pop-Out / Multi-Poke (>=5 clicks within 2.2s -> Dizzy!) / Double-Click Modal Disambiguation
   els.petStage.addEventListener('click', (e) => {
     if (suppressNextClick) return;
     if (e.target.closest('#petTreatBtn')) return;
@@ -2159,6 +2626,10 @@
     noteUserInteraction();
 
     // Cancel pending 2-click modal toggle if user continues rapid-poking (3rd+ click)
+    if (e.detail >= 2) {
+      clearTimeout(singleClickPopoverTimer);
+      singleClickPopoverTimer = null;
+    }
     if (e.detail >= 3) {
       clearTimeout(dblClickTimer);
       dblClickTimer = null;
@@ -2172,6 +2643,9 @@
 
     if (pokeClickTimes.length >= 5) {
       pokeClickTimes.length = 0;
+      clearTimeout(singleClickPopoverTimer);
+      singleClickPopoverTimer = null;
+      if (popoverOpen) setPopoverOpen(false);
       triggerDizzy();
       return;
     }
@@ -2180,12 +2654,24 @@
       openModal({ subview: 'insights' });
       return;
     }
-    triggerPoke(true);
+
+    triggerPoke(false);
+    if (e.detail <= 1) {
+      clearTimeout(singleClickPopoverTimer);
+      singleClickPopoverTimer = setTimeout(() => {
+        singleClickPopoverTimer = null;
+        if (!isDraggingNative && !edgePeekSide && interactionOverride !== 'dizzy') {
+          setPopoverOpen(!popoverOpen);
+        }
+      }, 185);
+    }
   });
 
   els.petStage.addEventListener('dblclick', (e) => {
     if (e.target.closest('#petTreatBtn')) return;
     e.preventDefault();
+    clearTimeout(singleClickPopoverTimer);
+    singleClickPopoverTimer = null;
     if (edgePeekSide) {
       exitEdgePeek('dblclick');
       return;

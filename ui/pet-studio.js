@@ -27,10 +27,11 @@
     'alwaysOnTop',
     'edgePeekEnabled',
     'restReminderEnabled',
+    'alertEnabled',
   ]);
   const THEME_OPTIONS = [
-    ['light', '☀ 白天'],
-    ['dark', '☾ 黑夜'],
+    ['light', '☀ 浅色'],
+    ['dark', '☾ 深色'],
     ['system', '◐ 系统'],
   ];
   const FALLBACK_PETS = [
@@ -55,6 +56,9 @@
     activePetId: 'gemini-neko-tan',
     desktopPetEnabled: true,
     scale: 1.0,
+    opacity: 1.0,
+    alertEnabled: true,
+    alertUsedThresholdPct: 80,
     showSpeechBubble: true,
     showPill: false,
     compactPill: false,
@@ -69,6 +73,7 @@
 
   let rootEl = null;
   let saveTimer = null;
+  let pendingPatch = {};
   let importTab = 'single';
   let state = { pets: [], settings: { ...DEFAULTS }, mcpSandbox: false, statusText: '', statusErr: false };
   let draft = { single: '', states: {}, sheet: '', fw: 64, fh: 64, fps: 8 };
@@ -79,6 +84,12 @@
     if (text !== undefined) el.textContent = text;
     return el;
   };
+
+  function clamp(v, lo, hi, fallback) {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.min(hi, Math.max(lo, n));
+  }
 
   function apiFetch(url, opts) {
     if (window.sidecar && typeof window.sidecar.fetch === 'function') {
@@ -166,15 +177,18 @@
 
   function queueSaveSettings(patch, immediate = false) {
     state.settings = { ...state.settings, ...patch };
+    pendingPatch = { ...pendingPatch, ...patch };
     notifyPetUpdated();
     if (state.mcpSandbox) return setStatus('MCP 沙盒模式仅支持只读预览', true);
     clearTimeout(saveTimer);
     saveTimer = setTimeout(async () => {
+      const toSend = { ...pendingPatch };
+      pendingPatch = {};
       setStatus('保存设置中...');
       const res = await apiJson('/api/pet-settings', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(patch),
+        body: JSON.stringify(toSend),
       });
       if (res.ok && res.data?.settings) {
         state.settings = { ...DEFAULTS, ...res.data.settings };
@@ -183,7 +197,7 @@
       } else {
         setStatus(res.data?.error || '保存失败', true);
       }
-    }, immediate ? 0 : 220);
+    }, immediate ? 0 : 200);
   }
 
   function readDataUrl(file) {
@@ -294,9 +308,10 @@
   function renderControlsSection() {
     const card = h('section', 'dsh-card');
     const head = h('div', 'dsh-card-head');
-    head.append(h('span', 'dsh-card-title', '行为与外观设置'), h('span', 'dsh-card-sub', '实时同步星灵与浮窗'));
+    head.append(h('span', 'dsh-card-title', '行为、透明度与低额度预警'), h('span', 'dsh-card-sub', '实时同步星灵与浮窗'));
     const body = h('div', 'studio-controls-grid');
 
+    // Theme mode row
     const currentThemeMode = window.GemiPulseTheme?.getMode?.() || state.settings.themeMode || 'system';
     const themeRow = h('div', 'studio-theme-row');
     themeRow.appendChild(h('span', 'studio-field-lbl', '外观主题'));
@@ -321,7 +336,8 @@
     }
     themeRow.appendChild(themeSeg);
 
-    const pct = Math.round(Number(state.settings.scale || 1) * 100);
+    // Scale slider
+    const pct = Math.round(clamp(state.settings.scale, 0.6, 1.6, 1.0) * 100);
     const scaleLbl = h('span', 'studio-field-lbl', `桌宠缩放: ${pct}%`);
     const slider = Object.assign(h('input', 'studio-range'), {
       type: 'range',
@@ -338,6 +354,62 @@
     const scaleBox = h('div', 'studio-slider-row');
     scaleBox.append(scaleLbl, slider);
 
+    // Opacity slider (35% - 100%)
+    const opPct = Math.round(clamp(state.settings.opacity, 0.35, 1.0, 1.0) * 100);
+    const opLbl = h('span', 'studio-field-lbl', `星灵透明度: ${opPct}%`);
+    const opSlider = Object.assign(h('input', 'studio-range'), {
+      type: 'range',
+      min: '35',
+      max: '100',
+      step: '5',
+      value: String(opPct),
+      disabled: state.mcpSandbox,
+    });
+    opSlider.addEventListener('input', () => {
+      opLbl.textContent = `星灵透明度: ${opSlider.value}%`;
+      queueSaveSettings({ opacity: Math.round(Number(opSlider.value)) / 100 });
+    });
+    const opBox = h('div', 'studio-slider-row');
+    opBox.append(opLbl, opSlider);
+
+    // Low-Quota Alert block (toggle + threshold 50% - 98%)
+    const alertOn = state.settings.alertEnabled !== false;
+    const alertThr = Math.round(clamp(state.settings.alertUsedThresholdPct, 50, 98, 80));
+    const alertBox = h('div', 'studio-alert-box');
+    const alertHead = h('div', 'studio-alert-head');
+    const alertToggleLbl = h('label', 'studio-alert-toggle');
+    const alertChk = Object.assign(h('input'), {
+      type: 'checkbox',
+      checked: alertOn,
+      disabled: state.mcpSandbox,
+    });
+    alertToggleLbl.append(alertChk, h('span', '', '低额度预警提醒（5pt 滞回 · 30m 冷却防抖）'));
+    const alertValPill = h('span', 'studio-alert-pill tabular', `已用 ≥${alertThr}% (余 ≤${100 - alertThr}%)`);
+    alertHead.append(alertToggleLbl, alertValPill);
+
+    const alertSliderRow = h('div', 'studio-slider-row');
+    const alertSliderLbl = h('span', 'studio-field-lbl', `预警触发阈值`);
+    const alertSlider = Object.assign(h('input', 'studio-range'), {
+      type: 'range',
+      min: '50',
+      max: '98',
+      step: '1',
+      value: String(alertThr),
+      disabled: state.mcpSandbox || !alertOn,
+    });
+    alertChk.addEventListener('change', () => {
+      alertSlider.disabled = state.mcpSandbox || !alertChk.checked;
+      queueSaveSettings({ alertEnabled: alertChk.checked }, true);
+    });
+    alertSlider.addEventListener('input', () => {
+      const v = Math.round(clamp(alertSlider.value, 50, 98, 80));
+      alertValPill.textContent = `已用 ≥${v}% (余 ≤${100 - v}%)`;
+      queueSaveSettings({ alertUsedThresholdPct: v });
+    });
+    alertSliderRow.append(alertSliderLbl, alertSlider);
+    alertBox.append(alertHead, alertSliderRow);
+
+    // Behavior toggles
     const toggles = h('div', 'studio-toggles');
     for (const [key, label] of TOGGLE_ITEMS) {
       const wrap = h('label', 'studio-toggle-chip');
@@ -354,6 +426,7 @@
       toggles.appendChild(wrap);
     }
 
+    // Custom phrases
     const activeId = state.settings.activePetId || 'gemini-neko-tan';
     const rawPhrases = state.settings.customPhrases?.[activeId]?.idle || state.settings.customPhrases?.idle || [];
     const ta = Object.assign(h('textarea', 'studio-textarea'), {
@@ -373,7 +446,7 @@
     });
     const phraseBox = h('div', 'studio-phrase-box');
     phraseBox.append(h('span', 'studio-field-lbl', `自定义闲置台词 (${activeId} · 每行一条)`), ta);
-    body.append(themeRow, scaleBox, toggles, phraseBox);
+    body.append(themeRow, scaleBox, opBox, alertBox, toggles, phraseBox);
     card.append(head, body);
     return card;
   }
@@ -383,7 +456,7 @@
     const head = h('div', 'dsh-card-head');
     head.append(h('span', 'dsh-card-title', '自定义星灵导入'));
     const seg = h('div', 'seg-mini');
-    for (const [tab, label] of [['single', '单图快速导入'], ['states', '多状态图包'], ['spritesheet', 'Spritesheet 帧表']]) {
+    for (const [tab, label] of [['single', '单图'], ['states', '多状态'], ['spritesheet', '帧表']]) {
       const btn = Object.assign(h('button', `seg-mini-btn${importTab === tab ? ' active' : ''}`, label), { type: 'button' });
       btn.addEventListener('click', () => { importTab = tab; render(); });
       seg.appendChild(btn);
@@ -488,7 +561,7 @@
     const bar = h('div', 'studio-topbar');
     const notice = state.mcpSandbox
       ? h('span', 'studio-sandbox-pill', 'MCP 沙盒预览模式（只读）· 保存配置请打开 GemiPulse 侧边栏面板')
-      : h('span', 'studio-hint', '切换星灵皮肤、主题或导入图包后会即时同步至桌面悬浮星灵');
+      : h('span', 'studio-hint', '切换星灵皮肤、透明度、低额度预警或导入图包后会即时同步至桌面悬浮星灵');
     const status = Object.assign(h('span', `cal-status${state.statusErr ? ' error' : ''}`, state.statusText), {
       id: 'studioStatusMsg',
     });
@@ -505,6 +578,13 @@
     }
   });
 
+  window.addEventListener('gemipulse:settings-synced', (ev) => {
+    const incoming = ev?.detail?.settings;
+    if (!incoming || typeof incoming !== 'object') return;
+    state.settings = { ...DEFAULTS, ...state.settings, ...incoming };
+    if (rootEl) render();
+  });
+
   window.AgyPetStudio = {
     mount(el) {
       if (!el) return;
@@ -518,5 +598,6 @@
       }
     },
     reload: loadStudioData,
+    getSettings: () => ({ ...state.settings }),
   };
 })();

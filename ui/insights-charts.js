@@ -4,13 +4,21 @@
   const SVG_NS = 'http://www.w3.org/2000/svg';
 
   const DEFAULT_COLORS = [
-    '#f59e0b',
     '#3b82f6',
-    '#22c55e',
-    '#a855f7',
-    '#14b8a6',
+    '#10b981',
+    '#8b5cf6',
+    '#f59e0b',
     '#ec4899',
-    '#6366f1',
+    '#14b8a6',
+    '#64748b',
+  ];
+
+  const CONTEXT_SLOTS = [
+    { key: 'system', label: '系统提示词', color: '#6366f1' },
+    { key: 'injected', label: '注入上下文', color: '#a855f7' },
+    { key: 'tools', label: '工具与结果', color: '#f59e0b' },
+    { key: 'model', label: '模型回复', color: '#3b82f6' },
+    { key: 'user', label: '用户输入', color: '#10b981' },
   ];
 
   function svgEl(tag, attrs = {}) {
@@ -70,6 +78,1201 @@
     return remMin > 0 ? `${hrs}h${remMin}m` : `${hrs}h`;
   }
 
+  // =========================================================
+  // SINGLE FIXED GLOBAL TOOLTIP (CLAMPED [10px, innerWidth-10px])
+  // =========================================================
+  let globalTipEl = null;
+
+  function ensureGlobalTooltip() {
+    if (globalTipEl && document.body.contains(globalTipEl)) return globalTipEl;
+    globalTipEl = document.getElementById('globalTooltip');
+    if (!globalTipEl) {
+      globalTipEl = document.createElement('div');
+      globalTipEl.id = 'globalTooltip';
+      globalTipEl.className = 'global-tooltip hidden';
+      globalTipEl.setAttribute('role', 'tooltip');
+      globalTipEl.setAttribute('aria-hidden', 'true');
+      document.body.appendChild(globalTipEl);
+    }
+    return globalTipEl;
+  }
+
+  function buildTipRow(color, label, value, sensitive = false) {
+    const row = document.createElement('div');
+    row.className = 'gtip-row';
+    const left = document.createElement('span');
+    left.className = 'gtip-key';
+    if (color) {
+      const dot = document.createElement('i');
+      dot.className = 'gtip-dot';
+      dot.style.background = color;
+      left.appendChild(dot);
+    }
+    left.appendChild(document.createTextNode(label));
+    const right = document.createElement('span');
+    right.className = `gtip-val tabular${sensitive ? ' gp-sensitive' : ''}`;
+    right.textContent = value;
+    row.append(left, right);
+    return row;
+  }
+
+  function positionGlobalTooltip(clientX, clientY) {
+    const tip = ensureGlobalTooltip();
+    const pad = 10;
+    const vw = window.innerWidth || 360;
+    const vh = window.innerHeight || 600;
+    const rect = tip.getBoundingClientRect();
+    const tw = Math.min(rect.width || 180, Math.max(120, vw - pad * 2));
+    const th = rect.height || 64;
+
+    let left = clientX - tw / 2;
+    const maxLeft = Math.max(pad, vw - tw - pad);
+    left = Math.max(pad, Math.min(maxLeft, left));
+
+    let top = clientY - th - 14;
+    if (top < pad) {
+      top = Math.min(vh - th - pad, clientY + 14);
+    }
+    top = Math.max(pad, Math.min(Math.max(pad, vh - th - pad), top));
+
+    tip.style.left = `${Math.round(left)}px`;
+    tip.style.top = `${Math.round(top)}px`;
+  }
+
+  function showGlobalTooltip(title, badgeText, rows, evOrCoords) {
+    const tip = ensureGlobalTooltip();
+    clearEl(tip);
+
+    const head = document.createElement('div');
+    head.className = 'gtip-head';
+    const tEl = document.createElement('span');
+    tEl.className = 'gtip-title';
+    tEl.textContent = title || '';
+    head.appendChild(tEl);
+    if (badgeText) {
+      const bEl = document.createElement('span');
+      bEl.className = 'gtip-badge tabular';
+      bEl.textContent = badgeText;
+      head.appendChild(bEl);
+    }
+    tip.appendChild(head);
+
+    if (Array.isArray(rows) && rows.length) {
+      const body = document.createElement('div');
+      body.className = 'gtip-body';
+      for (const r of rows) {
+        body.appendChild(buildTipRow(r.color, r.label, r.value, Boolean(r.sensitive)));
+      }
+      tip.appendChild(body);
+    }
+
+    tip.classList.remove('hidden');
+    tip.setAttribute('aria-hidden', 'false');
+
+    const cx = Number(evOrCoords?.clientX ?? evOrCoords?.x ?? (window.innerWidth / 2));
+    const cy = Number(evOrCoords?.clientY ?? evOrCoords?.y ?? 100);
+    positionGlobalTooltip(cx, cy);
+  }
+
+  function hideGlobalTooltip() {
+    if (!globalTipEl) return;
+    globalTipEl.classList.add('hidden');
+    globalTipEl.setAttribute('aria-hidden', 'true');
+  }
+
+  // =========================================================
+  // 1. INLINE 100x26 SVG AREA SPARKLINE WITH PING DOT
+  // =========================================================
+  function renderSparkline(el, values = [], opts = {}) {
+    clearEl(el);
+    if (!el) return;
+
+    const W = 100;
+    const H = 26;
+    const color = opts.color || '#6366f1';
+    const raw = (Array.isArray(values) ? values : [])
+      .map((v) => (typeof v === 'object' && v !== null ? Number(v.value ?? v.y ?? 0) : Number(v)))
+      .filter((n) => Number.isFinite(n));
+
+    const svg = svgEl('svg', {
+      viewBox: `0 0 ${W} ${H}`,
+      class: 'sparkline-svg',
+      'aria-hidden': 'true',
+    });
+
+    if (raw.length === 0) {
+      svg.appendChild(
+        svgEl('line', {
+          x1: 2,
+          y1: H - 4,
+          x2: W - 2,
+          y2: H - 4,
+          stroke: 'var(--border-subtle)',
+          'stroke-dasharray': '2 2',
+          'stroke-width': 1,
+        })
+      );
+      el.appendChild(svg);
+      return;
+    }
+
+    const pts = raw.length === 1 ? [raw[0], raw[0]] : raw;
+    const minVal = Math.min(...pts);
+    const maxVal = Math.max(...pts);
+    const span = maxVal - minVal;
+    const padX = 4;
+    const padY = 4;
+    const plotW = W - padX * 2;
+    const plotH = H - padY * 2;
+
+    const coords = pts.map((v, idx) => {
+      const x = padX + (idx / Math.max(1, pts.length - 1)) * plotW;
+      const norm = span > 1e-9 ? (v - minVal) / span : 0.5;
+      const y = padY + (1 - norm) * plotH;
+      return [x, y];
+    });
+
+    const gradId = `spg_${Math.random().toString(36).slice(2, 9)}`;
+    const defs = svgEl('defs');
+    const grad = svgEl('linearGradient', { id: gradId, x1: '0', y1: '0', x2: '0', y2: '1' });
+    grad.appendChild(svgEl('stop', { offset: '0%', 'stop-color': color, 'stop-opacity': '0.32' }));
+    grad.appendChild(svgEl('stop', { offset: '100%', 'stop-color': color, 'stop-opacity': '0.02' }));
+    defs.appendChild(grad);
+    svg.appendChild(defs);
+
+    const linePts = coords.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
+    const first = coords[0];
+    const last = coords[coords.length - 1];
+    const areaD = `M ${first[0].toFixed(1)} ${H - 1} L ${coords.map(([x, y]) => `${x.toFixed(1)} ${y.toFixed(1)}`).join(' L ')} L ${last[0].toFixed(1)} ${H - 1} Z`;
+
+    svg.appendChild(svgEl('path', { d: areaD, fill: `url(#${gradId})` }));
+    svg.appendChild(
+      svgEl('polyline', {
+        points: linePts,
+        fill: 'none',
+        stroke: color,
+        'stroke-width': 1.5,
+        'stroke-linecap': 'round',
+        'stroke-linejoin': 'round',
+      })
+    );
+
+    // Subtle ping halo + solid dot on latest point
+    if (opts.ping !== false) {
+      svg.appendChild(
+        svgEl('circle', {
+          cx: last[0].toFixed(1),
+          cy: last[1].toFixed(1),
+          r: 4.5,
+          fill: color,
+          class: 'spark-ping-ring',
+        })
+      );
+    }
+    svg.appendChild(
+      svgEl('circle', {
+        cx: last[0].toFixed(1),
+        cy: last[1].toFixed(1),
+        r: 2.2,
+        fill: color,
+      })
+    );
+
+    el.appendChild(svg);
+  }
+
+  // =========================================================
+  // 2. FIXED 5-SLOT IN-PLACE CONTEXT WINDOW BAR (NO INNERHTML REBUILD)
+  // =========================================================
+  function updateContextBarInPlace(el, contextObj = {}) {
+    if (!el) return;
+    const limit = Math.max(1, Number(contextObj.limitTokens || 256000));
+    const used = Math.max(0, Number(contextObj.usedTokens || 0));
+    const breakdown = contextObj.breakdown || contextObj.composition || {};
+
+    let track = el.querySelector('.ctx-fixed-track');
+    let legend = el.querySelector('.ctx-legend-grid');
+
+    if (!track) {
+      clearEl(el);
+      track = document.createElement('div');
+      track.className = 'ctx-fixed-track';
+      for (const slot of CONTEXT_SLOTS) {
+        const seg = document.createElement('div');
+        seg.className = `ctx-fixed-seg ctx-slot-${slot.key}`;
+        seg.dataset.slot = slot.key;
+        seg.style.setProperty('--seg-w', '0%');
+        seg.style.setProperty('--seg-color', slot.color);
+        track.appendChild(seg);
+      }
+      legend = document.createElement('div');
+      legend.className = 'ctx-legend-grid';
+      for (const slot of CONTEXT_SLOTS) {
+        const item = document.createElement('div');
+        item.className = 'ctx-legend-item';
+        item.dataset.slot = slot.key;
+        const dot = document.createElement('i');
+        dot.style.background = slot.color;
+        const name = document.createElement('span');
+        name.className = 'ctx-legend-name';
+        name.textContent = slot.label;
+        const val = document.createElement('span');
+        val.className = 'ctx-legend-val tabular gp-sensitive';
+        val.textContent = '0';
+        item.append(dot, name, val);
+        legend.appendChild(item);
+      }
+      el.append(track, legend);
+    }
+
+    const vals = CONTEXT_SLOTS.map((slot, idx) => ({
+      ...slot,
+      defaultOrder: idx,
+      val: Math.max(0, Number(breakdown[slot.key] || 0)),
+    }));
+    const sum = vals.reduce((acc, s) => acc + s.val, 0);
+    const hasBreakdown = sum > 0;
+
+    // Update fixed 5 DOM nodes in-place (preserving CSS transitions!)
+    for (const s of vals) {
+      const seg = track.querySelector(`.ctx-fixed-seg[data-slot="${s.key}"]`);
+      if (!seg) continue;
+      let widthPct = 0;
+      if (hasBreakdown) {
+        widthPct = Math.min(100, (s.val / limit) * 100);
+      } else if (used > 0 && s.key === 'model') {
+        widthPct = Math.min(100, (used / limit) * 100);
+      }
+      seg.style.setProperty('--seg-w', `${widthPct.toFixed(2)}%`);
+      seg.title = `${s.label}: ${formatTokensCompact(hasBreakdown ? s.val : (s.key === 'model' ? used : 0))}`;
+    }
+
+    // Update 2-column legend sorted descending via CSS order (never recreating nodes!)
+    const sorted = [...vals].sort((a, b) => b.val - a.val || a.defaultOrder - b.defaultOrder);
+    sorted.forEach((s, rankIdx) => {
+      const item = legend.querySelector(`.ctx-legend-item[data-slot="${s.key}"]`);
+      if (!item) return;
+      item.style.order = String(rankIdx);
+      item.classList.toggle('is-zero', hasBreakdown ? s.val <= 0 : true);
+      const valEl = item.querySelector('.ctx-legend-val');
+      if (valEl) {
+        if (hasBreakdown && s.val > 0) {
+          const share = ((s.val / sum) * 100).toFixed(0);
+          valEl.textContent = `${formatTokensCompact(s.val)} (${share}%)`;
+        } else {
+          valEl.textContent = '—';
+        }
+      }
+    });
+  }
+
+  // =========================================================
+  // 3. ADAPTIVE TREND / HEATMAP CHART (hourly | daily | heatmap)
+  // =========================================================
+  function renderAdaptiveTrend(el, adaptiveTrend, opts = {}) {
+    clearEl(el);
+    if (!el) return;
+
+    const mode = adaptiveTrend?.mode || 'daily';
+    const buckets = Array.isArray(adaptiveTrend?.buckets) ? adaptiveTrend.buckets : [];
+    const metric = opts.metric === 'cost' ? 'cost' : 'tokens';
+    const isCost = metric === 'cost';
+    const activeDay = opts.activeDay || '';
+    const onSelectDay = typeof opts.onSelectDay === 'function' ? opts.onSelectDay : null;
+
+    if (!buckets.length) {
+      const empty = document.createElement('div');
+      empty.className = 'chart-empty-state';
+      empty.textContent = '当前时间范围暂无消耗数据';
+      el.appendChild(empty);
+      return;
+    }
+
+    if (mode === 'heatmap') {
+      renderEmeraldHeatmap(el, adaptiveTrend, { metric, activeDay, onSelectDay });
+      return;
+    }
+
+    const isHourly = mode === 'hourly';
+    const getVal = (b) => (isCost ? Number(b.costUsd || 0) : Number(b.totalTokens || 0));
+    const maxVal = Math.max(0, ...buckets.map(getVal));
+
+    if (maxVal <= 0) {
+      const empty = document.createElement('div');
+      empty.className = 'chart-empty-state';
+      empty.textContent = '当前时段暂无消耗记录';
+      el.appendChild(empty);
+      return;
+    }
+
+    const wrap = document.createElement('div');
+    wrap.className = 'adaptive-chart-wrap';
+
+    const W = 420;
+    const H = 136;
+    const padL = isCost ? 40 : 38;
+    const padR = 10;
+    const padT = 24;
+    const padB = 22;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+
+    const svg = svgEl('svg', {
+      viewBox: `0 0 ${W} ${H}`,
+      class: 'adaptive-svg',
+    });
+
+    // Horizontal grid lines
+    for (const frac of [0, 0.5, 1]) {
+      const y = padT + plotH * (1 - frac);
+      svg.appendChild(
+        svgEl('line', {
+          x1: padL,
+          y1: y.toFixed(1),
+          x2: W - padR,
+          y2: y.toFixed(1),
+          stroke: 'var(--chart-grid)',
+          'stroke-dasharray': frac === 0 ? undefined : '2 3',
+        })
+      );
+      const yLbl = svgEl('text', {
+        x: padL - 5,
+        y: (y + 3).toFixed(1),
+        'text-anchor': 'end',
+        fill: 'var(--text-dim)',
+        'font-size': '8.5',
+      });
+      yLbl.textContent = frac === 0
+        ? (isCost ? '$0' : '0')
+        : (isCost ? formatUsdCompact(maxVal * frac) : formatTokensCompact(maxVal * frac));
+      svg.appendChild(yLbl);
+    }
+
+    let peakIdx = -1;
+    let peakV = 0;
+    buckets.forEach((b, i) => {
+      const v = getVal(b);
+      if (v > peakV) {
+        peakV = v;
+        peakIdx = i;
+      }
+    });
+
+    const colW = plotW / buckets.length;
+    const dense = buckets.length > 14;
+    const labelStep = dense ? Math.max(1, Math.ceil(buckets.length / 6)) : 1;
+
+    buckets.forEach((b, idx) => {
+      const cx = padL + colW * idx + colW / 2;
+      const val = getVal(b);
+      const hasData = b.hasData !== undefined ? Boolean(b.hasData) : (val > 0 || Number(b.turns || 0) > 0);
+      const isSelected = !isHourly && Boolean(activeDay && b.date === activeDay);
+
+      const g = svgEl('g', {
+        class: `bar-col${isSelected ? ' is-selected' : ''}`,
+        style: isHourly ? 'cursor:crosshair' : 'cursor:pointer',
+      });
+
+      const barW = Math.max(2.2, Math.min(20, colW * (dense ? 0.72 : 0.56)));
+
+      if (val > 0) {
+        const h = Math.max(3, (val / maxVal) * plotH);
+        const y = padT + plotH - h;
+        const fill = isSelected
+          ? '#f59e0b'
+          : idx === peakIdx
+            ? (isCost ? '#f59e0b' : '#60a5fa')
+            : (isCost ? '#10b981' : '#3b82f6');
+        g.appendChild(
+          svgEl('rect', {
+            x: (cx - barW / 2).toFixed(1),
+            y: y.toFixed(1),
+            width: barW.toFixed(1),
+            height: h.toFixed(1),
+            rx: Math.min(3, barW / 3).toFixed(1),
+            fill,
+            class: 'bar-rect',
+          })
+        );
+      } else if (!isHourly && !hasData) {
+        // Visually distinguish hasData=false (subtle dashed baseline gap)
+        g.appendChild(
+          svgEl('line', {
+            x1: (cx - barW / 2).toFixed(1),
+            y1: (padT + plotH - 1).toFixed(1),
+            x2: (cx + barW / 2).toFixed(1),
+            y2: (padT + plotH - 1).toFixed(1),
+            stroke: 'var(--text-dim)',
+            'stroke-opacity': '0.35',
+            'stroke-dasharray': '1.5 1.5',
+            'stroke-width': '1.5',
+          })
+        );
+      } else {
+        // Zero-value hairline tick (2px)
+        g.appendChild(
+          svgEl('rect', {
+            x: (cx - barW / 2).toFixed(1),
+            y: (padT + plotH - 2).toFixed(1),
+            width: barW.toFixed(1),
+            height: '2',
+            rx: '1',
+            fill: 'var(--border-subtle)',
+          })
+        );
+      }
+
+      const showX = !dense || idx === 0 || idx === buckets.length - 1 || (idx % labelStep === 0 && (buckets.length - 1 - idx) >= Math.max(2, Math.floor(labelStep / 2)));
+      if (showX) {
+        const xl = svgEl('text', {
+          x: cx.toFixed(1),
+          y: H - 6,
+          'text-anchor': 'middle',
+          fill: isSelected ? 'var(--text-primary)' : 'var(--text-dim)',
+          'font-size': dense ? '8' : '8.5',
+          'font-weight': isSelected ? '600' : '400',
+        });
+        xl.textContent = isHourly
+          ? (b.label || `${String(b.hour ?? idx).padStart(2, '0')}h`)
+          : (b.label || String(b.date || '').slice(5));
+        g.appendChild(xl);
+      }
+
+      // Full-column hit target
+      g.appendChild(
+        svgEl('rect', {
+          x: (padL + colW * idx).toFixed(1),
+          y: '0',
+          width: Math.max(2, colW).toFixed(1),
+          height: String(H),
+          fill: 'transparent',
+        })
+      );
+
+      const showTip = (ev) => {
+        svg.classList.add('has-hover');
+        g.classList.add('is-hovered');
+        const title = isHourly
+          ? `${b.date ? `${b.date.slice(5)} ` : ''}${String(b.hour ?? b.label ?? idx).padStart(2, '0')}:00`
+          : `${b.date || b.label || ''}${!hasData ? ' (无记录)' : ''}`;
+        const rows = [
+          { color: '#3b82f6', label: 'Token', value: formatTokensCompact(b.totalTokens), sensitive: true },
+          { color: '#10b981', label: '参考费用', value: formatUsd(b.costUsd), sensitive: true },
+          { color: '#a855f7', label: '调用轮次', value: `${Number(b.turns || b.calls || 0)} 轮` },
+        ];
+        if (b.sessions != null) rows.push({ color: '#f59e0b', label: '活跃会话', value: `${Number(b.sessions)} 个` });
+        showGlobalTooltip(title, !isHourly && onSelectDay ? '点击筛选' : '', rows, ev);
+      };
+
+      g.addEventListener('mouseenter', showTip);
+      g.addEventListener('mousemove', showTip);
+      g.addEventListener('mouseleave', () => {
+        g.classList.remove('is-hovered');
+        svg.classList.remove('has-hover');
+        hideGlobalTooltip();
+      });
+
+      if (!isHourly && onSelectDay && b.date) {
+        g.addEventListener('click', () => onSelectDay(b.date));
+      }
+
+      svg.appendChild(g);
+    });
+
+    // Clamped Peak Pill for daily mode ([12%, 88%] horizontal clamp)
+    if (!isHourly && peakIdx >= 0 && peakV > 0) {
+      const rawCx = padL + colW * peakIdx + colW / 2;
+      const clampedX = Math.max(W * 0.12, Math.min(W * 0.88, rawCx));
+      const peakLabel = `峰值 ${isCost ? formatUsdCompact(peakV) : formatTokensCompact(peakV)}`;
+      const pillW = Math.max(54, peakLabel.length * 6.4 + 14);
+      const pillX = Math.max(padL, Math.min(W - padR - pillW, clampedX - pillW / 2));
+
+      svg.appendChild(
+        svgEl('rect', {
+          x: pillX.toFixed(1),
+          y: '3',
+          width: pillW.toFixed(1),
+          height: '15',
+          rx: '7.5',
+          fill: 'var(--peak-pill-bg, rgba(245, 158, 11, 0.18))',
+          stroke: 'var(--peak-pill-border, rgba(245, 158, 11, 0.45))',
+          'stroke-width': '0.8',
+        })
+      );
+      const pt = svgEl('text', {
+        x: (pillX + pillW / 2).toFixed(1),
+        y: '13.2',
+        'text-anchor': 'middle',
+        fill: 'var(--chart-val-peak)',
+        'font-size': '8',
+        'font-weight': '600',
+      });
+      pt.textContent = peakLabel;
+      svg.appendChild(pt);
+    }
+
+    wrap.appendChild(svg);
+    el.appendChild(wrap);
+  }
+
+  // Emerald Calendar Heatmap (>90d)
+  function renderEmeraldHeatmap(el, adaptiveTrend, { metric, activeDay, onSelectDay }) {
+    const buckets = Array.isArray(adaptiveTrend?.buckets) ? adaptiveTrend.buckets : [];
+    const isCost = metric === 'cost';
+    const getVal = (b) => (isCost ? Number(b.costUsd || 0) : Number(b.totalTokens || 0));
+    const maxVal = Math.max(1e-6, ...buckets.map(getVal));
+
+    // Find peak bucket
+    let peakBucket = null;
+    for (const b of buckets) {
+      if (!peakBucket || getVal(b) > getVal(peakBucket)) peakBucket = b;
+    }
+
+    const todayStr = (() => {
+      const d = new Date();
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    })();
+
+    const wrap = document.createElement('div');
+    wrap.className = 'em-heatmap-wrap';
+
+    // Top summary bar (hover swaps default Peak Day readout)
+    const summaryBar = document.createElement('div');
+    summaryBar.className = 'em-hm-summary';
+
+    const leftSummary = document.createElement('div');
+    leftSummary.className = 'em-hm-summary-left';
+    const streak = Number(adaptiveTrend?.streakDays || 0);
+    const activeCount = Number(adaptiveTrend?.activeDaysCount || buckets.filter((b) => getVal(b) > 0).length);
+
+    const streakBadge = document.createElement('span');
+    streakBadge.className = 'em-streak-badge tabular';
+    streakBadge.textContent = `🔥 ${streak}天连续`;
+
+    const activeBadge = document.createElement('span');
+    activeBadge.className = 'em-meta-pill tabular';
+    activeBadge.textContent = `${activeCount} 活跃日`;
+    leftSummary.append(streakBadge, activeBadge);
+
+    const rightReadout = document.createElement('span');
+    rightReadout.className = 'em-hm-readout tabular gp-sensitive';
+    const defaultReadout = peakBucket && getVal(peakBucket) > 0
+      ? `峰值 ${peakBucket.date}: ${isCost ? formatUsd(peakBucket.costUsd) : formatTokensCompact(peakBucket.totalTokens)}`
+      : '暂无活跃日';
+    rightReadout.textContent = activeDay ? `已筛选 ${activeDay} (再点取消)` : defaultReadout;
+    summaryBar.append(leftSummary, rightReadout);
+    wrap.appendChild(summaryBar);
+
+    // Organize buckets into week columns (Mon=0..Sun=6)
+    const weeks = [];
+    let curWeek = new Array(7).fill(null);
+    for (const b of buckets) {
+      const d = b.date ? new Date(`${b.date}T00:00:00`) : null;
+      const dow = d && !Number.isNaN(d.getTime()) ? (d.getDay() + 6) % 7 : 0;
+      if (dow === 0 && curWeek.some(Boolean)) {
+        weeks.push(curWeek);
+        curWeek = new Array(7).fill(null);
+      }
+      curWeek[dow] = b;
+    }
+    if (curWeek.some(Boolean)) weeks.push(curWeek);
+
+    const scrollArea = document.createElement('div');
+    scrollArea.className = 'em-hm-scroll';
+
+    const matrix = document.createElement('div');
+    matrix.className = 'em-hm-matrix';
+
+    const weekdaysCol = document.createElement('div');
+    weekdaysCol.className = 'em-hm-weekdays';
+    for (const lbl of ['一', '', '三', '', '五', '', '']) {
+      const sp = document.createElement('span');
+      sp.textContent = lbl;
+      weekdaysCol.appendChild(sp);
+    }
+    matrix.appendChild(weekdaysCol);
+
+    const colsWrap = document.createElement('div');
+    colsWrap.className = 'em-hm-cols';
+
+    const levels = ['var(--em-hm-0)', 'var(--em-hm-1)', 'var(--em-hm-2)', 'var(--em-hm-3)', 'var(--em-hm-4)'];
+
+    weeks.forEach((wk) => {
+      const col = document.createElement('div');
+      col.className = 'em-hm-col';
+      for (let d = 0; d < 7; d++) {
+        const b = wk[d];
+        const cell = document.createElement('button');
+        cell.type = 'button';
+        cell.className = 'em-hm-cell';
+        if (!b) {
+          cell.classList.add('is-pad');
+          cell.disabled = true;
+        } else {
+          const val = getVal(b);
+          let lvl = 0;
+          if (val > 0) {
+            const ratio = val / maxVal;
+            lvl = ratio >= 0.75 ? 4 : ratio >= 0.5 ? 3 : ratio >= 0.25 ? 2 : 1;
+          }
+          cell.style.background = levels[lvl];
+          if (b.date === todayStr) cell.classList.add('is-today');
+          if (activeDay && b.date === activeDay) cell.classList.add('is-active');
+
+          const onHover = (ev) => {
+            rightReadout.textContent = `${b.date} · ${formatTokensCompact(b.totalTokens)} · ${formatUsd(b.costUsd)}`;
+            showGlobalTooltip(b.date, `${Number(b.turns || b.calls || 0)} 轮`, [
+              { color: '#10b981', label: 'Token', value: formatTokensCompact(b.totalTokens), sensitive: true },
+              { color: '#f59e0b', label: '费用', value: formatUsd(b.costUsd), sensitive: true },
+            ], ev);
+          };
+          cell.addEventListener('mouseenter', onHover);
+          cell.addEventListener('mousemove', onHover);
+          cell.addEventListener('mouseleave', () => {
+            rightReadout.textContent = activeDay ? `已筛选 ${activeDay} (再点取消)` : defaultReadout;
+            hideGlobalTooltip();
+          });
+          if (onSelectDay && b.date) {
+            cell.addEventListener('click', () => onSelectDay(b.date));
+          }
+        }
+        col.appendChild(cell);
+      }
+      colsWrap.appendChild(col);
+    });
+
+    matrix.appendChild(colsWrap);
+    scrollArea.appendChild(matrix);
+    wrap.appendChild(scrollArea);
+
+    // Legend
+    const foot = document.createElement('div');
+    foot.className = 'em-hm-foot';
+    const hint = document.createElement('span');
+    hint.className = 'em-hm-hint';
+    hint.textContent = '点击任意日期筛选';
+    const scale = document.createElement('div');
+    scale.className = 'heatmap-scale';
+    scale.appendChild(document.createTextNode('少 '));
+    for (const c of levels) {
+      const sq = document.createElement('span');
+      sq.className = 'scale-sq';
+      sq.style.background = c;
+      scale.appendChild(sq);
+    }
+    scale.appendChild(document.createTextNode(' 多'));
+    foot.append(hint, scale);
+    wrap.appendChild(foot);
+    el.appendChild(wrap);
+
+    // Auto-scroll right to latest week/today
+    requestAnimationFrame(() => {
+      scrollArea.scrollLeft = scrollArea.scrollWidth;
+    });
+  }
+
+  // =========================================================
+  // 4. P1-A 12-MONTH MODEL-STACKED BAR CHART
+  // =========================================================
+  function renderMonthlyStackedBars(el, monthlySeries = [], opts = {}) {
+    clearEl(el);
+    if (!el) return;
+
+    const list = Array.isArray(monthlySeries) ? monthlySeries : [];
+    const metric = opts.metric === 'cost' ? 'cost' : 'tokens';
+    const isCost = metric === 'cost';
+    const activeMonth = opts.activeMonth || '';
+    const onSelectMonth = typeof opts.onSelectMonth === 'function' ? opts.onSelectMonth : null;
+
+    if (!list.length) {
+      const empty = document.createElement('div');
+      empty.className = 'chart-empty-state';
+      empty.textContent = '暂无近 12 个月历史记录';
+      el.appendChild(empty);
+      return;
+    }
+
+    // Collect ordered top models + other across all 12 months
+    const modelTotals = new Map();
+    const modelLabels = new Map();
+    for (const m of list) {
+      for (const seg of m.segments || []) {
+        const key = seg.model || 'other';
+        const val = isCost ? Number(seg.costUsd || 0) : Number(seg.tokens || 0);
+        modelTotals.set(key, (modelTotals.get(key) || 0) + val);
+        if (!modelLabels.has(key)) modelLabels.set(key, seg.label || (key === 'other' ? '其他模型' : key));
+      }
+    }
+
+    const orderedKeys = [...modelTotals.entries()]
+      .sort((a, b) => {
+        if (a[0] === 'other') return 1;
+        if (b[0] === 'other') return -1;
+        return b[1] - a[1];
+      })
+      .map(([k]) => k);
+
+    const colorMap = new Map();
+    orderedKeys.forEach((k, i) => {
+      colorMap.set(k, k === 'other' ? '#64748b' : DEFAULT_COLORS[i % (DEFAULT_COLORS.length - 1)]);
+    });
+
+    const maxMonth = Math.max(
+      0,
+      ...list.map((m) => (isCost ? Number(m.totalCostUsd || 0) : Number(m.totalTokens || 0)))
+    );
+
+    if (maxMonth <= 0) {
+      const empty = document.createElement('div');
+      empty.className = 'chart-empty-state';
+      empty.textContent = '近 12 个月暂无消耗数据';
+      el.appendChild(empty);
+      return;
+    }
+
+    const wrap = document.createElement('div');
+    wrap.className = 'monthly-stacked-wrap';
+
+    const W = 420;
+    const H = 136;
+    const padL = isCost ? 40 : 38;
+    const padR = 10;
+    const padT = 14;
+    const padB = 22;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+
+    const svg = svgEl('svg', { viewBox: `0 0 ${W} ${H}`, class: 'monthly-svg' });
+
+    for (const frac of [0, 0.5, 1]) {
+      const y = padT + plotH * (1 - frac);
+      svg.appendChild(
+        svgEl('line', {
+          x1: padL,
+          y1: y.toFixed(1),
+          x2: W - padR,
+          y2: y.toFixed(1),
+          stroke: 'var(--chart-grid)',
+          'stroke-dasharray': frac === 0 ? undefined : '2 3',
+        })
+      );
+      const yLbl = svgEl('text', {
+        x: padL - 5,
+        y: (y + 3).toFixed(1),
+        'text-anchor': 'end',
+        fill: 'var(--text-dim)',
+        'font-size': '8.5',
+      });
+      yLbl.textContent = frac === 0
+        ? (isCost ? '$0' : '0')
+        : (isCost ? formatUsdCompact(maxMonth * frac) : formatTokensCompact(maxMonth * frac));
+      svg.appendChild(yLbl);
+    }
+
+    const colW = plotW / list.length;
+    const barW = Math.max(8, Math.min(22, colW * 0.62));
+
+    list.forEach((m, idx) => {
+      const cx = padL + colW * idx + colW / 2;
+      const isSelected = Boolean(activeMonth && m.month === activeMonth);
+      const g = svgEl('g', {
+        class: `month-col${isSelected ? ' is-selected' : ''}`,
+        style: 'cursor:pointer',
+      });
+
+      if (isSelected) {
+        g.appendChild(
+          svgEl('rect', {
+            x: (padL + colW * idx + 1.5).toFixed(1),
+            y: (padT - 4).toFixed(1),
+            width: Math.max(6, colW - 3).toFixed(1),
+            height: (plotH + 8).toFixed(1),
+            rx: '4',
+            fill: 'rgba(99, 102, 241, 0.14)',
+            stroke: 'rgba(99, 102, 241, 0.55)',
+            'stroke-width': '1',
+          })
+        );
+      }
+
+      const segMap = new Map((m.segments || []).map((s) => [s.model || 'other', s]));
+      let yCursor = padT + plotH;
+
+      for (const key of orderedKeys) {
+        const seg = segMap.get(key);
+        if (!seg) continue;
+        const v = isCost ? Number(seg.costUsd || 0) : Number(seg.tokens || 0);
+        if (v <= 0) continue;
+        const segH = Math.max(1.5, (v / maxMonth) * plotH);
+        yCursor -= segH;
+        g.appendChild(
+          svgEl('rect', {
+            x: (cx - barW / 2).toFixed(1),
+            y: Math.max(padT, yCursor).toFixed(1),
+            width: barW.toFixed(1),
+            height: segH.toFixed(1),
+            rx: '1.5',
+            fill: colorMap.get(key),
+            'data-model-key': key,
+            class: 'month-seg-rect',
+          })
+        );
+      }
+
+      // Month label (MM月 or YY-MM on Jan)
+      const mm = String(m.month || '').slice(5, 7);
+      const xl = svgEl('text', {
+        x: cx.toFixed(1),
+        y: H - 6,
+        'text-anchor': 'middle',
+        fill: isSelected ? 'var(--text-primary)' : 'var(--text-dim)',
+        'font-size': '8.2',
+        'font-weight': isSelected ? '600' : '400',
+      });
+      xl.textContent = mm === '01' ? String(m.month || '').slice(2) : `${Number(mm)}月`;
+      g.appendChild(xl);
+
+      // Hit target
+      g.appendChild(
+        svgEl('rect', {
+          x: (padL + colW * idx).toFixed(1),
+          y: '0',
+          width: Math.max(4, colW).toFixed(1),
+          height: String(H),
+          fill: 'transparent',
+        })
+      );
+
+      const onHover = (ev) => {
+        svg.classList.add('has-hover');
+        g.classList.add('is-hovered');
+        const rows = [];
+        for (const seg of (m.segments || [])) {
+          const val = isCost ? Number(seg.costUsd || 0) : Number(seg.tokens || 0);
+          if (val <= 0) continue;
+          const k = seg.model || 'other';
+          rows.push({
+            color: colorMap.get(k),
+            label: modelLabels.get(k) || k,
+            value: isCost ? formatUsd(seg.costUsd) : formatTokensCompact(seg.tokens),
+            sensitive: true,
+          });
+        }
+        rows.unshift({
+          color: null,
+          label: '月度合计',
+          value: `${formatTokensCompact(m.totalTokens)} · ${formatUsd(m.totalCostUsd)}`,
+          sensitive: true,
+        });
+        showGlobalTooltip(m.month, `${Number(m.totalCalls || 0)} 轮 · 点击筛选`, rows.slice(0, 7), ev);
+      };
+
+      g.addEventListener('mouseenter', onHover);
+      g.addEventListener('mousemove', onHover);
+      g.addEventListener('mouseleave', () => {
+        g.classList.remove('is-hovered');
+        svg.classList.remove('has-hover');
+        hideGlobalTooltip();
+      });
+      g.addEventListener('click', () => {
+        if (onSelectMonth && m.month) onSelectMonth(m.month);
+      });
+
+      svg.appendChild(g);
+    });
+
+    wrap.appendChild(svg);
+
+    // Interactive legend (hover highlights model across all 12 months)
+    const legend = document.createElement('div');
+    legend.className = 'monthly-legend';
+    for (const key of orderedKeys) {
+      const item = document.createElement('span');
+      item.className = 'monthly-legend-item';
+      const dot = document.createElement('i');
+      dot.style.background = colorMap.get(key);
+      const txt = document.createElement('span');
+      txt.textContent = modelLabels.get(key) || key;
+      item.append(dot, txt);
+
+      item.addEventListener('mouseenter', () => {
+        svg.querySelectorAll('.month-seg-rect').forEach((r) => {
+          r.style.opacity = r.getAttribute('data-model-key') === key ? '1' : '0.22';
+        });
+      });
+      item.addEventListener('mouseleave', () => {
+        svg.querySelectorAll('.month-seg-rect').forEach((r) => {
+          r.style.opacity = '';
+        });
+      });
+      legend.appendChild(item);
+    }
+    wrap.appendChild(legend);
+    el.appendChild(wrap);
+  }
+
+  // =========================================================
+  // 5. P1-C MULTI-MODEL LOESS SCATTER + CURVE + 95% CI BAND
+  // =========================================================
+  function renderLoessChart(el, metricBlock, opts = {}) {
+    clearEl(el);
+    if (!el) return;
+
+    const metricKey = opts.metricKey || 'ttftVsContext';
+    const hiddenModels = opts.hiddenModels instanceof Set ? opts.hiddenModels : new Set();
+    const onToggleModel = typeof opts.onToggleModel === 'function' ? opts.onToggleModel : null;
+
+    const models = Array.isArray(metricBlock?.models) ? metricBlock.models : [];
+    if (!models.length) {
+      const empty = document.createElement('div');
+      empty.className = 'chart-empty-state';
+      empty.textContent = '样本不足（单模型需至少 6 次有效调用方可拟合 LOESS 曲线）';
+      el.appendChild(empty);
+      return;
+    }
+
+    const wrap = document.createElement('div');
+    wrap.className = 'loess-wrap';
+
+    // Model visibility toggles
+    const toggleRow = document.createElement('div');
+    toggleRow.className = 'loess-legend';
+    models.forEach((m, i) => {
+      const key = m.model || m.id || `m-${i}`;
+      const color = m.color || DEFAULT_COLORS[i % DEFAULT_COLORS.length];
+      const isHidden = hiddenModels.has(key);
+      const pill = document.createElement('button');
+      pill.type = 'button';
+      pill.className = `loess-model-pill${isHidden ? ' is-muted' : ''}`;
+      const dot = document.createElement('i');
+      dot.style.background = color;
+      const lbl = document.createElement('span');
+      const pts = m.points || m.scatter || [];
+      lbl.textContent = `${m.modelDisplay || m.label || key} (${pts.length})`;
+      pill.append(dot, lbl);
+      pill.addEventListener('click', () => {
+        if (onToggleModel) onToggleModel(key);
+      });
+      toggleRow.appendChild(pill);
+    });
+    wrap.appendChild(toggleRow);
+
+    const visibleModels = models
+      .map((m, i) => ({
+        key: m.model || m.id || `m-${i}`,
+        label: m.modelDisplay || m.label || m.model || `Model ${i + 1}`,
+        color: m.color || DEFAULT_COLORS[i % DEFAULT_COLORS.length],
+        points: Array.isArray(m.points) ? m.points : (Array.isArray(m.scatter) ? m.scatter : []),
+        curve: Array.isArray(m.curve) ? m.curve : [],
+      }))
+      .filter((m) => !hiddenModels.has(m.key));
+
+    if (!visibleModels.length) {
+      const empty = document.createElement('div');
+      empty.className = 'chart-empty-state';
+      empty.textContent = '请至少启用一个模型以查看拟合曲线';
+      wrap.appendChild(empty);
+      el.appendChild(wrap);
+      return;
+    }
+
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let maxY = 0;
+    for (const m of visibleModels) {
+      for (const p of m.points) {
+        const px = Number(p.x ?? 0);
+        const py = Number(p.y ?? 0);
+        if (Number.isFinite(px)) { minX = Math.min(minX, px); maxX = Math.max(maxX, px); }
+        if (Number.isFinite(py)) maxY = Math.max(maxY, py);
+      }
+      for (const c of m.curve) {
+        const cx = Number(c.x ?? 0);
+        const hi = Number(c.ciHigh ?? c.y ?? 0);
+        if (Number.isFinite(cx)) { minX = Math.min(minX, cx); maxX = Math.max(maxX, cx); }
+        if (Number.isFinite(hi)) maxY = Math.max(maxY, hi);
+      }
+    }
+
+    if (!Number.isFinite(minX) || !Number.isFinite(maxX)) { minX = 0; maxX = 100000; }
+    if (maxX <= minX) maxX = minX + 10000;
+    if (maxY <= 0) maxY = 1;
+    maxY *= 1.08;
+
+    const W = 440;
+    const H = 200;
+    const padL = 44;
+    const padR = 14;
+    const padT = 14;
+    const padB = 26;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+
+    const xScale = (x) => padL + ((x - minX) / (maxX - minX)) * plotW;
+    const yScale = (y) => padT + plotH - (Math.max(0, y) / maxY) * plotH;
+
+    const formatY = (val) => {
+      if (metricKey === 'costVsContext') return formatUsdCompact(val);
+      if (metricKey === 'tpsVsContext') return `${val.toFixed(0)}`;
+      return `${val.toFixed(1)}s`;
+    };
+    const formatYFull = (val) => {
+      if (metricKey === 'costVsContext') return formatUsd(val);
+      if (metricKey === 'tpsVsContext') return `${val.toFixed(1)} tok/s`;
+      return `${val.toFixed(2)}s`;
+    };
+
+    const svg = svgEl('svg', { viewBox: `0 0 ${W} ${H}`, class: 'loess-svg' });
+
+    // Y grid lines
+    for (const frac of [0, 0.25, 0.5, 0.75, 1]) {
+      const y = padT + plotH * (1 - frac);
+      svg.appendChild(
+        svgEl('line', {
+          x1: padL,
+          y1: y.toFixed(1),
+          x2: W - padR,
+          y2: y.toFixed(1),
+          stroke: 'var(--chart-grid)',
+          'stroke-dasharray': frac === 0 ? undefined : '2 3',
+        })
+      );
+      if (frac === 0 || frac === 0.5 || frac === 1) {
+        const yLbl = svgEl('text', {
+          x: padL - 6,
+          y: (y + 3).toFixed(1),
+          'text-anchor': 'end',
+          fill: 'var(--text-dim)',
+          'font-size': '8.5',
+        });
+        yLbl.textContent = formatY(maxY * frac);
+        svg.appendChild(yLbl);
+      }
+    }
+
+    // X ticks (Context tokens)
+    for (const frac of [0, 0.5, 1]) {
+      const xv = minX + (maxX - minX) * frac;
+      const x = xScale(xv);
+      const xl = svgEl('text', {
+        x: x.toFixed(1),
+        y: H - 7,
+        'text-anchor': frac === 0 ? 'start' : frac === 1 ? 'end' : 'middle',
+        fill: 'var(--text-dim)',
+        'font-size': '8.5',
+      });
+      xl.textContent = formatTokensCompact(xv);
+      svg.appendChild(xl);
+    }
+
+    // Draw 95% CI bands, scatter dots, and LOESS curves
+    for (const m of visibleModels) {
+      if (m.curve.length >= 2) {
+        const upper = m.curve.map((c) => `${xScale(c.x).toFixed(1)},${yScale(c.ciHigh ?? c.y).toFixed(1)}`);
+        const lower = [...m.curve].reverse().map((c) => `${xScale(c.x).toFixed(1)},${yScale(Math.max(0, c.ciLow ?? c.y)).toFixed(1)}`);
+        svg.appendChild(
+          svgEl('polygon', {
+            points: [...upper, ...lower].join(' '),
+            fill: m.color,
+            'fill-opacity': '0.14',
+          })
+        );
+      }
+
+      // Scatter points (cap at 180 for silky 60fps DOM)
+      const stride = Math.max(1, Math.ceil(m.points.length / 180));
+      for (let i = 0; i < m.points.length; i += stride) {
+        const p = m.points[i];
+        svg.appendChild(
+          svgEl('circle', {
+            cx: xScale(p.x).toFixed(1),
+            cy: yScale(p.y).toFixed(1),
+            r: '2.1',
+            fill: m.color,
+            'fill-opacity': '0.38',
+          })
+        );
+      }
+
+      if (m.curve.length >= 2) {
+        const pts = m.curve.map((c) => `${xScale(c.x).toFixed(1)},${yScale(c.y).toFixed(1)}`).join(' ');
+        svg.appendChild(
+          svgEl('polyline', {
+            points: pts,
+            fill: 'none',
+            stroke: m.color,
+            'stroke-width': '2',
+            'stroke-linecap': 'round',
+            'stroke-linejoin': 'round',
+          })
+        );
+      }
+    }
+
+    // Hover crosshair + interactive readout overlay
+    const crosshair = svgEl('line', {
+      x1: padL,
+      y1: padT,
+      x2: padL,
+      y2: padT + plotH,
+      class: 'chart-crosshair-line',
+    });
+    svg.appendChild(crosshair);
+
+    const overlay = svgEl('rect', {
+      x: padL,
+      y: padT,
+      width: plotW,
+      height: plotH,
+      fill: 'transparent',
+      style: 'cursor:crosshair',
+    });
+
+    overlay.addEventListener('mousemove', (ev) => {
+      const rect = svg.getBoundingClientRect();
+      if (!rect.width) return;
+      const relX = ((ev.clientX - rect.left) / rect.width) * W;
+      const clampedX = Math.max(padL, Math.min(W - padR, relX));
+      const dataX = minX + ((clampedX - padL) / plotW) * (maxX - minX);
+
+      crosshair.setAttribute('x1', clampedX.toFixed(1));
+      crosshair.setAttribute('x2', clampedX.toFixed(1));
+      crosshair.classList.add('visible');
+
+      const rows = [];
+      for (const m of visibleModels) {
+        if (!m.curve.length) continue;
+        let nearest = m.curve[0];
+        let bestDist = Math.abs(nearest.x - dataX);
+        for (const c of m.curve) {
+          const d = Math.abs(c.x - dataX);
+          if (d < bestDist) { bestDist = d; nearest = c; }
+        }
+        const ciStr = (nearest.ciLow != null && nearest.ciHigh != null)
+          ? ` [${formatY(Math.max(0, nearest.ciLow))}~${formatY(nearest.ciHigh)}]`
+          : '';
+        rows.push({
+          color: m.color,
+          label: m.label,
+          value: `${formatYFull(nearest.y)}${ciStr}`,
+        });
+      }
+      showGlobalTooltip(`上下文 ≈ ${formatTokensCompact(dataX)}`, '95% CI', rows, ev);
+    });
+
+    overlay.addEventListener('mouseleave', () => {
+      crosshair.classList.remove('visible');
+      hideGlobalTooltip();
+    });
+
+    svg.appendChild(overlay);
+    wrap.appendChild(svg);
+    el.appendChild(wrap);
+  }
+
+  // =========================================================
+  // LEGACY COMPATIBILITY CHARTS (Session Detail View, etc.)
+  // =========================================================
   function renderDonut(el, opts = {}) {
     clearEl(el);
     if (!el) return;
@@ -85,23 +1288,10 @@
     wrap.style.width = `${size}px`;
     wrap.style.height = `${size}px`;
 
-    const svg = svgEl('svg', {
-      viewBox: `0 0 ${size} ${size}`,
-      width: size,
-      height: size,
-      class: 'donut-svg',
-    });
-
-    svg.appendChild(
-      svgEl('circle', {
-        cx: size / 2,
-        cy: size / 2,
-        r: radius,
-        fill: 'none',
-        stroke: 'var(--chart-track, rgba(255,255,255,0.07))',
-        'stroke-width': stroke,
-      })
-    );
+    const svg = svgEl('svg', { viewBox: `0 0 ${size} ${size}`, width: size, height: size, class: 'donut-svg' });
+    svg.appendChild(svgEl('circle', {
+      cx: size / 2, cy: size / 2, r: radius, fill: 'none', stroke: 'var(--chart-track)', 'stroke-width': stroke,
+    }));
 
     if (total > 0) {
       let offset = 0;
@@ -111,23 +1301,16 @@
         if (val <= 0) continue;
         const arc = (val / total) * circumference;
         const drawLen = Math.max(1.5, arc - gap);
-        const circle = svgEl('circle', {
-          cx: size / 2,
-          cy: size / 2,
-          r: radius,
-          fill: 'none',
-          stroke: seg.color || '#3b82f6',
-          'stroke-width': stroke,
-          'stroke-linecap': 'butt',
+        svg.appendChild(svgEl('circle', {
+          cx: size / 2, cy: size / 2, r: radius, fill: 'none', stroke: seg.color || '#3b82f6',
+          'stroke-width': stroke, 'stroke-linecap': 'butt',
           'stroke-dasharray': `${drawLen.toFixed(2)} ${(circumference - drawLen).toFixed(2)}`,
           'stroke-dashoffset': (-offset).toFixed(2),
           transform: `rotate(-90 ${size / 2} ${size / 2})`,
-        });
-        svg.appendChild(circle);
+        }));
         offset += arc;
       }
     }
-
     wrap.appendChild(svg);
 
     const center = document.createElement('div');
@@ -146,692 +1329,12 @@
     el.appendChild(wrap);
   }
 
-  function computeBucketCachePct(d) {
-    const cacheRead = Number(d?.cacheReadTokens || 0);
-    const inp = Number(d?.inputTokens || 0);
-    const denom = cacheRead + inp;
-    if (denom > 0) return ((cacheRead / denom) * 100).toFixed(1);
-    const tot = Number(d?.totalTokens || 0);
-    const act = Number(d?.activeTokens);
-    if (tot > 0 && Number.isFinite(act) && act >= 0 && act <= tot) {
-      return (((tot - act) / tot) * 100).toFixed(1);
-    }
-    return '0.0';
-  }
-
-  function buildFloatingTooltipRow(dotColor, labelText, valText) {
-    const row = document.createElement('div');
-    row.className = 'chart-ft-row';
-    const left = document.createElement('span');
-    left.className = 'chart-ft-key';
-    if (dotColor) {
-      const dot = document.createElement('i');
-      dot.className = 'chart-ft-dot';
-      dot.style.background = dotColor;
-      left.appendChild(dot);
-    }
-    left.appendChild(document.createTextNode(labelText));
-    const right = document.createElement('span');
-    right.className = 'chart-ft-val tabular';
-    right.textContent = valText;
-    row.append(left, right);
-    return row;
-  }
-
-  function renderDaily7d(el, daily7d = [], activeDay = null, onSelectDay = null, options = {}) {
-    clearEl(el);
-    if (!el) return;
-
-    const metric = options?.metric === 'cost' ? 'cost' : 'tokens';
-    const isCost = metric === 'cost';
-    const granularity = options?.granularity === 'hour' ? 'hour' : 'day';
-    const isHour = granularity === 'hour';
-    const list = Array.isArray(daily7d) ? daily7d : [];
-    const dense = list.length > 10;
-
-    const rawMaxCost = Math.max(0, ...list.map((d) => Number(d.costUsd || 0)));
-    const rawMaxTokens = Math.max(0, ...list.map((d) => Number(d.totalTokens || 0)));
-    const hasAnyActivity = list.some((d) => Number(d.totalTokens || 0) > 0 || Number(d.costUsd || 0) > 0 || Number(d.turns || 0) > 0);
-    const primaryMax = isCost ? rawMaxCost : rawMaxTokens;
-
-    const wrap = document.createElement('div');
-    wrap.className = 'chart-7d-wrap';
-
-    if (!list.length || (!hasAnyActivity && primaryMax <= 0) || primaryMax <= 0) {
-      const emptyBox = document.createElement('div');
-      emptyBox.className = 'chart-empty-state';
-      emptyBox.textContent = '当前时段暂无消耗记录';
-      wrap.appendChild(emptyBox);
-      el.appendChild(wrap);
-      return;
-    }
-
-    const maxTotal = isCost ? Math.max(0.001, rawMaxCost) : Math.max(1, rawMaxTokens);
-
-    const tip = document.createElement('div');
-    tip.className = 'chart-hover-tip';
-    const defaultTip = isHour
-      ? (isCost ? '悬停查看分时费用明细' : '悬停查看分时 Token 明细')
-      : activeDay
-        ? `已筛选日期: ${activeDay} (再次点击取消)`
-        : isCost
-          ? '悬停查看费用明细 · 点击柱状图按日筛选'
-          : '悬停查看详情 · 点击柱状图按日筛选';
-    tip.textContent = defaultTip;
-
-    const stage = document.createElement('div');
-    stage.className = 'chart-7d-stage';
-
-    const floatTip = document.createElement('div');
-    floatTip.className = 'chart-floating-tooltip hidden';
-    floatTip.setAttribute('aria-hidden', 'true');
-
-    const W = 380;
-    const H = 122;
-    const padL = isCost ? 40 : 36;
-    const padR = 10;
-    const padT = 18;
-    const padB = 20;
-    const plotW = W - padL - padR;
-    const plotH = H - padT - padB;
-
-    const svg = svgEl('svg', {
-      viewBox: `0 0 ${W} ${H}`,
-      class: 'chart-7d-svg',
-    });
-
-    const ticks = [0, 0.5, 1];
-    for (const frac of ticks) {
-      const y = padT + plotH * (1 - frac);
-      svg.appendChild(
-        svgEl('line', {
-          x1: padL,
-          y1: y.toFixed(1),
-          x2: W - padR,
-          y2: y.toFixed(1),
-          stroke: 'var(--chart-grid, rgba(255,255,255,0.07))',
-          'stroke-dasharray': frac === 0 ? undefined : '2 3',
-        })
-      );
-      const lbl = svgEl('text', {
-        x: padL - 5,
-        y: (y + 3).toFixed(1),
-        'text-anchor': 'end',
-        fill: 'var(--text-dim, #64748b)',
-        'font-size': '8.5',
-      });
-      lbl.textContent = frac === 0
-        ? (isCost ? '$0' : '0')
-        : (isCost ? formatUsdCompact(maxTotal * frac) : formatTokensCompact(maxTotal * frac));
-      svg.appendChild(lbl);
-    }
-
-    const crosshairLine = svgEl('line', {
-      x1: padL,
-      y1: padT - 6,
-      x2: padL,
-      y2: padT + plotH,
-      class: 'chart-crosshair-line',
-    });
-    svg.appendChild(crosshairLine);
-
-    const colW = plotW / list.length;
-    const maxCostVal = rawMaxCost;
-    const maxTokVal = rawMaxTokens;
-
-    let peakIdx = -1;
-    let peakVal = 0;
-    list.forEach((d, i) => {
-      const v = isCost ? Number(d.costUsd || 0) : Number(d.totalTokens || 0);
-      if (v > peakVal) {
-        peakVal = v;
-        peakIdx = i;
-      }
-    });
-
-    const labelStep = dense ? Math.ceil(list.length / 7) : 1;
-    let activeHoverCol = null;
-
-    function showTooltipForBucket(d, idx, cx, barTopY, gNode) {
-      if (activeHoverCol && activeHoverCol !== gNode) {
-        activeHoverCol.classList.remove('is-hovered');
-      }
-      activeHoverCol = gNode;
-      gNode.classList.add('is-hovered');
-
-      crosshairLine.setAttribute('x1', cx.toFixed(1));
-      crosshairLine.setAttribute('x2', cx.toFixed(1));
-      crosshairLine.classList.add('visible');
-
-      const turnsCount = Number(d.turns || 0);
-      const cachePct = computeBucketCachePct(d);
-      const timeTitle = isHour
-        ? `${d.date ? `${formatMonthDayZh(d.date)} ` : ''}${String(d.hour ?? d.label ?? idx).padStart(2, '0')}:00–${String(d.hour ?? d.label ?? idx).padStart(2, '0')}:59`
-        : `${formatMonthDayZh(d.date)} (${d.date || ''})`;
-
-      clearEl(floatTip);
-      const head = document.createElement('div');
-      head.className = 'chart-ft-head';
-      const titleSpan = document.createElement('span');
-      titleSpan.className = 'chart-ft-title';
-      titleSpan.textContent = isHour
-        ? `${d.date ? `${d.date.slice(5)} ` : ''}${String(d.hour ?? d.label ?? idx).padStart(2, '0')}:00`
-        : (d.date || formatMonthDayZh(d.date));
-      const turnsBadge = document.createElement('span');
-      turnsBadge.className = 'chart-ft-turns tabular';
-      turnsBadge.textContent = `${turnsCount} 轮`;
-      head.append(titleSpan, turnsBadge);
-      floatTip.appendChild(head);
-
-      const body = document.createElement('div');
-      body.className = 'chart-ft-body';
-      body.appendChild(buildFloatingTooltipRow('#3b82f6', 'Token', formatTokensCompact(d.totalTokens)));
-      body.appendChild(buildFloatingTooltipRow('#10b981', '费用', formatUsd(d.costUsd)));
-      body.appendChild(buildFloatingTooltipRow('#14b8a6', '缓存命中', `${cachePct}%`));
-      if (!isHour && d.sessions != null) {
-        body.appendChild(buildFloatingTooltipRow('#a855f7', '活跃会话', `${Number(d.sessions || 0)} 个`));
-      }
-      floatTip.appendChild(body);
-      floatTip.classList.remove('hidden');
-
-      const stageW = stage.clientWidth || W;
-      const stageH = stage.clientHeight || H;
-      const tipW = floatTip.offsetWidth || 148;
-      const tipH = floatTip.offsetHeight || 76;
-      const pxX = (cx / W) * stageW;
-      const pxBarTop = (barTopY / H) * stageH;
-
-      let left = pxX - tipW / 2;
-      let top = pxBarTop - tipH - 8;
-
-      if (top < 4) {
-        top = Math.max(4, Math.min(stageH - tipH - 4, 6));
-        const preferRight = pxX < stageW * 0.52;
-        left = preferRight ? pxX + 12 : pxX - tipW - 12;
-      }
-
-      const maxLeft = Math.max(4, stageW - tipW - 4);
-      left = Math.max(4, Math.min(maxLeft, left));
-      top = Math.max(2, Math.min(Math.max(2, stageH - tipH - 2), top));
-
-      floatTip.style.left = `${Math.round(left)}px`;
-      floatTip.style.top = `${Math.round(top)}px`;
-
-      tip.textContent = `${timeTitle} · ${formatTokensCompact(d.totalTokens)} · ${formatUsd(d.costUsd)} · 缓存 ${cachePct}% · ${turnsCount} 轮`;
-    }
-
-    function clearHoverState() {
-      if (activeHoverCol) {
-        activeHoverCol.classList.remove('is-hovered');
-        activeHoverCol = null;
-      }
-      crosshairLine.classList.remove('visible');
-      floatTip.classList.add('hidden');
-      tip.textContent = defaultTip;
-    }
-
-    list.forEach((d, idx) => {
-      const cx = padL + colW * idx + colW / 2;
-      const g = svgEl('g', {
-        class: 'chart-7d-col',
-        style: isHour ? 'cursor:crosshair' : 'cursor:pointer',
-      });
-
-      const isSelected = !isHour && Boolean(activeDay && d.date === activeDay);
-      const showValueLabel = !dense || idx === peakIdx || isSelected;
-      const showXLabel = !dense
-        || idx === 0
-        || idx === list.length - 1
-        || (idx % labelStep === 0 && (list.length - 1 - idx) >= Math.max(2, Math.floor(labelStep / 2)));
-
-      g.appendChild(
-        svgEl('rect', {
-          x: (padL + colW * idx + (dense ? 0.5 : 1.5)).toFixed(1),
-          y: padT - 4,
-          width: Math.max(2, colW - (dense ? 1 : 3)).toFixed(1),
-          height: plotH + 6,
-          rx: dense ? 2 : 5,
-          class: `chart-col-bg${isSelected ? ' is-selected' : ''}${isCost ? ' is-cost' : ''}`,
-          fill: isSelected ? (isCost ? 'rgba(16, 185, 129, 0.16)' : 'rgba(99, 102, 241, 0.16)') : 'transparent',
-          stroke: isSelected ? (isCost ? 'rgba(16, 185, 129, 0.55)' : 'rgba(99, 102, 241, 0.5)') : 'none',
-        })
-      );
-
-      let barTopY = padT + plotH;
-
-      if (isCost) {
-        const barW = dense
-          ? Math.max(2.5, Math.min(18, colW * 0.68))
-          : Math.min(22, Math.max(10, colW * 0.44));
-        const costVal = Number(d.costUsd || 0);
-        const costH = costVal > 0 ? Math.max(3, (costVal / maxTotal) * plotH) : 0;
-        const isPeakOrLast = isSelected || (maxCostVal > 0 && costVal >= maxCostVal * 0.999) || idx === list.length - 1;
-        const barColor = isSelected ? '#f59e0b' : (isPeakOrLast ? '#f59e0b' : '#10b981');
-
-        if (costH > 0) {
-          barTopY = padT + plotH - costH;
-          g.appendChild(
-            svgEl('rect', {
-              x: (cx - barW / 2).toFixed(1),
-              y: barTopY.toFixed(1),
-              width: barW.toFixed(1),
-              height: costH.toFixed(1),
-              rx: dense ? Math.min(2.5, barW / 3) : 3,
-              fill: barColor,
-              class: 'chart-bar-rect',
-            })
-          );
-          if (showValueLabel) {
-            const valText = svgEl('text', {
-              x: cx.toFixed(1),
-              y: Math.max(10, barTopY - 4).toFixed(1),
-              'text-anchor': 'middle',
-              fill: isPeakOrLast ? 'var(--chart-val-peak, #fde68a)' : 'var(--chart-val-cost, #a7f3d0)',
-              'font-size': '8',
-              'font-weight': '600',
-            });
-            valText.textContent = formatUsdCompact(costVal);
-            g.appendChild(valText);
-          }
-        }
-      } else {
-        const totalTok = Number(d.totalTokens || 0);
-        const activeTok = Number(d.activeTokens ?? d.mainTokens ?? 0);
-        const totH = totalTok > 0 ? Math.max(3, (totalTok / maxTotal) * plotH) : 0;
-        const actH = activeTok > 0 ? Math.max(3, (activeTok / maxTotal) * plotH) : 0;
-
-        if (dense) {
-          const totBarW = Math.max(2.6, Math.min(18, colW * 0.74));
-          const actBarW = Math.max(1.8, totBarW * 0.62);
-          const rxTot = Math.min(2.5, totBarW / 3);
-          const rxAct = Math.min(2, actBarW / 3);
-
-          if (totH > 0) {
-            barTopY = padT + plotH - totH;
-            g.appendChild(
-              svgEl('rect', {
-                x: (cx - totBarW / 2).toFixed(1),
-                y: barTopY.toFixed(1),
-                width: totBarW.toFixed(1),
-                height: totH.toFixed(1),
-                rx: rxTot.toFixed(1),
-                fill: idx === peakIdx && maxTokVal > 0 ? '#60a5fa' : '#3b82f6',
-                class: 'chart-bar-rect',
-              })
-            );
-            if (showValueLabel) {
-              const valText = svgEl('text', {
-                x: cx.toFixed(1),
-                y: Math.max(10, barTopY - 4).toFixed(1),
-                'text-anchor': 'middle',
-                fill: 'var(--text-secondary, #cbd5e1)',
-                'font-size': '8',
-                'font-weight': '600',
-              });
-              valText.textContent = formatTokensCompact(totalTok);
-              g.appendChild(valText);
-            }
-          }
-
-          if (actH > 0) {
-            g.appendChild(
-              svgEl('rect', {
-                x: (cx - actBarW / 2).toFixed(1),
-                y: (padT + plotH - actH).toFixed(1),
-                width: actBarW.toFixed(1),
-                height: actH.toFixed(1),
-                rx: rxAct.toFixed(1),
-                fill: '#22c55e',
-                class: 'chart-bar-rect',
-              })
-            );
-          }
-        } else {
-          const barW = Math.min(13, Math.max(7, colW * 0.26));
-          if (totH > 0) {
-            barTopY = padT + plotH - totH;
-            g.appendChild(
-              svgEl('rect', {
-                x: (cx - barW - 1.5).toFixed(1),
-                y: barTopY.toFixed(1),
-                width: barW,
-                height: totH.toFixed(1),
-                rx: 2.5,
-                fill: '#3b82f6',
-                class: 'chart-bar-rect',
-              })
-            );
-            const valText = svgEl('text', {
-              x: cx.toFixed(1),
-              y: Math.max(10, barTopY - 4).toFixed(1),
-              'text-anchor': 'middle',
-              fill: 'var(--text-secondary, #cbd5e1)',
-              'font-size': '8',
-              'font-weight': '600',
-            });
-            valText.textContent = formatTokensCompact(totalTok);
-            g.appendChild(valText);
-          }
-
-          if (actH > 0) {
-            g.appendChild(
-              svgEl('rect', {
-                x: (cx + 1.5).toFixed(1),
-                y: (padT + plotH - actH).toFixed(1),
-                width: barW,
-                height: actH.toFixed(1),
-                rx: 2.5,
-                fill: '#22c55e',
-                class: 'chart-bar-rect',
-              })
-            );
-          }
-        }
-      }
-
-      if (showXLabel) {
-        const xLbl = svgEl('text', {
-          x: cx.toFixed(1),
-          y: H - 5,
-          'text-anchor': 'middle',
-          fill: isSelected ? 'var(--text-primary, #e0e7ff)' : 'var(--text-muted, #94a3b8)',
-          'font-size': dense ? '8.5' : '9',
-          'font-weight': isSelected ? '600' : '400',
-        });
-        xLbl.textContent = isHour
-          ? `${String(d.hour ?? d.label ?? idx).padStart(2, '0')}:00`
-          : (d.label || String(d.date || '').slice(5));
-        g.appendChild(xLbl);
-      }
-
-      // Full-column contiguous invisible hover hit target
-      const hitRect = svgEl('rect', {
-        x: (padL + colW * idx).toFixed(1),
-        y: '0',
-        width: Math.max(2, colW).toFixed(1),
-        height: String(H),
-        fill: 'transparent',
-        class: 'chart-hit-target',
-      });
-      g.appendChild(hitRect);
-
-      g.addEventListener('mouseenter', () => showTooltipForBucket(d, idx, cx, barTopY, g));
-      if (!isHour) {
-        g.addEventListener('click', () => {
-          if (typeof onSelectDay === 'function') onSelectDay(d.date);
-        });
-      } else {
-        g.addEventListener('click', () => showTooltipForBucket(d, idx, cx, barTopY, g));
-      }
-
-      svg.appendChild(g);
-    });
-
-    stage.addEventListener('mouseleave', clearHoverState);
-    stage.append(svg, floatTip);
-    wrap.appendChild(stage);
-
-    const footer = document.createElement('div');
-    footer.className = 'chart-7d-footer';
-    footer.appendChild(tip);
-
-    const legend = document.createElement('div');
-    legend.className = 'chart-7d-legend';
-    const items = isCost
-      ? [
-          { color: '#10b981', label: isHour ? '分时估算费用' : '日估算费用' },
-          { color: '#f59e0b', label: isHour ? '当前 / 峰值' : '今日 / 峰值' },
-        ]
-      : [
-          { color: '#3b82f6', label: '总 Token' },
-          { color: '#22c55e', label: '非缓存+输出' },
-        ];
-    for (const item of items) {
-      const span = document.createElement('span');
-      span.className = 'legend-item';
-      const dot = document.createElement('i');
-      dot.style.background = item.color;
-      span.appendChild(dot);
-      span.appendChild(document.createTextNode(item.label));
-      legend.appendChild(span);
-    }
-    footer.appendChild(legend);
-    wrap.appendChild(footer);
-    el.appendChild(wrap);
-  }
-
-  function renderHeatmap8w(el, heatmap8w = [], activeDay = null, onSelectDay = null) {
-    clearEl(el);
-    if (!el) return;
-
-    const cells = Array.isArray(heatmap8w) ? heatmap8w : [];
-    const wrap = document.createElement('div');
-    wrap.className = 'heatmap-wrap';
-
-    const monthsRow = document.createElement('div');
-    monthsRow.className = 'heatmap-months';
-    const spacer = document.createElement('span');
-    spacer.className = 'heatmap-axis-spacer';
-    monthsRow.appendChild(spacer);
-
-    for (let w = 0; w < 8; w++) {
-      const weekCells = cells.filter((c) => c.weekIdx === w);
-      const monthCell = weekCells.find((c) => c.monthLabel);
-      const lbl = document.createElement('span');
-      lbl.className = 'heatmap-month-lbl';
-      lbl.textContent = monthCell ? monthCell.monthLabel : '';
-      monthsRow.appendChild(lbl);
-    }
-    wrap.appendChild(monthsRow);
-
-    const gridWrap = document.createElement('div');
-    gridWrap.className = 'heatmap-body';
-
-    const yCol = document.createElement('div');
-    yCol.className = 'heatmap-weekdays';
-    const dayLabels = ['星期一', '', '星期三', '', '星期五', '', ''];
-    for (const dl of dayLabels) {
-      const s = document.createElement('span');
-      s.textContent = dl;
-      yCol.appendChild(s);
-    }
-    gridWrap.appendChild(yCol);
-
-    const grid = document.createElement('div');
-    grid.className = 'heatmap-grid';
-    const levelColors = [
-      'var(--hm-0, #1b2130)',
-      'var(--hm-1, #1d3a68)',
-      'var(--hm-2, #1e509d)',
-      'var(--hm-3, #2563eb)',
-      'var(--hm-4, #3b82f6)',
-    ];
-
-    for (const c of cells) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'heatmap-cell';
-      if (c.isFuture) btn.classList.add('future');
-      if (activeDay && c.date === activeDay) btn.classList.add('active');
-      btn.style.background = c.isFuture ? 'var(--hm-future, rgba(255,255,255,0.025))' : levelColors[c.level] || levelColors[0];
-      const costPart = Number(c.costUsd || 0) > 0 ? ` · ${formatUsd(c.costUsd)}` : '';
-      btn.title = c.isFuture
-        ? c.date
-        : `${c.date} · ${formatTokensCompact(c.totalTokens)} tok${costPart} · ${c.sessions} 会话`;
-      if (!c.isFuture) {
-        btn.addEventListener('click', () => {
-          if (typeof onSelectDay === 'function') onSelectDay(c.date);
-        });
-      }
-      grid.appendChild(btn);
-    }
-    gridWrap.appendChild(grid);
-    wrap.appendChild(gridWrap);
-
-    const foot = document.createElement('div');
-    foot.className = 'heatmap-foot';
-    const tipSpan = document.createElement('span');
-    tipSpan.className = 'heatmap-hint';
-    tipSpan.textContent = activeDay ? `筛选: ${activeDay}` : '近 8 周';
-    foot.appendChild(tipSpan);
-
-    const scale = document.createElement('div');
-    scale.className = 'heatmap-scale';
-    scale.appendChild(document.createTextNode('少 '));
-    for (const col of levelColors) {
-      const sq = document.createElement('span');
-      sq.className = 'scale-sq';
-      sq.style.background = col;
-      scale.appendChild(sq);
-    }
-    scale.appendChild(document.createTextNode(' 多'));
-    foot.appendChild(scale);
-    wrap.appendChild(foot);
-    el.appendChild(wrap);
-  }
-
-  function renderRankList(el, items = [], opts = {}) {
-    clearEl(el);
-    if (!el) return;
-
-    const colors = opts.colorList || DEFAULT_COLORS;
-    const query = (opts.searchQuery || '').trim().toLowerCase();
-    const sortBy = opts.sortBy === 'recent' ? 'recent' : 'count';
-
-    let list = Array.isArray(items) ? [...items] : [];
-    if (query) {
-      list = list.filter((it) => String(it.name || '').toLowerCase().includes(query));
-    }
-    if (sortBy === 'recent') {
-      list.sort((a, b) => (b.lastUsedMs || 0) - (a.lastUsedMs || 0) || b.count - a.count);
-    } else {
-      list.sort((a, b) => b.count - a.count || (b.lastUsedMs || 0) - (a.lastUsedMs || 0));
-    }
-
-    if (list.length === 0) {
-      const empty = document.createElement('div');
-      empty.className = 'rank-empty';
-      empty.textContent = opts.emptyText || '暂无记录';
-      el.appendChild(empty);
-      return;
-    }
-
-    const maxCount = Math.max(1, ...list.map((it) => Number(it.count || 0)));
-
-    list.forEach((item, idx) => {
-      const color = colors[idx % colors.length];
-      const row = document.createElement('button');
-      row.type = 'button';
-      row.className = 'rank-item';
-      if (opts.activeKey && opts.activeKey === item.name) {
-        row.classList.add('active');
-      }
-
-      const top = document.createElement('div');
-      top.className = 'rank-item-top';
-
-      const left = document.createElement('div');
-      left.className = 'rank-item-left';
-      const dot = document.createElement('span');
-      dot.className = 'rank-dot';
-      dot.style.background = color;
-      const name = document.createElement('span');
-      name.className = 'rank-name';
-      name.textContent = item.name;
-      name.title = item.name;
-      left.appendChild(dot);
-      left.appendChild(name);
-
-      const right = document.createElement('div');
-      right.className = 'rank-item-right tabular';
-      const cnt = document.createElement('span');
-      cnt.className = 'rank-count';
-      cnt.textContent = `×${item.count}`;
-      const rel = document.createElement('span');
-      rel.className = 'rank-rel';
-      rel.textContent = item.lastUsedRel || '—';
-      right.appendChild(cnt);
-      right.appendChild(rel);
-
-      top.appendChild(left);
-      top.appendChild(right);
-      row.appendChild(top);
-
-      const barTrack = document.createElement('div');
-      barTrack.className = 'rank-bar-track';
-      const barFill = document.createElement('div');
-      barFill.className = 'rank-bar-fill';
-      barFill.style.background = color;
-      barFill.style.width = `${Math.max(4, Math.min(100, (item.count / maxCount) * 100)).toFixed(1)}%`;
-      barTrack.appendChild(barFill);
-      row.appendChild(barTrack);
-
-      row.addEventListener('click', () => {
-        if (typeof opts.onSelect === 'function') opts.onSelect(item.name);
-      });
-      el.appendChild(row);
-    });
-  }
-
   function renderContextBar(el, composition, usedTokens, limitTokens) {
-    clearEl(el);
-    if (!el) return;
-
-    const limit = Math.max(1, Number(limitTokens || 512000));
-    const used = Math.max(0, Number(usedTokens || 0));
-    const defs = [
-      { key: 'system', label: '系统提示词', color: '#6366f1' },
-      { key: 'tools', label: '工具与结果', color: '#f59e0b' },
-      { key: 'injected', label: '注入上下文', color: '#a855f7' },
-      { key: 'model', label: '模型回复', color: '#3b82f6' },
-      { key: 'user', label: '用户输入', color: '#22c55e' },
-    ];
-
-    const track = document.createElement('div');
-    track.className = 'ctx-stacked-track';
-
-    const comp = composition || {};
-    const compSum = defs.reduce((acc, d) => acc + Math.max(0, Number(comp[d.key] || 0)), 0);
-
-    if (compSum > 0) {
-      for (const d of defs) {
-        const val = Math.max(0, Number(comp[d.key] || 0));
-        if (val <= 0) continue;
-        const seg = document.createElement('div');
-        seg.className = 'ctx-stacked-seg';
-        seg.style.background = d.color;
-        seg.style.width = `${Math.min(100, (val / limit) * 100).toFixed(2)}%`;
-        seg.title = `${d.label}: ${formatTokensCompact(val)}`;
-        track.appendChild(seg);
-      }
-    } else if (used > 0) {
-      const seg = document.createElement('div');
-      seg.className = 'ctx-stacked-seg';
-      seg.style.background = '#3b82f6';
-      seg.style.width = `${Math.min(100, (used / limit) * 100).toFixed(2)}%`;
-      track.appendChild(seg);
-    }
-
-    el.appendChild(track);
-
-    if (compSum > 0) {
-      const legend = document.createElement('div');
-      legend.className = 'ctx-legend-grid';
-      for (const d of defs) {
-        const val = Math.max(0, Number(comp[d.key] || 0));
-        const pct = compSum > 0 ? ((val / compSum) * 100).toFixed(1) : '0.0';
-        const item = document.createElement('div');
-        item.className = 'ctx-legend-item';
-        const dot = document.createElement('i');
-        dot.style.background = d.color;
-        const txt = document.createElement('span');
-        txt.textContent = `${d.label} ≈${formatTokensCompact(val)} (${pct}%)`;
-        item.appendChild(dot);
-        item.appendChild(txt);
-        legend.appendChild(item);
-      }
-      el.appendChild(legend);
-    }
+    updateContextBarInPlace(el, {
+      usedTokens,
+      limitTokens,
+      breakdown: composition,
+    });
   }
 
   function renderSessionTimeline(el, timeline = []) {
@@ -839,9 +1342,9 @@
     if (!el) return;
 
     const steps = Array.isArray(timeline) ? timeline : [];
-    if (steps.length === 0) {
+    if (!steps.length) {
       const empty = document.createElement('div');
-      empty.className = 'empty-state';
+      empty.className = 'chart-empty-state';
       empty.textContent = '暂无请求时间线数据';
       el.appendChild(empty);
       return;
@@ -849,176 +1352,66 @@
 
     const wrap = document.createElement('div');
     wrap.className = 'timeline-wrap';
-
-    const W = 720;
-    const H = 148;
-    const padL = 42;
-    const padR = 12;
-    const padT = 18;
+    const W = 520;
+    const H = 132;
+    const padL = 40;
+    const padR = 10;
+    const padT = 16;
     const padB = 20;
     const plotW = W - padL - padR;
     const plotH = H - padT - padB;
     const maxVal = Math.max(1, ...steps.map((s) => Number(s.totalTokens || 0)));
 
-    const svg = svgEl('svg', {
-      viewBox: `0 0 ${W} ${H}`,
-      class: 'timeline-svg',
-    });
+    const svg = svgEl('svg', { viewBox: `0 0 ${W} ${H}`, class: 'timeline-svg' });
 
     for (const frac of [0, 0.5, 1]) {
       const y = padT + plotH * (1 - frac);
-      svg.appendChild(
-        svgEl('line', {
-          x1: padL,
-          y1: y.toFixed(1),
-          x2: W - padR,
-          y2: y.toFixed(1),
-          stroke: 'var(--chart-grid, rgba(255,255,255,0.07))',
-          'stroke-dasharray': frac === 0 ? undefined : '2 3',
-        })
-      );
-      const lbl = svgEl('text', {
-        x: padL - 5,
-        y: (y + 3).toFixed(1),
-        'text-anchor': 'end',
-        fill: 'var(--text-dim, #64748b)',
-        'font-size': '9',
-      });
+      svg.appendChild(svgEl('line', {
+        x1: padL, y1: y.toFixed(1), x2: W - padR, y2: y.toFixed(1),
+        stroke: 'var(--chart-grid)', 'stroke-dasharray': frac === 0 ? undefined : '2 3',
+      }));
+      const lbl = svgEl('text', { x: padL - 5, y: (y + 3).toFixed(1), 'text-anchor': 'end', fill: 'var(--text-dim)', 'font-size': '8.5' });
       lbl.textContent = frac === 0 ? '0' : formatTokensCompact(maxVal * frac);
       svg.appendChild(lbl);
     }
 
-    const tlCrosshair = svgEl('line', {
-      x1: padL,
-      y1: padT - 4,
-      x2: padL,
-      y2: padT + plotH,
-      class: 'chart-crosshair-line',
-    });
-    svg.appendChild(tlCrosshair);
-
-    const briefEl = document.createElement('div');
-    briefEl.className = 'timeline-brief tabular';
-
-    function showBrief(s, cx) {
-      if (Number.isFinite(cx)) {
-        tlCrosshair.setAttribute('x1', cx.toFixed(1));
-        tlCrosshair.setAttribute('x2', cx.toFixed(1));
-        tlCrosshair.classList.add('visible');
-      }
-      const deltaSign = s.deltaTokens >= 0 ? '+' : '';
-      const toolsStr = s.tools?.length ? ` · 工具: ${s.tools.join(', ')}` : '';
-      const subTag = s.isSubagent ? ' [子代理]' : '';
-      const compTag = s.compacted ? ' · [触发压缩]' : '';
-      briefEl.textContent = `第 ${s.idx} 步 (${s.time}) · ${s.modelDisplay}${subTag} · 上下文 ${formatTokensCompact(s.contextTokens)} (Δ ${deltaSign}${formatTokensCompact(s.deltaTokens)}) · 输出 ${formatTokensCompact(s.outputTokens)} · 缓存 ${(s.cacheRate * 100).toFixed(1)}%${compTag}${toolsStr}`;
-    }
-
     const stepW = plotW / steps.length;
-    const barW = Math.min(18, Math.max(2.5, stepW * 0.72));
+    const barW = Math.min(16, Math.max(2.5, stepW * 0.72));
 
     steps.forEach((s, i) => {
       const x = padL + i * stepW + (stepW - barW) / 2;
-      const colCenter = padL + i * stepW + stepW / 2;
-      const g = svgEl('g', { class: 'chart-7d-col', style: 'cursor:pointer' });
-
-      const cacheH = (s.cacheReadTokens / maxVal) * plotH;
-      const inH = (s.inputTokens / maxVal) * plotH;
-      const outH = (s.outputTokens / maxVal) * plotH;
-
+      const g = svgEl('g', { style: 'cursor:pointer' });
       let yCursor = padT + plotH;
-      if (cacheH > 0) {
-        yCursor -= cacheH;
-        g.appendChild(
-          svgEl('rect', {
-            x: x.toFixed(1),
-            y: yCursor.toFixed(1),
-            width: barW.toFixed(1),
-            height: Math.max(1, cacheH).toFixed(1),
-            fill: '#14b8a6',
-          })
-        );
+      const parts = [
+        [Number(s.cacheReadTokens || 0), '#14b8a6'],
+        [Number(s.inputTokens || 0), '#3b82f6'],
+        [Number(s.outputTokens || 0), '#a855f7'],
+      ];
+      for (const [val, color] of parts) {
+        if (val <= 0) continue;
+        const h = Math.max(1, (val / maxVal) * plotH);
+        yCursor -= h;
+        g.appendChild(svgEl('rect', { x: x.toFixed(1), y: yCursor.toFixed(1), width: barW.toFixed(1), height: h.toFixed(1), fill: color }));
       }
-      if (inH > 0) {
-        yCursor -= inH;
-        g.appendChild(
-          svgEl('rect', {
-            x: x.toFixed(1),
-            y: yCursor.toFixed(1),
-            width: barW.toFixed(1),
-            height: Math.max(1, inH).toFixed(1),
-            fill: '#3b82f6',
-          })
-        );
-      }
-      if (outH > 0) {
-        yCursor -= outH;
-        g.appendChild(
-          svgEl('rect', {
-            x: x.toFixed(1),
-            y: yCursor.toFixed(1),
-            width: barW.toFixed(1),
-            height: Math.max(1, outH).toFixed(1),
-            fill: '#a855f7',
-          })
-        );
-      }
-
       if (s.compacted) {
         const cx = x + barW / 2;
-        g.appendChild(
-          svgEl('line', {
-            x1: cx.toFixed(1),
-            y1: padT - 4,
-            x2: cx.toFixed(1),
-            y2: padT + plotH,
-            stroke: 'var(--rose, #f43f5e)',
-            'stroke-dasharray': '2 2',
-          })
-        );
-        const flag = svgEl('text', {
-          x: cx.toFixed(1),
-          y: padT - 6,
-          'text-anchor': 'middle',
-          fill: 'var(--rose, #fb7185)',
-          'font-size': '9',
-          'font-weight': '700',
-        });
-        flag.textContent = '✂';
-        g.appendChild(flag);
+        g.appendChild(svgEl('line', { x1: cx.toFixed(1), y1: padT - 4, x2: cx.toFixed(1), y2: padT + plotH, stroke: 'var(--rose)', 'stroke-dasharray': '2 2' }));
       }
-
-      if (steps.length <= 20 || i === 0 || i === steps.length - 1 || (i + 1) % Math.ceil(steps.length / 8) === 0) {
-        const xl = svgEl('text', {
-          x: (x + barW / 2).toFixed(1),
-          y: H - 5,
-          'text-anchor': 'middle',
-          fill: 'var(--text-dim, #64748b)',
-          'font-size': '8.5',
-        });
-        xl.textContent = String(s.idx);
-        g.appendChild(xl);
-      }
-
-      g.appendChild(
-        svgEl('rect', {
-          x: (padL + i * stepW).toFixed(1),
-          y: '0',
-          width: Math.max(2, stepW).toFixed(1),
-          height: String(H),
-          fill: 'transparent',
-          class: 'chart-hit-target',
-        })
-      );
-
-      g.addEventListener('mouseenter', () => showBrief(s, colCenter));
-      g.addEventListener('click', () => showBrief(s, colCenter));
+      g.appendChild(svgEl('rect', { x: (padL + i * stepW).toFixed(1), y: '0', width: Math.max(2, stepW).toFixed(1), height: String(H), fill: 'transparent' }));
+      const onHover = (ev) => {
+        showGlobalTooltip(`第 ${s.idx} 步 (${s.time || ''})`, s.modelDisplay || '', [
+          { color: '#3b82f6', label: '上下文', value: formatTokensCompact(s.contextTokens), sensitive: true },
+          { color: '#14b8a6', label: '缓存命中', value: `${((s.cacheRate || 0) * 100).toFixed(1)}%` },
+          { color: '#a855f7', label: '输出', value: formatTokensCompact(s.outputTokens), sensitive: true },
+        ], ev);
+      };
+      g.addEventListener('mouseenter', onHover);
+      g.addEventListener('mousemove', onHover);
+      g.addEventListener('mouseleave', hideGlobalTooltip);
       svg.appendChild(g);
     });
 
-    svg.addEventListener('mouseleave', () => tlCrosshair.classList.remove('visible'));
-    showBrief(steps[steps.length - 1]);
     wrap.appendChild(svg);
-    wrap.appendChild(briefEl);
     el.appendChild(wrap);
   }
 
@@ -1026,11 +1419,22 @@
     formatTokensCompact,
     formatDurationCompact,
     formatUsd,
+    formatUsdCompact,
+    formatMonthDayZh,
+    showGlobalTooltip,
+    hideGlobalTooltip,
+    renderSparkline,
+    updateContextBarInPlace,
+    renderAdaptiveTrend,
+    renderMonthlyStackedBars,
+    renderLoessChart,
     renderDonut,
-    renderDaily7d,
-    renderHeatmap8w,
-    renderRankList,
     renderContextBar,
     renderSessionTimeline,
+    // Legacy aliases
+    renderDaily7d: (el, buckets, activeDay, onSelectDay, options) =>
+      renderAdaptiveTrend(el, { mode: options?.granularity === 'hour' ? 'hourly' : 'daily', buckets }, { metric: options?.metric, activeDay, onSelectDay }),
+    renderHeatmap8w: (el, cells, activeDay, onSelectDay) =>
+      renderAdaptiveTrend(el, { mode: 'heatmap', buckets: cells }, { activeDay, onSelectDay }),
   };
 })();
