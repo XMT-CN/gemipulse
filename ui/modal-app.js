@@ -22,14 +22,30 @@
 
   const PLAN_TIER_USD_HINTS = {
     ultra: {
+      label: 'Ultra 20x',
+      gemini: { fiveHour: 600, weekly: 2000 },
+      claudeGpt: { fiveHour: 150, weekly: 300 },
+    },
+    ultra5x: {
+      label: 'Ultra 5x',
       gemini: { fiveHour: 200, weekly: 800 },
       claudeGpt: { fiveHour: 52, weekly: 105 },
     },
     pro: {
+      label: 'Pro',
       gemini: { fiveHour: 40, weekly: 160 },
       claudeGpt: { fiveHour: 12, weekly: 25 },
     },
   };
+
+  function normalizeTierUi(raw) {
+    if (raw === 'pro' || raw === 'ultra5x' || raw === 'ultra') return raw;
+    return 'ultra';
+  }
+
+  function tierLabelUi(raw) {
+    return (PLAN_TIER_USD_HINTS[normalizeTierUi(raw)] || PLAN_TIER_USD_HINTS.ultra).label;
+  }
 
   const ANOMALY_META = {
     slow_ttft: { label: '慢首字', cls: 'warn' },
@@ -42,7 +58,7 @@
   const RANK_COLORS = ['#3b82f6', '#10b981', '#8b5cf6', '#f59e0b', '#ec4899', '#14b8a6', '#6366f1'];
 
   function getTierPoolDefaults(planTier, poolId) {
-    const tierKey = planTier === 'pro' ? 'pro' : 'ultra';
+    const tierKey = normalizeTierUi(planTier);
     const preset = PLAN_TIER_USD_HINTS[tierKey] || PLAN_TIER_USD_HINTS.ultra;
     return preset[poolId] || preset.gemini;
   }
@@ -2526,7 +2542,7 @@
   }
 
   function updatePlanTierUi() {
-    const tier = selectedPlanTier === 'pro' ? 'pro' : 'ultra';
+    const tier = normalizeTierUi(selectedPlanTier);
     for (const seg of [els.mCalPlanTierSeg, els.switchPlanTierSeg]) {
       if (!seg) continue;
       for (const btn of seg.querySelectorAll('.cal-tier-btn')) {
@@ -2534,9 +2550,8 @@
       }
     }
     if (els.mCalTierHint) {
-      els.mCalTierHint.textContent = tier === 'pro'
-        ? '套餐参考 (Pro)：Gemini $40/$160 · Claude/GPT $12/$25（保留两点 EMA 自学习预算）'
-        : '套餐参考 (Ultra 20x)：Gemini $200/$800 · Claude/GPT $52/$105（保留两点 EMA 自学习预算）';
+      const p = PLAN_TIER_USD_HINTS[tier] || PLAN_TIER_USD_HINTS.ultra;
+      els.mCalTierHint.textContent = `套餐参考 (${p.label})：Gemini $${p.gemini.fiveHour}/$${p.gemini.weekly} · Claude/GPT $${p.claudeGpt.fiveHour}/$${p.claudeGpt.weekly}（保留两点 EMA 自学习预算）`;
     }
     const poolId = els.mCalPool?.value || 'gemini';
     const defaults = getTierPoolDefaults(tier, poolId);
@@ -2567,7 +2582,7 @@
     if (!pool) return;
     els.mCalPool.value = pool.id;
 
-    selectedPlanTier = (pool.planTier || data?.planTier || selectedPlanTier || 'ultra') === 'pro' ? 'pro' : 'ultra';
+    selectedPlanTier = normalizeTierUi(pool.planTier || data?.planTier || selectedPlanTier || 'ultra');
     if (resetCustomToggle) {
       customBudgetEdited = false;
       if (els.mCalCustomBudgetToggle) els.mCalCustomBudgetToggle.checked = false;
@@ -2629,13 +2644,14 @@
   }
 
   async function runSwitchAccountReset(statusEl = els.switchAccountStatus) {
+    const lbl = tierLabelUi(selectedPlanTier);
     const ok = await submitCalibration(
       { switchAccount: true, planTier: selectedPlanTier },
       statusEl,
-      `已切换新账号并重置双池锚点 (${selectedPlanTier === 'pro' ? 'Pro' : 'Ultra 20x'}) ✓`
+      `已切换新账号并重置双池锚点 (${lbl}) ✓`
     );
     if (ok) {
-      showToast(`已重置新账号锚点为 100% (${selectedPlanTier === 'pro' ? 'Pro' : 'Ultra 20x'})`);
+      showToast(`已重置新账号锚点为 100% (${lbl})`);
     }
     return ok;
   }
@@ -3596,7 +3612,7 @@
   if (els.switchPlanTierSeg) {
     for (const btn of els.switchPlanTierSeg.querySelectorAll('.cal-tier-btn')) {
       btn.addEventListener('click', () => {
-        selectedPlanTier = btn.dataset.tier === 'pro' ? 'pro' : 'ultra';
+        selectedPlanTier = normalizeTierUi(btn.dataset.tier);
         updatePlanTierUi();
       });
     }
@@ -3671,7 +3687,7 @@
   if (els.mCalPlanTierSeg) {
     for (const btn of els.mCalPlanTierSeg.querySelectorAll('.cal-tier-btn')) {
       btn.addEventListener('click', () => {
-        selectedPlanTier = btn.dataset.tier === 'pro' ? 'pro' : 'ultra';
+        selectedPlanTier = normalizeTierUi(btn.dataset.tier);
         updatePlanTierUi();
       });
     }

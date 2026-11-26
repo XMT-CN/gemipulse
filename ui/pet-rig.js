@@ -1334,7 +1334,8 @@
       headRow.appendChild(name);
 
       const isUsage = pool.sourceMode === 'usage' || pool.sourceMode === 'budget' || pool.fiveHour?.remainingPct == null;
-      const tier = (pool.planTier || pool.fiveHour?.planTier || currentState?.planTier || 'ultra') === 'pro' ? 'Pro' : 'Ultra';
+      const rawTier = pool.planTier || pool.fiveHour?.planTier || currentState?.planTier || 'ultra';
+      const tier = rawTier === 'pro' ? 'Pro' : (rawTier === 'ultra5x' ? 'Ultra 5x' : 'Ultra 20x');
 
       if (isUsage) {
         const estBadge = document.createElement('span');
@@ -1374,7 +1375,8 @@
 
     const badgePool = getActivePool(currentState) || list[0];
     const mode = badgePool?.sourceMode || (badgePool?.fiveHour?.remainingPct == null ? 'usage' : 'calibrated');
-    const activeTier = (badgePool?.planTier || currentState?.planTier || 'ultra') === 'pro' ? 'Pro' : 'Ultra';
+    const rawActiveTier = badgePool?.planTier || currentState?.planTier || 'ultra';
+    const activeTier = rawActiveTier === 'pro' ? 'Pro' : (rawActiveTier === 'ultra5x' ? 'Ultra 5x' : 'Ultra 20x');
     els.popoverModeBadge.textContent = mode === 'usage' || mode === 'budget'
       ? `本地估算 (${activeTier})`
       : (MODE_LABELS[mode] || '已校准');
@@ -2459,7 +2461,8 @@
 
   function buildCalibrationPayloadFromForm() {
     const now = Date.now();
-    const planTier = els.calPlanTierSelect?.value === 'pro' ? 'pro' : 'ultra';
+    const rawTier = els.calPlanTierSelect?.value;
+    const planTier = (rawTier === 'pro' || rawTier === 'ultra5x' || rawTier === 'ultra') ? rawTier : 'ultra';
     const gem5Raw = els.calGem5hReset?.value?.trim() || '5h 0m';
     const gem7Raw = els.calGem7dReset?.value?.trim() || '7d 0h';
     const claude5Raw = els.calClaude5hReset?.value?.trim() || '5h 0m';
@@ -2639,12 +2642,9 @@
 
   if (els.calPlanTierSelect) {
     els.calPlanTierSelect.addEventListener('change', () => {
-      const planTier = els.calPlanTierSelect.value === 'pro' ? 'pro' : 'ultra';
-      const anyCalibrated = Array.isArray(currentState?.pools)
-        && currentState.pools.some((p) => p.sourceMode === 'calibrated');
-      if (!anyCalibrated) {
-        submitCalibration({ planTier });
-      }
+      const rawTier = els.calPlanTierSelect.value;
+      const planTier = (rawTier === 'pro' || rawTier === 'ultra5x' || rawTier === 'ultra') ? rawTier : 'ultra';
+      submitCalibration({ planTier });
     });
   }
 
@@ -2657,7 +2657,8 @@
   });
 
   els.calResetBtn.addEventListener('click', () => {
-    const planTier = els.calPlanTierSelect?.value === 'pro' ? 'pro' : 'ultra';
+    const rawTier = els.calPlanTierSelect?.value;
+    const planTier = (rawTier === 'pro' || rawTier === 'ultra5x' || rawTier === 'ultra') ? rawTier : 'ultra';
     submitCalibration({ mode: 'usage', resetToDefault: true, planTier });
   });
 

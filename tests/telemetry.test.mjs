@@ -563,8 +563,8 @@ test("quota engine handles honest usage default, legacy budget upgrade, USD-weig
     assert.equal(upgradedPools[0].fiveHour.remainingPct, null);
 
     // 3. USD-weighted calibrated deduction + stale (>12h) + auto-reset + switch back to usage
-    assert.equal(DEFAULT_POOL_USD_BUDGETS.gemini.fiveHourBudgetUsd, 200);
-    assert.equal(DEFAULT_POOL_USD_BUDGETS.gemini.weeklyBudgetUsd, 800);
+    assert.equal(DEFAULT_POOL_USD_BUDGETS.gemini.fiveHourBudgetUsd, 600);
+    assert.equal(DEFAULT_POOL_USD_BUDGETS.gemini.weeklyBudgetUsd, 2000);
 
     calibrateQuota(
       {
@@ -1794,16 +1794,20 @@ test("v3.1: desktopPetEnabled toggle, planTier estimatedRemainingPct, batch cali
       },
     ];
 
-    assert.equal(PLAN_TIER_USD_PRESETS.ultra.gemini.fiveHourBudgetUsd, 200);
-    assert.equal(PLAN_TIER_USD_PRESETS.ultra.gemini.weeklyBudgetUsd, 800);
-    assert.equal(PLAN_TIER_USD_PRESETS.ultra.claudeGpt.fiveHourBudgetUsd, 52);
-    assert.equal(PLAN_TIER_USD_PRESETS.ultra.claudeGpt.weeklyBudgetUsd, 105);
+    assert.equal(PLAN_TIER_USD_PRESETS.ultra.gemini.fiveHourBudgetUsd, 600);
+    assert.equal(PLAN_TIER_USD_PRESETS.ultra.gemini.weeklyBudgetUsd, 2000);
+    assert.equal(PLAN_TIER_USD_PRESETS.ultra.claudeGpt.fiveHourBudgetUsd, 150);
+    assert.equal(PLAN_TIER_USD_PRESETS.ultra.claudeGpt.weeklyBudgetUsd, 300);
+    assert.equal(PLAN_TIER_USD_PRESETS.ultra5x.gemini.fiveHourBudgetUsd, 200);
+    assert.equal(PLAN_TIER_USD_PRESETS.ultra5x.gemini.weeklyBudgetUsd, 800);
+    assert.equal(PLAN_TIER_USD_PRESETS.ultra5x.claudeGpt.fiveHourBudgetUsd, 52);
+    assert.equal(PLAN_TIER_USD_PRESETS.ultra5x.claudeGpt.weeklyBudgetUsd, 105);
     assert.equal(PLAN_TIER_USD_PRESETS.pro.gemini.fiveHourBudgetUsd, 40);
     assert.equal(PLAN_TIER_USD_PRESETS.pro.gemini.weeklyBudgetUsd, 160);
     assert.equal(PLAN_TIER_USD_PRESETS.pro.claudeGpt.fiveHourBudgetUsd, 12);
     assert.equal(PLAN_TIER_USD_PRESETS.pro.claudeGpt.weeklyBudgetUsd, 25);
 
-    // Default ultra tier
+    // Default ultra (20x) tier
     const ultraPools = computeQuotaPools(turns, { configDir: fx.configDir, nowMs });
     const gUltra = ultraPools.find((p) => p.id === "gemini");
     const cUltra = ultraPools.find((p) => p.id === "claudeGpt");
@@ -1812,16 +1816,27 @@ test("v3.1: desktopPetEnabled toggle, planTier estimatedRemainingPct, batch cali
     assert.equal(gUltra.fiveHour.remainingPct, null);
     assert.equal(gUltra.fiveHour.usedPct, null);
     assert.equal(gUltra.fiveHour.planTier, "ultra");
-    assert.equal(gUltra.fiveHour.estimatedBudgetUsd, 200);
-    // 100 - (10 / 200 * 100) = 95.0
-    assert.equal(gUltra.fiveHour.estimatedRemainingPct, 95);
-    assert.equal(gUltra.fiveHour.estimatedUsedPct, 5);
-    // 100 - (10 / 800 * 100) = 98.75 -> 98.8
-    assert.equal(gUltra.weekly.estimatedRemainingPct, 98.8);
-    assert.equal(cUltra.fiveHour.estimatedBudgetUsd, 52);
-    // 100 - (15 / 52 * 100) = 71.1538 -> 71.2
-    assert.equal(cUltra.fiveHour.estimatedRemainingPct, 71.2);
-    assert.equal(cUltra.fiveHour.estimatedUsedPct, 28.8);
+    assert.equal(gUltra.fiveHour.estimatedBudgetUsd, 600);
+    // 100 - (10 / 600 * 100) = 98.333 -> 98.3
+    assert.equal(gUltra.fiveHour.estimatedRemainingPct, 98.3);
+    assert.equal(gUltra.fiveHour.estimatedUsedPct, 1.7);
+    // 100 - (10 / 2000 * 100) = 99.5
+    assert.equal(gUltra.weekly.estimatedRemainingPct, 99.5);
+    assert.equal(cUltra.fiveHour.estimatedBudgetUsd, 150);
+    // 100 - (15 / 150 * 100) = 90.0
+    assert.equal(cUltra.fiveHour.estimatedRemainingPct, 90);
+    assert.equal(cUltra.fiveHour.estimatedUsedPct, 10);
+
+    // Switch planTier -> "ultra5x" (5x legacy preset)
+    calibrateQuota({ planTier: "ultra5x" }, { configDir: fx.configDir, nowMs });
+    assert.equal(loadQuotaConfig(fx.configDir).planTier, "ultra5x");
+    const u5Pools = computeQuotaPools(turns, { configDir: fx.configDir, nowMs });
+    const gU5 = u5Pools.find((p) => p.id === "gemini");
+    const cU5 = u5Pools.find((p) => p.id === "claudeGpt");
+    assert.equal(gU5.fiveHour.estimatedBudgetUsd, 200);
+    assert.equal(gU5.fiveHour.estimatedRemainingPct, 95);
+    assert.equal(cU5.fiveHour.estimatedBudgetUsd, 52);
+    assert.equal(cU5.fiveHour.estimatedRemainingPct, 71.2);
 
     // Switch planTier only -> "pro"
     calibrateQuota({ planTier: "pro" }, { configDir: fx.configDir, nowMs });
@@ -1883,17 +1898,17 @@ test("v3.1: desktopPetEnabled toggle, planTier estimatedRemainingPct, batch cali
     const cCal = batchPools.find((p) => p.id === "claudeGpt");
     assert.equal(gCal.sourceMode, "calibrated");
     assert.equal(gCal.fiveHour.remainingPct, 82);
-    assert.equal(gCal.fiveHour.budgetUsd, 200);
+    assert.equal(gCal.fiveHour.budgetUsd, 600);
     assert.equal(gCal.fiveHour.resetInText, "3h 15m");
     assert.equal(gCal.weekly.remainingPct, 68);
-    assert.equal(gCal.weekly.budgetUsd, 800);
+    assert.equal(gCal.weekly.budgetUsd, 2000);
     assert.equal(gCal.weekly.resetInText, "4d 12h");
     assert.equal(cCal.sourceMode, "calibrated");
     assert.equal(cCal.fiveHour.remainingPct, 55);
-    assert.equal(cCal.fiveHour.budgetUsd, 52);
+    assert.equal(cCal.fiveHour.budgetUsd, 150);
     assert.equal(cCal.fiveHour.resetInText, "1h 30m");
     assert.equal(cCal.weekly.remainingPct, 90);
-    assert.equal(cCal.weekly.budgetUsd, 105);
+    assert.equal(cCal.weekly.budgetUsd, 300);
     assert.equal(cCal.weekly.resetInText, "6d 0h");
 
     // Switching planTier refreshes non-custom calibrated budgetUsd automatically
@@ -1904,13 +1919,13 @@ test("v3.1: desktopPetEnabled toggle, planTier estimatedRemainingPct, batch cali
     assert.equal(calProPools.find((p) => p.id === "claudeGpt").fiveHour.budgetUsd, 12);
     assert.equal(calProPools.find((p) => p.id === "claudeGpt").weekly.budgetUsd, 25);
 
-    // Restore ultra + test two-point self-learning and <3% / post-reset guards
+    // Restore ultra5x + test two-point self-learning and <3% / post-reset guards
     const learnFx = createTempFixture();
     try {
       calibrateQuota(
         {
           poolId: "gemini",
-          planTier: "ultra",
+          planTier: "ultra5x",
           fiveHour: { remainingPct: 80, resetInMinutes: 240 },
           weekly: { remainingPct: 80, resetInDays: 5 },
         },
@@ -2878,7 +2893,7 @@ test("v3.2.1: first-turn-after-reset 5h rollover, parseResetDurationInput offici
     assert.equal(gPre.fiveHour.resetInText, "5h 0m");
     assert.equal(gPre.fiveHour.stale, false);
 
-    // Case B: First post-reset turn arrives at 16:51:23+08:00 ($20.00 on tFirst + $74.00 at 17:30 -> $94.00 / $200 = 47% used -> 53% left!)
+    // Case B: First post-reset turn arrives at 16:51:23+08:00 ($20.00 on tFirst + $74.00 at 17:30 -> $94.00 / $600 = 15.7% used -> 84.3% left on Ultra 20x!)
     const firstTurnMs = Date.parse("2026-11-25T08:51:23.000Z"); // 16:51:23+08:00
     const checkAt1845Ms = Date.parse("2026-11-25T10:45:00.000Z"); // 18:45:00+08:00 -> 21:51:23 - 18:45:00 = 3h 6m 23s -> "3h 6m"
     const postResetTurns = [
@@ -2907,7 +2922,7 @@ test("v3.2.1: first-turn-after-reset 5h rollover, parseResetDurationInput offici
     });
     const gActive = activePools.find((p) => p.id === "gemini");
     assert.equal(gActive.fiveHour.waitingForFirstTurn, false);
-    assert.equal(gActive.fiveHour.remainingPct, 53); // 100 - (94 / 200 * 100) = 53%
+    assert.equal(gActive.fiveHour.remainingPct, 84.3); // 100 - (94 / 600 * 100) = 84.3%
     assert.equal(gActive.fiveHour.resetAt, new Date(firstTurnMs + 5 * 3600_000).toISOString());
     assert.equal(gActive.fiveHour.resetInText, "3h 6m");
 
@@ -2928,7 +2943,7 @@ test("v3.2.1: first-turn-after-reset 5h rollover, parseResetDurationInput offici
       nowMs: cycle2CheckMs,
     }).find((p) => p.id === "gemini");
     assert.equal(gCycle2.fiveHour.waitingForFirstTurn, false);
-    assert.equal(gCycle2.fiveHour.remainingPct, 95); // 100 - (10 / 200 * 100) = 95%
+    assert.equal(gCycle2.fiveHour.remainingPct, 98.3); // 100 - (10 / 600 * 100) = 98.3%
     assert.equal(gCycle2.fiveHour.resetAt, "2026-11-26T01:56:09.000Z");
     assert.equal(gCycle2.fiveHour.resetInText, "2h 8m");
 
@@ -3156,11 +3171,13 @@ test("v3.3.0: quota.mjs Ultra $200/$800, legacy 204 auto-migration, parseOfficia
   try {
     const nowMs = Date.parse("2026-11-26T04:00:00.000Z");
 
-    // 1. Ultra Gemini preset $200/$800 & legacy 204 auto-migration
-    assert.equal(PLAN_TIER_USD_PRESETS.ultra.gemini.fiveHourBudgetUsd, 200);
-    assert.equal(PLAN_TIER_USD_PRESETS.ultra.gemini.weeklyBudgetUsd, 800);
+    // 1. Ultra 20x Gemini preset $600/$2000 & legacy 204/200 auto-migration (while ultra5x retains $200/$800)
+    assert.equal(PLAN_TIER_USD_PRESETS.ultra.gemini.fiveHourBudgetUsd, 600);
+    assert.equal(PLAN_TIER_USD_PRESETS.ultra.gemini.weeklyBudgetUsd, 2000);
+    assert.equal(PLAN_TIER_USD_PRESETS.ultra5x.gemini.fiveHourBudgetUsd, 200);
+    assert.equal(PLAN_TIER_USD_PRESETS.ultra5x.gemini.weeklyBudgetUsd, 800);
     assert.equal(LEGACY_DEFAULT_USD_BUDGETS.has(204), true);
-    assert.equal(LEGACY_DEFAULT_USD_BUDGETS.has(200), false);
+    assert.equal(LEGACY_DEFAULT_USD_BUDGETS.has(200), true);
 
     fs.writeFileSync(
       path.join(fx.configDir, "quota_config.json"),
@@ -3178,7 +3195,8 @@ test("v3.3.0: quota.mjs Ultra $200/$800, legacy 204 auto-migration, parseOfficia
       "utf8"
     );
     const migratedCfg = loadQuotaConfig(fx.configDir);
-    assert.equal(migratedCfg.pools.gemini.fiveHour.budgetUsd, 200);
+    assert.equal(migratedCfg.pools.gemini.fiveHour.budgetUsd, 600);
+    assert.equal(migratedCfg.pools.gemini.weekly.budgetUsd, 2000);
     assert.equal(migratedCfg.pools.gemini.fiveHour.customBudgetUsd, false);
 
     // 2. parseOfficialUsageText: EN + ZH + 100% no-reset-line + multi-pool + % used
@@ -4041,21 +4059,21 @@ test("v3.3.1: calibrateQuota switchAccount resets both pools to 100%, ignores pr
       assert.equal(p.possibleAccountSwitchOrReset, false);
     }
 
-    // Post-switch turns are deducted from the fresh preset ($20 / $200 = 10pp, $20 / $800 = 2.5pp).
-    const postTurn = v331Turn(GEM, T0 + 30 * 60_000, 20);
+    // Post-switch turns are deducted from the fresh Ultra 20x preset ($60 / $600 = 10pp, $60 / $2000 = 3pp).
+    const postTurn = v331Turn(GEM, T0 + 30 * 60_000, 60);
     const allTurns = [...preTurns, postTurn];
     const g1 = computeQuotaPools(allTurns, { configDir: fx.configDir, nowMs: T0 + 40 * 60_000 }).find((p) => p.id === "gemini");
     assert.ok(Math.abs(g1.fiveHour.remainingPct - 90) <= 0.11, `5h ~90%, got ${g1.fiveHour.remainingPct}`);
-    assert.ok(Math.abs(g1.weekly.remainingPct - 97.5) <= 0.11, `weekly ~97.5%, got ${g1.weekly.remainingPct}`);
+    assert.ok(Math.abs(g1.weekly.remainingPct - 97) <= 0.11, `weekly ~97%, got ${g1.weekly.remainingPct}`);
 
-    // Control: a normal recalibration in the same cycle DOES learn (EMA 200*0.5 + 100*0.5 = 150).
+    // Control: a normal recalibration in the same cycle DOES learn (observed $60/20%=$300 -> EMA 600*0.5 + 300*0.5 = 450).
     calibrateQuota(
       { pools: { gemini: { mode: "calibrated", fiveHour: { remainingPct: 80 } } } },
       { configDir: fx.configDir, nowMs: T0 + 60 * 60_000, allTurns }
     );
     const learned = loadQuotaConfig(fx.configDir).pools.gemini.fiveHour;
     assert.equal(learned.customBudgetUsd, true);
-    assert.equal(learned.budgetUsd, 150);
+    assert.equal(learned.budgetUsd, 450);
 
     // switchAccount + pasted View Usage: preset budget restored, overlay applied, no EMA learning.
     calibrateQuota(
@@ -4069,7 +4087,7 @@ test("v3.3.1: calibrateQuota switchAccount resets both pools to 100%, ignores pr
     const sw2 = loadQuotaConfig(fx.configDir).pools;
     assert.equal(sw2.gemini.fiveHour.remainingPct, 80);
     assert.equal(sw2.gemini.weekly.remainingPct, 95);
-    assert.equal(sw2.gemini.fiveHour.budgetUsd, 200, "EMA-learned 150 must not survive an account switch");
+    assert.equal(sw2.gemini.fiveHour.budgetUsd, 600, "EMA-learned 450 must not survive an account switch");
     assert.equal(sw2.gemini.fiveHour.customBudgetUsd, false);
     assert.equal(sw2.claudeGpt.fiveHour.remainingPct, 100);
     assert.equal(sw2.claudeGpt.weekly.remainingPct, 100);
@@ -4129,16 +4147,16 @@ test("v3.3.1: possibleAccountSwitchOrReset detection & stale-zero alert suppress
     const stale = computeQuotaPools([v331Turn(GEM, T0 - 25 * 60_000, 1)], { configDir: fx.configDir, nowMs: T0 });
     assert.equal(stale.find((p) => p.id === "gemini").possibleAccountSwitchOrReset, false);
 
-    // Burned down from 5% to 0% in-cycle, then keeps working -> flag.
+    // Burned down from 5% to 0% in-cycle ($35 / $600 = 5.8pp), then keeps working -> flag.
     v331WriteQuotaConfig(fx.configDir, {
       gemini: {
         mode: "calibrated",
-        fiveHour: { budgetUsd: 200, remainingPct: 5, anchorAt: iso(T0 - 60 * 60_000), resetAt: iso(T0 + 2 * 3600_000) },
-        weekly: { budgetUsd: 800, remainingPct: 60, anchorAt: iso(T0 - 60 * 60_000), resetAt: iso(T0 + 3 * 86400_000) },
+        fiveHour: { budgetUsd: 600, remainingPct: 5, anchorAt: iso(T0 - 60 * 60_000), resetAt: iso(T0 + 2 * 3600_000) },
+        weekly: { budgetUsd: 2000, remainingPct: 60, anchorAt: iso(T0 - 60 * 60_000), resetAt: iso(T0 + 3 * 86400_000) },
       },
     });
     const burned = computeQuotaPools(
-      [v331Turn(GEM, T0 - 40 * 60_000, 20), v331Turn(GEM, T0 - 3 * 60_000, 1)],
+      [v331Turn(GEM, T0 - 40 * 60_000, 35), v331Turn(GEM, T0 - 3 * 60_000, 1)],
       { configDir: fx.configDir, nowMs: T0 }
     );
     assert.equal(burned.find((p) => p.id === "gemini").possibleAccountSwitchOrReset, true);

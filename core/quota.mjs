@@ -21,11 +21,18 @@ export const DEFAULT_POOL_BUDGETS = Object.freeze({
   }),
 });
 
-export const PLAN_TIERS = Object.freeze(["ultra", "pro"]);
+export const PLAN_TIERS = Object.freeze(["ultra", "ultra5x", "pro"]);
 export const DEFAULT_PLAN_TIER = "ultra";
 
 export const PLAN_TIER_USD_PRESETS = Object.freeze({
+  // Ultra (20x): empirically calibrated from 20x ground-truth spans
+  // (Claude Opus 5.5 $55.89 -> -38% 5h / -19% wk => ~$150/$300; Gemini $21.77 -> -4% 5h / -2% wk => ~$600/$2000)
   ultra: Object.freeze({
+    gemini: Object.freeze({ fiveHourBudgetUsd: 600, weeklyBudgetUsd: 2000 }),
+    claudeGpt: Object.freeze({ fiveHourBudgetUsd: 150, weeklyBudgetUsd: 300 }),
+  }),
+  // Ultra (5x): empirically calibrated from 5x 9-checkpoint spans
+  ultra5x: Object.freeze({
     gemini: Object.freeze({ fiveHourBudgetUsd: 200, weeklyBudgetUsd: 800 }),
     claudeGpt: Object.freeze({ fiveHourBudgetUsd: 52, weeklyBudgetUsd: 105 }),
   }),
@@ -37,11 +44,14 @@ export const PLAN_TIER_USD_PRESETS = Object.freeze({
 
 export const DEFAULT_POOL_USD_BUDGETS = PLAN_TIER_USD_PRESETS.ultra;
 
-export const LEGACY_DEFAULT_USD_BUDGETS = new Set([35, 260, 25, 180, 196, 204, 780]);
+export const LEGACY_DEFAULT_USD_BUDGETS = new Set([35, 260, 25, 180, 196, 200, 204, 780, 800, 52, 105]);
 
 export function normalizePlanTier(rawTier) {
   if (typeof rawTier !== "string") return DEFAULT_PLAN_TIER;
-  const clean = rawTier.trim().toLowerCase();
+  const clean = rawTier.trim().toLowerCase().replace(/[\s_-]+/g, "");
+  if (clean === "ultra5x" || clean === "5x" || clean === "pro5x") return "ultra5x";
+  if (clean === "ultra20x" || clean === "20x" || clean === "ultra") return "ultra";
+  if (clean === "pro") return "pro";
   return PLAN_TIERS.includes(clean) ? clean : DEFAULT_PLAN_TIER;
 }
 

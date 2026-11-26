@@ -460,6 +460,7 @@
             <div class="switch-acct-controls">
               <div id="switchPlanTierSeg" class="cal-tier-seg compact-tier-seg" role="group" aria-label="新账号套餐">
                 <button class="cal-tier-btn active" type="button" data-tier="ultra">Ultra (20x)</button>
+                <button class="cal-tier-btn" type="button" data-tier="ultra5x">Ultra (5x)</button>
                 <button class="cal-tier-btn" type="button" data-tier="pro">Pro</button>
               </div>
               <button id="switchAccountBtn" class="btn-xs primary" type="button">切换账号 / 重置锚点</button>
@@ -500,7 +501,7 @@
 
           <form id="modalCalDrawer" class="manual-cal-form">
             <div class="cal-helper-row">
-              <span id="mCalTierHint" class="cal-helper-text">套餐参考 (Ultra 20x)：Gemini $200/$800 · Claude/GPT $52/$105（保留两点 EMA 自学习预算）</span>
+              <span id="mCalTierHint" class="cal-helper-text">套餐参考 (Ultra 20x)：Gemini $600/$2000 · Claude/GPT $150/$300（保留两点 EMA 自学习预算）</span>
             </div>
 
             <div class="cal-grid cal-grid-3">
@@ -508,6 +509,7 @@
                 <span>套餐档位</span>
                 <div id="mCalPlanTierSeg" class="cal-tier-seg" role="group" aria-label="套餐档位">
                   <button class="cal-tier-btn active" type="button" data-tier="ultra">Ultra (20x)</button>
+                  <button class="cal-tier-btn" type="button" data-tier="ultra5x">Ultra (5x)</button>
                   <button class="cal-tier-btn" type="button" data-tier="pro">Pro</button>
                 </div>
               </div>
@@ -555,11 +557,11 @@
                 <div id="mCalCustomBudgetFields" class="cal-grid hidden">
                   <label class="cal-field">
                     <span>5h 自定义预算 ($)</span>
-                    <input id="mCal5hBudgetUsd" class="cal-input tabular" type="number" min="1" step="1" value="200" />
+                    <input id="mCal5hBudgetUsd" class="cal-input tabular" type="number" min="1" step="1" value="600" />
                   </label>
                   <label class="cal-field">
                     <span>周 自定义预算 ($)</span>
-                    <input id="mCal7dBudgetUsd" class="cal-input tabular" type="number" min="5" step="5" value="800" />
+                    <input id="mCal7dBudgetUsd" class="cal-input tabular" type="number" min="5" step="5" value="2000" />
                   </label>
                 </div>
               </div>
