@@ -1798,8 +1798,8 @@ test("v3.1: desktopPetEnabled toggle, planTier estimatedRemainingPct, batch cali
     assert.equal(PLAN_TIER_USD_PRESETS.ultra.gemini.weeklyBudgetUsd, 2000);
     assert.equal(PLAN_TIER_USD_PRESETS.ultra.claudeGpt.fiveHourBudgetUsd, 50);
     assert.equal(PLAN_TIER_USD_PRESETS.ultra.claudeGpt.weeklyBudgetUsd, 100);
-    assert.equal(PLAN_TIER_USD_PRESETS.ultra5x.gemini.fiveHourBudgetUsd, 155);
-    assert.equal(PLAN_TIER_USD_PRESETS.ultra5x.gemini.weeklyBudgetUsd, 680);
+    assert.equal(PLAN_TIER_USD_PRESETS.ultra5x.gemini.fiveHourBudgetUsd, 130);
+    assert.equal(PLAN_TIER_USD_PRESETS.ultra5x.gemini.weeklyBudgetUsd, 640);
     assert.equal(PLAN_TIER_USD_PRESETS.ultra5x.claudeGpt.fiveHourBudgetUsd, 17);
     assert.equal(PLAN_TIER_USD_PRESETS.ultra5x.claudeGpt.weeklyBudgetUsd, 35);
     assert.equal(PLAN_TIER_USD_PRESETS.pro.gemini.fiveHourBudgetUsd, 40);
@@ -1833,9 +1833,9 @@ test("v3.1: desktopPetEnabled toggle, planTier estimatedRemainingPct, batch cali
     const u5Pools = computeQuotaPools(turns, { configDir: fx.configDir, nowMs });
     const gU5 = u5Pools.find((p) => p.id === "gemini");
     const cU5 = u5Pools.find((p) => p.id === "claudeGpt");
-    assert.equal(gU5.fiveHour.estimatedBudgetUsd, 155);
-    // 100 - (10 / 155 * 100) = 93.548 -> 93.5
-    assert.equal(gU5.fiveHour.estimatedRemainingPct, 93.5);
+    assert.equal(gU5.fiveHour.estimatedBudgetUsd, 130);
+    // 100 - (10 / 130 * 100) = 92.308 -> 92.3
+    assert.equal(gU5.fiveHour.estimatedRemainingPct, 92.3);
     assert.equal(cU5.fiveHour.estimatedBudgetUsd, 17);
     // 100 - (5 / 17 * 100) = 70.588 -> 70.6
     assert.equal(cU5.fiveHour.estimatedRemainingPct, 70.6);
@@ -1944,7 +1944,7 @@ test("v3.1: desktopPetEnabled toggle, planTier estimatedRemainingPct, batch cali
           costUsd: 30.0,
         },
       ];
-      // Re-calibrate +2h later at 60% (deltaPct=20%, deltaCostUsd=$30 -> observed=$150, EMA(155,150)=152.5)
+      // Re-calibrate +2h later at 60% (deltaPct=20%, deltaCostUsd=$30 -> observed=$150, EMA(130,150)=140)
       const t2 = nowMs + 2 * 3600_000;
       calibrateQuota(
         {
@@ -1955,9 +1955,9 @@ test("v3.1: desktopPetEnabled toggle, planTier estimatedRemainingPct, batch cali
       );
       const learnedCfg = loadQuotaConfig(learnFx.configDir);
       assert.equal(learnedCfg.pools.gemini.fiveHour.customBudgetUsd, true);
-      assert.equal(learnedCfg.pools.gemini.fiveHour.budgetUsd, 152.5);
+      assert.equal(learnedCfg.pools.gemini.fiveHour.budgetUsd, 140);
 
-      // Post-learn deduction uses $152.5: $15.25 burn -> 10.0% drop (60% -> 50%)
+      // Post-learn deduction uses $140: $14.0 burn -> 10.0% drop (60% -> 50%)
       const postLearnTurns = [
         ...learnTurns,
         {
@@ -1967,14 +1967,14 @@ test("v3.1: desktopPetEnabled toggle, planTier estimatedRemainingPct, batch cali
           cacheReadTokens: 0,
           outputTokens: 0,
           totalTokens: 1,
-          costUsd: 15.25,
+          costUsd: 14.0,
         },
       ];
       const postLearnPools = computeQuotaPools(postLearnTurns, {
         configDir: learnFx.configDir,
         nowMs: t2 + 20 * 60_000,
       });
-      assert.equal(postLearnPools.find((p) => p.id === "gemini").fiveHour.budgetUsd, 152.5);
+      assert.equal(postLearnPools.find((p) => p.id === "gemini").fiveHour.budgetUsd, 140);
       assert.equal(postLearnPools.find((p) => p.id === "gemini").fiveHour.remainingPct, 50);
 
       // Guard 1: <3% delta (60 -> 58, delta=2%) does not alter budgetUsd
@@ -1985,7 +1985,7 @@ test("v3.1: desktopPetEnabled toggle, planTier estimatedRemainingPct, batch cali
         },
         { configDir: learnFx.configDir, nowMs: t2 + 30 * 60_000, allTurns: postLearnTurns }
       );
-      assert.equal(loadQuotaConfig(learnFx.configDir).pools.gemini.fiveHour.budgetUsd, 152.5);
+      assert.equal(loadQuotaConfig(learnFx.configDir).pools.gemini.fiveHour.budgetUsd, 140);
 
       // Guard 2: calibration after previous resetAt boundary does not alter budgetUsd
       calibrateQuota(
@@ -1995,7 +1995,7 @@ test("v3.1: desktopPetEnabled toggle, planTier estimatedRemainingPct, batch cali
         },
         { configDir: learnFx.configDir, nowMs: t2 + 5 * 3600_000, allTurns: postLearnTurns }
       );
-      assert.equal(loadQuotaConfig(learnFx.configDir).pools.gemini.fiveHour.budgetUsd, 152.5);
+      assert.equal(loadQuotaConfig(learnFx.configDir).pools.gemini.fiveHour.budgetUsd, 140);
     } finally {
       learnFx.cleanup();
     }
@@ -3183,8 +3183,8 @@ test("v3.3.0: quota.mjs Ultra $200/$800, legacy 204 auto-migration, parseOfficia
     // 1. Ultra 20x Gemini preset $600/$2000 & legacy 204/200/800 auto-migration (ultra5x calibrated to $155/$680)
     assert.equal(PLAN_TIER_USD_PRESETS.ultra.gemini.fiveHourBudgetUsd, 600);
     assert.equal(PLAN_TIER_USD_PRESETS.ultra.gemini.weeklyBudgetUsd, 2000);
-    assert.equal(PLAN_TIER_USD_PRESETS.ultra5x.gemini.fiveHourBudgetUsd, 155);
-    assert.equal(PLAN_TIER_USD_PRESETS.ultra5x.gemini.weeklyBudgetUsd, 680);
+    assert.equal(PLAN_TIER_USD_PRESETS.ultra5x.gemini.fiveHourBudgetUsd, 130);
+    assert.equal(PLAN_TIER_USD_PRESETS.ultra5x.gemini.weeklyBudgetUsd, 640);
     assert.equal(LEGACY_DEFAULT_USD_BUDGETS.has(204), true);
     assert.equal(LEGACY_DEFAULT_USD_BUDGETS.has(200), true);
     assert.equal(LEGACY_DEFAULT_USD_BUDGETS.has(800), true);
@@ -5035,11 +5035,11 @@ test("v3.4.0: roamScope defaults & normalization, dedicated bottom/top peek, top
   }
 });
 
-test("v3.4.1: tiered-high 0.5x pricing, ultra5x 155/680 migration, weekly rollover inclusive start & same-tier stale budget cleanup", () => {
+test("v3.4.1: tiered-high 0.5x pricing, ultra5x 130/640 migration, weekly rollover inclusive start, same-tier cleanup & weekly EMA tolerance", () => {
   const fx = createTempFixture();
   try {
     const baseMs = Date.parse("2026-11-26T00:00:00.000Z");
-    // 1. Legacy ultra5x 200/800 + 52/105 on disk auto-migrates to 155/680 + 17/35 at runtime and on same-tier save
+    // 1. Legacy ultra5x 155/680 (v3.4.1) & 52/105 on disk auto-migrates to 130/640 + 17/35 at runtime and on same-tier save
     fs.writeFileSync(
       path.join(fx.configDir, "quota_config.json"),
       JSON.stringify({
@@ -5048,8 +5048,8 @@ test("v3.4.1: tiered-high 0.5x pricing, ultra5x 155/680 migration, weekly rollov
         pools: {
           gemini: {
             mode: "calibrated",
-            fiveHour: { budgetUsd: 200, customBudgetUsd: false, remainingPct: 80, anchorAt: new Date(baseMs).toISOString(), resetAt: new Date(baseMs + 5 * 3600_000).toISOString() },
-            weekly: { budgetUsd: 800, customBudgetUsd: false, remainingPct: 91, anchorAt: new Date(baseMs).toISOString(), resetAt: new Date(baseMs + 7 * 86400_000).toISOString() },
+            fiveHour: { budgetUsd: 155, customBudgetUsd: false, remainingPct: 80, anchorAt: new Date(baseMs).toISOString(), resetAt: new Date(baseMs + 5 * 3600_000).toISOString() },
+            weekly: { budgetUsd: 680, customBudgetUsd: false, remainingPct: 91, anchorAt: new Date(baseMs).toISOString(), resetAt: new Date(baseMs + 7 * 86400_000).toISOString() },
           },
           claudeGpt: {
             mode: "calibrated",
@@ -5062,8 +5062,8 @@ test("v3.4.1: tiered-high 0.5x pricing, ultra5x 155/680 migration, weekly rollov
     );
 
     const pools = computeQuotaPools([], { configDir: fx.configDir, nowMs: baseMs + 60_000 });
-    assert.equal(pools.find((p) => p.id === "gemini").fiveHour.budgetUsd, 155);
-    assert.equal(pools.find((p) => p.id === "gemini").weekly.budgetUsd, 680);
+    assert.equal(pools.find((p) => p.id === "gemini").fiveHour.budgetUsd, 130);
+    assert.equal(pools.find((p) => p.id === "gemini").weekly.budgetUsd, 640);
     assert.equal(pools.find((p) => p.id === "claudeGpt").fiveHour.budgetUsd, 17);
     assert.equal(pools.find((p) => p.id === "claudeGpt").weekly.budgetUsd, 35);
 
@@ -5073,8 +5073,8 @@ test("v3.4.1: tiered-high 0.5x pricing, ultra5x 155/680 migration, weekly rollov
       { configDir: fx.configDir, nowMs: baseMs + 120_000 }
     );
     const savedOnDisk = JSON.parse(fs.readFileSync(path.join(fx.configDir, "quota_config.json"), "utf8"));
-    assert.equal(savedOnDisk.pools.gemini.fiveHour.budgetUsd, 155);
-    assert.equal(savedOnDisk.pools.gemini.weekly.budgetUsd, 680);
+    assert.equal(savedOnDisk.pools.gemini.fiveHour.budgetUsd, 130);
+    assert.equal(savedOnDisk.pools.gemini.weekly.budgetUsd, 640);
     assert.equal(savedOnDisk.pools.claudeGpt.fiveHour.budgetUsd, 17);
     assert.equal(savedOnDisk.pools.claudeGpt.weekly.budgetUsd, 35);
 
@@ -5085,7 +5085,7 @@ test("v3.4.1: tiered-high 0.5x pricing, ultra5x 155/680 migration, weekly rollov
         {
           model: "gemini-4-hydrogen-tiered-high",
           createdAtMs: weeklyResetMs,
-          inputTokens: 10_000_000, // $10.00 @ $1.00/M -> 10/680 = 1.47% => 98.5% left
+          inputTokens: 10_000_000, // $10.00 @ $1.00/M -> 10/640 = 1.5625% => 98.4% left
           outputTokens: 0,
           cacheReadTokens: 0,
           totalTokens: 10_000_000,
@@ -5094,7 +5094,57 @@ test("v3.4.1: tiered-high 0.5x pricing, ultra5x 155/680 migration, weekly rollov
       { configDir: fx.configDir, nowMs: weeklyResetMs + 1000 }
     );
     assert.equal(rolloverPools.find((p) => p.id === "gemini").weekly.turnsSinceAnchor, 1);
-    assert.equal(rolloverPools.find((p) => p.id === "gemini").weekly.remainingPct, 98.5);
+    assert.equal(rolloverPools.find((p) => p.id === "gemini").weekly.remainingPct, 98.4);
+
+    // 3. Weekly two-point EMA tolerates ±60m hour-granularity View Usage strings ("6d 9h" -> "6d 6h" +3h27m => 27m resetAt drift)
+    const wkFx = createTempFixture();
+    try {
+      const t0 = Date.parse("2026-11-26T23:00:18.000Z"); // 07:00:18 BJT
+      const t1 = Date.parse("2026-11-27T02:27:54.000Z"); // 10:27:54 BJT (+3h 27m 36s)
+      calibrateQuota(
+        {
+          poolId: "gemini",
+          planTier: "ultra5x",
+          weekly: { remainingPct: 82, resetInText: "6d 9h" },
+        },
+        { configDir: wkFx.configDir, nowMs: t0 }
+      );
+      const wkTurns = [
+        {
+          model: "gemini-4-hydrogen",
+          createdAtMs: t0 + 3600_000,
+          inputTokens: 1,
+          cacheReadTokens: 0,
+          outputTokens: 0,
+          totalTokens: 1,
+          costUsd: 48.0, // -8% => observed = $600, EMA(640, 600) = 620
+        },
+      ];
+      calibrateQuota(
+        {
+          poolId: "gemini",
+          planTier: "ultra5x",
+          weekly: { remainingPct: 74, resetInText: "6d 6h" },
+        },
+        { configDir: wkFx.configDir, nowMs: t1, allTurns: wkTurns }
+      );
+      const wkCfg = loadQuotaConfig(wkFx.configDir);
+      assert.equal(wkCfg.pools.gemini.weekly.customBudgetUsd, true);
+      assert.equal(wkCfg.pools.gemini.weekly.budgetUsd, 620);
+
+      // Reject clearly misaligned weekly cycle (>90m drift, e.g. different account)
+      calibrateQuota(
+        {
+          poolId: "gemini",
+          planTier: "ultra5x",
+          weekly: { remainingPct: 60, resetInText: "5d 12h" },
+        },
+        { configDir: wkFx.configDir, nowMs: t1 + 3600_000, allTurns: wkTurns }
+      );
+      assert.equal(loadQuotaConfig(wkFx.configDir).pools.gemini.weekly.budgetUsd, 620);
+    } finally {
+      wkFx.cleanup();
+    }
   } finally {
     fx.cleanup();
   }

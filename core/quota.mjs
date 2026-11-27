@@ -31,10 +31,11 @@ export const PLAN_TIER_USD_PRESETS = Object.freeze({
     gemini: Object.freeze({ fiveHourBudgetUsd: 600, weeklyBudgetUsd: 2000 }),
     claudeGpt: Object.freeze({ fiveHourBudgetUsd: 50, weeklyBudgetUsd: 100 }),
   }),
-  // Ultra (5x): empirically calibrated across 6 ground-truth spans with $1/$6/$0.10 tiered-high & $5/$25/$0.50 Opus pricing
-  // (Gemini: $60.89 -> -9% wk, $60.59 -> -9% wk => $680 wk; $13.10 -> -8% 5h, $5.14 -> -4% 5h => $155 5h)
+  // Ultra (5x): empirically calibrated across 8 ground-truth spans (incl. -35% 5h / -39% full 5h cycle & -26% full 7d cycle)
+  // with $1/$6/$0.10 tiered-high & $5/$25/$0.50 Opus pricing
+  // (Gemini: $50.69 -> -39% 5h & $45.55 -> -35% 5h => $130 5h; $167.44 -> -26% wk => $640 wk)
   ultra5x: Object.freeze({
-    gemini: Object.freeze({ fiveHourBudgetUsd: 155, weeklyBudgetUsd: 680 }),
+    gemini: Object.freeze({ fiveHourBudgetUsd: 130, weeklyBudgetUsd: 640 }),
     claudeGpt: Object.freeze({ fiveHourBudgetUsd: 17, weeklyBudgetUsd: 35 }),
   }),
   pro: Object.freeze({
@@ -45,7 +46,7 @@ export const PLAN_TIER_USD_PRESETS = Object.freeze({
 
 export const DEFAULT_POOL_USD_BUDGETS = PLAN_TIER_USD_PRESETS.ultra;
 
-export const LEGACY_DEFAULT_USD_BUDGETS = new Set([12, 25, 35, 52, 105, 150, 180, 196, 200, 204, 260, 300, 780, 800]);
+export const LEGACY_DEFAULT_USD_BUDGETS = new Set([12, 25, 35, 52, 105, 150, 155, 180, 196, 200, 204, 260, 300, 680, 780, 800]);
 
 export function normalizePlanTier(rawTier) {
   if (typeof rawTier !== "string") return DEFAULT_PLAN_TIER;
@@ -1826,7 +1827,10 @@ function applyWindowCalibration(
         let cycleAligned = true;
         if (hasResetInput) {
           const nextResetMs = Date.parse(resolveResetAtIso(inputWin, anchorMs, defaultWindowMs));
-          if (!Number.isFinite(nextResetMs) || Math.abs(nextResetMs - effPrevResetMs) > 20 * 60_000) {
+          // Weekly View Usage displays hour-only granularity ("6d 9h", "6d 6h"), so two pastes in
+          // the same weekly cycle naturally drift by up to ±60m; 5h displays minute granularity.
+          const alignToleranceMs = defaultWindowMs === WEEKLY_MS ? 90 * 60_000 : 20 * 60_000;
+          if (!Number.isFinite(nextResetMs) || Math.abs(nextResetMs - effPrevResetMs) > alignToleranceMs) {
             cycleAligned = false;
           }
         }
