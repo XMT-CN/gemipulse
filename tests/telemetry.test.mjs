@@ -5013,10 +5013,13 @@ test("v3.4.0: roamScope defaults & normalization, dedicated bottom/top peek, top
     assert.ok(rigJs.includes("Math.hypot(numDx, numDy)"), "pet-rig.js __agyNativeStep must compute 2D displacement");
     assert.ok(rigJs.includes("has-dedicated-bottom-peek") && rigJs.includes("has-dedicated-top-peek"));
     assert.ok(rigJs.includes("peekBottomBezelY") && rigJs.includes("peekTopBezelY"));
+    assert.ok(rigJs.includes("computeStageCapsuleTrim") && rigJs.includes("--stage-top-trim") && rigJs.includes("--stage-bottom-trim"));
     assert.ok(rigJs.includes("is-top-pull") && rigJs.includes("1250") && rigJs.includes("240"));
     assert.ok(
       petCss.includes('body.is-edge-peeking[data-peek-side="bottom"]:not(.has-dedicated-bottom-peek)') &&
         petCss.includes('body.is-edge-peeking[data-peek-side="top"]:not(.has-dedicated-top-peek)') &&
+        petCss.includes("--stage-top-trim") &&
+        petCss.includes("--stage-bottom-trim") &&
         petCss.includes(".is-hop") &&
         petCss.includes(".is-top-pull")
     );

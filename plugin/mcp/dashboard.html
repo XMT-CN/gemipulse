@@ -4480,6 +4480,8 @@ body.pet-body {
 }
 
 .control-bar {
+  position: relative;
+  z-index: 14;
   gap: 0;
   margin-bottom: 4px;
   transform: translate3d(var(--pill-shift-x, 0px), 0, 0);
@@ -4539,6 +4541,8 @@ body.pet-body {
 
 /* --- Upgraded Popover Quota & Batch Calibration --- */
 .quota-popover {
+  position: relative;
+  z-index: 15;
   width: 316px;
   max-height: max(220px, calc(100vh - (186px * var(--pet-scale, 1)) - 22px));
   display: flex;
@@ -4720,8 +4724,12 @@ body.is-window-dragging .pet-stage {
 .pet-stage {
   position: relative;
   --pet-scale: 1;
+  --stage-top-trim: 0px;
+  --stage-bottom-trim: 0px;
   width: calc(184px * var(--pet-scale));
   height: calc(158px * var(--pet-scale));
+  margin-top: calc(-1 * var(--stage-top-trim, 0px));
+  margin-bottom: calc(-1 * var(--stage-bottom-trim, 0px));
   transform: translate3d(var(--pet-stage-shift-x, 0px), 0, 0);
   transition: width 160ms ease, height 160ms ease;
   cursor: pointer;
@@ -4731,20 +4739,7 @@ body.is-window-dragging .pet-stage {
 body.is-edge-peeking .control-bar:not(.pill-hidden) {
   opacity: 1;
   pointer-events: auto;
-  z-index: 12;
-}
-
-body.is-edge-peeking[data-peek-side="right"] .control-bar:not(.pill-hidden),
-body.is-edge-peeking[data-peek-side="left"] .control-bar:not(.pill-hidden) {
-  transform: translate3d(var(--pill-shift-x, 0px), 24px, 0);
-}
-
-body.is-edge-peeking[data-peek-side="bottom"]:not(.has-dedicated-bottom-peek) .control-bar:not(.pill-hidden) {
-  transform: translate3d(var(--pill-shift-x, 0px), 48px, 0);
-}
-
-body.is-edge-peeking.has-dedicated-bottom-peek[data-peek-side="bottom"] .control-bar:not(.pill-hidden) {
-  transform: translate3d(var(--pill-shift-x, 0px), 58px, 0);
+  z-index: 14;
 }
 
 body.is-edge-peeking[data-peek-side="top"] {
@@ -4762,6 +4757,7 @@ body.is-edge-peeking[data-peek-side="top"].has-control-bar {
 
 body.is-edge-peeking[data-peek-side="top"] .pet-stage {
   order: 1;
+  margin-top: 0;
 }
 
 body.is-edge-peeking.has-dedicated-top-peek[data-peek-side="top"] .pet-stage {
@@ -5550,7 +5546,7 @@ body.is-suspended *::after {
 .pet-hover-hud {
   position: absolute;
   left: 50%;
-  bottom: calc(100% + 6px);
+  bottom: calc(100% - var(--stage-top-trim, 0px) + 6px);
   z-index: 11;
   min-width: 176px;
   max-width: 248px;

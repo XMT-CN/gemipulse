@@ -609,8 +609,10 @@
         mood: liveMood,
       });
       syncCuriousPeekState();
+      applyStageCapsuleSpacing();
       return;
     }
+    applyStageCapsuleSpacing();
     if (interactionOverride === 'top_pull') return;
     if (interactionOverride && !isDraggingNative) return;
     let mood = liveMood;
@@ -659,13 +661,98 @@
     }
   }
 
+  function getCombinedPetScale() {
+    const pack = getActivePack();
+    const userScale = Math.max(0.6, Math.min(1.6, Number(petSettings.scale) || 1.0));
+    const packScale = Math.max(0.5, Math.min(1.6, Number(pack?.scale) || 1.0));
+    return Math.max(0.6, Math.min(1.6, userScale * packScale));
+  }
+
+  function computeStageCapsuleTrim() {
+    const scale = getCombinedPetScale();
+    const dedicatedTop = edgePeekSide === 'top' && document.body.classList.contains('has-dedicated-top-peek');
+    const dedicatedBottom = edgePeekSide === 'bottom' && document.body.classList.contains('has-dedicated-bottom-peek');
+    const isFallback = els.petStage.classList.contains('is-fallback-peek');
+    const stageH = (dedicatedTop ? 134 : 158) * scale;
+
+    const idleRatios = cachedIdleAlphaRatios || { left: 0.21, right: 0.79, top: 0.128, bottom: 0.935 };
+    const peekRatios = cachedPeekAlphaRatios || { left: 0.54, right: 1.0, top: 0.185, bottom: 0.89 };
+    const peekBottomRatios = cachedPeekBottomAlphaRatios || { left: 0.22, right: 0.78, top: 0.565, bottom: 1.0 };
+    const peekTopRatios = cachedPeekTopAlphaRatios || { left: 0.22, right: 0.78, top: 0.0, bottom: 0.92 };
+    const controlMargin = 4;
+
+    if (edgePeekSide === 'top') {
+      const imgH = (dedicatedTop ? 132 : 156) * scale;
+      const visBottom = dedicatedTop
+        ? imgH * clamp(peekTopRatios.bottom, 0.45, 1.0)
+        : imgH * clamp(1 - idleRatios.top, 0.5, 0.96);
+      const naturalGapBelow = Math.max(0, stageH - visBottom) + 2;
+      const targetGap = 8;
+      const bottomTrim = Math.max(0, Math.min(stageH * 0.5, naturalGapBelow - targetGap));
+      return {
+        topTrim: 0,
+        bottomTrim,
+        visTopInStage: 0,
+        visBottomInStage: visBottom,
+      };
+    }
+
+    if (edgePeekSide === 'bottom') {
+      const imgH = (dedicatedBottom ? 132 : 156) * scale;
+      const visTop = dedicatedBottom
+        ? (stageH - imgH) + imgH * clamp(peekBottomRatios.top, 0.2, 0.85)
+        : (stageH - imgH) + imgH * clamp(idleRatios.top, 0.04, 0.45) + stageH * 0.36;
+      const naturalGapAbove = visTop + controlMargin;
+      const targetGap = 7;
+      const topTrim = Math.max(0, Math.min(stageH - 28 * scale, naturalGapAbove - targetGap));
+      return {
+        topTrim,
+        bottomTrim: 0,
+        visTopInStage: visTop,
+        visBottomInStage: stageH,
+      };
+    }
+
+    if (edgePeekSide === 'left' || edgePeekSide === 'right') {
+      const imgH = (isFallback ? 156 : 132) * scale;
+      const visTop = !isFallback
+        ? (stageH - imgH) * 0.5 + imgH * clamp(peekRatios.top, 0.05, 0.65)
+        : (stageH - imgH) + imgH * clamp(idleRatios.top, 0.04, 0.45) + 18 * scale;
+      const naturalGapAbove = visTop + controlMargin;
+      const targetGap = 8;
+      const topTrim = Math.max(0, Math.min(stageH * 0.55, naturalGapAbove - targetGap));
+      return {
+        topTrim,
+        bottomTrim: 0,
+        visTopInStage: visTop,
+        visBottomInStage: stageH,
+      };
+    }
+
+    const imgH = 156 * scale;
+    const visTop = (stageH - imgH) + imgH * clamp(idleRatios.top, 0.04, 0.45);
+    const naturalGapAbove = visTop + controlMargin;
+    const targetGap = 8;
+    const topTrim = Math.max(0, Math.min(stageH * 0.35, naturalGapAbove - targetGap));
+    return {
+      topTrim,
+      bottomTrim: 0,
+      visTopInStage: visTop,
+      visBottomInStage: stageH,
+    };
+  }
+
+  function applyStageCapsuleSpacing() {
+    const { topTrim, bottomTrim } = computeStageCapsuleTrim();
+    els.petStage.style.setProperty('--stage-top-trim', `${topTrim.toFixed(1)}px`);
+    els.petStage.style.setProperty('--stage-bottom-trim', `${bottomTrim.toFixed(1)}px`);
+  }
+
   function applyPetSkin(force = false) {
     const pack = getActivePack();
     const poseCount = Object.keys(pack?.assetUrls || pack?.poses || pack?.assets || {}).length;
     const key = `${pack.id}|${pack.type || 'states'}|${pack.version || ''}|${poseCount}|${pack.previewUrl || ''}|${pack.pixelated ? 1 : 0}`;
-    const userScale = Math.max(0.6, Math.min(1.6, Number(petSettings.scale) || 1.0));
-    const packScale = Math.max(0.5, Math.min(1.6, Number(pack.scale) || 1.0));
-    const combinedScale = Math.max(0.6, Math.min(1.6, userScale * packScale));
+    const combinedScale = getCombinedPetScale();
     const scaleStr = combinedScale.toFixed(2);
     els.petStage.style.setProperty('--pet-scale', scaleStr);
     document.body.style.setProperty('--pet-scale', scaleStr);
@@ -688,6 +775,7 @@
   }
 
   function applyEdgeHorizontalClamping() {
+    applyStageCapsuleSpacing();
     const vw = Math.max(200, window.innerWidth || 340);
     const visLeft = Number.isFinite(currentVisLeft) ? currentVisLeft : 4;
     const visRight = currentVisRight > visLeft ? currentVisRight : (vw - 4);
@@ -1240,32 +1328,35 @@
           height: Math.max(48, Math.round(stageBox.height - 6)),
         });
       } else if (edgePeekSide === 'top') {
-        const h = Math.max(76, Math.round(stageBox.height * 0.68));
+        const trimInfo = computeStageCapsuleTrim();
+        const h = Math.max(64, Math.min(stageBox.height, Math.round(trimInfo.visBottomInStage + 6)));
         const insetLeft = Math.round(stageBox.width * 0.08);
-        const dedicatedTop = document.body.classList.contains('has-dedicated-top-peek');
         rects.push({
           x: Math.round(stageBox.left + insetLeft),
-          y: Math.round(dedicatedTop ? stageBox.top : (stageBox.bottom - h)),
+          y: Math.round(stageBox.top),
           width: Math.max(56, Math.round(stageBox.width - insetLeft * 2)),
           height: h,
         });
       } else if (edgePeekSide === 'bottom') {
-        const topOffset = Math.round(stageBox.height * 0.34);
+        const trimInfo = computeStageCapsuleTrim();
+        const topOffset = Math.max(0, Math.min(stageBox.height - 44, Math.round(trimInfo.visTopInStage - 6)));
         const insetLeft = Math.round(stageBox.width * 0.08);
         rects.push({
           x: Math.round(stageBox.left + insetLeft),
           y: Math.round(stageBox.top + topOffset),
           width: Math.max(56, Math.round(stageBox.width - insetLeft * 2)),
-          height: Math.max(56, Math.round(stageBox.height - topOffset)),
+          height: Math.max(44, Math.round(stageBox.height - topOffset)),
         });
       } else {
+        const trimInfo = computeStageCapsuleTrim();
+        const topOffset = Math.max(2, Math.min(stageBox.height - 48, Math.round(trimInfo.visTopInStage - 4)));
         const insetLeft = Math.round(stageBox.width * 0.08);
         const insetRight = 2;
         rects.push({
           x: Math.round(stageBox.left + insetLeft),
-          y: Math.round(stageBox.top + 2),
+          y: Math.round(stageBox.top + topOffset),
           width: Math.max(48, Math.round(stageBox.width - insetLeft - insetRight)),
-          height: Math.max(48, Math.round(stageBox.height - 2)),
+          height: Math.max(48, Math.round(stageBox.height - topOffset)),
         });
       }
     }
@@ -1285,8 +1376,35 @@
     const dragRects = [];
     const noDragRects = [];
 
-    const stageR = toRoundedRect(els.petStage.getBoundingClientRect(), 0);
-    if (stageR) dragRects.push(stageR);
+    const stageBox = els.petStage.getBoundingClientRect();
+    if (stageBox.width > 0 && stageBox.height > 0) {
+      const trimInfo = computeStageCapsuleTrim();
+      if (edgePeekSide === 'bottom') {
+        const topOffset = Math.max(0, Math.min(stageBox.height - 44, Math.round(trimInfo.visTopInStage - 6)));
+        dragRects.push({
+          x: Math.round(stageBox.left),
+          y: Math.round(stageBox.top + topOffset),
+          width: Math.max(48, Math.round(stageBox.width)),
+          height: Math.max(44, Math.round(stageBox.height - topOffset)),
+        });
+      } else if (edgePeekSide === 'top') {
+        const h = Math.max(64, Math.min(stageBox.height, Math.round(trimInfo.visBottomInStage + 6)));
+        dragRects.push({
+          x: Math.round(stageBox.left),
+          y: Math.round(stageBox.top),
+          width: Math.max(48, Math.round(stageBox.width)),
+          height: h,
+        });
+      } else {
+        const topOffset = Math.max(0, Math.min(stageBox.height - 48, Math.round(trimInfo.visTopInStage - 4)));
+        dragRects.push({
+          x: Math.round(stageBox.left),
+          y: Math.round(stageBox.top + topOffset),
+          width: Math.max(48, Math.round(stageBox.width)),
+          height: Math.max(48, Math.round(stageBox.height - topOffset)),
+        });
+      }
+    }
 
     if (!els.controlBar.classList.contains('pill-hidden')) {
       const pillR = toRoundedRect(els.quotaPill.getBoundingClientRect(), 2);
