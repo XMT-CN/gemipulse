@@ -1423,6 +1423,22 @@ body.is-edge-peeking .pet-alert-indicator,
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45), 0 0 12px rgba(245, 158, 11, 0.22);
 }
 
+.pill-sync-hint {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-left: 3px;
+  font-size: 10px;
+  font-weight: 700;
+  color: #f59e0b;
+  opacity: 0.92;
+  line-height: 1;
+}
+
+.pill-sync-hint.hidden {
+  display: none;
+}
+
 @keyframes gpAlertPulse {
   0% {
     box-shadow: 0 0 0 0 rgba(var(--alert-pulse-rgb, 245, 158, 11), 0.68);

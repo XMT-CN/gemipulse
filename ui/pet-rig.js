@@ -143,6 +143,7 @@
     pill5hVal: document.getElementById('pill5hVal'),
     pill7dDot: document.getElementById('pill7dDot'),
     pill7dVal: document.getElementById('pill7dVal'),
+    pillSyncHint: document.getElementById('pillSyncHint'),
     petSpeechBubble: document.getElementById('petSpeechBubble'),
     petHoverHud: document.getElementById('petHoverHud'),
     hoverHudTps: document.getElementById('hoverHudTps'),
@@ -1778,6 +1779,18 @@
     els.pill7dVal.textContent = `${isUsagePill ? '~' : ''}${clampPct(val7, 100).toFixed(1)}%`;
     els.pill5hDot.className = `pill-dot${statusTier(val5) ? ` ${statusTier(val5)}` : ''}`;
     els.pill7dDot.className = `pill-dot${statusTier(val7) ? ` ${statusTier(val7)}` : ''}`;
+    if (els.pillSyncHint) {
+      const needsSync = Boolean(!isUsagePill && (pill.needsSync || activePool?.fiveHour?.needsSync || activePool?.weekly?.needsSync));
+      els.pillSyncHint.classList.toggle('hidden', !needsSync);
+      if (needsSync) {
+        const hrs = pill.hoursSinceAnchor ?? activePool?.fiveHour?.hoursSinceAnchor;
+        const spent = pill.costSinceAnchorUsd ?? activePool?.fiveHour?.costSinceAnchorUsd ?? 0;
+        const reason = pill.syncHintReason === 'spend'
+          ? `自上次对齐已消耗 $${Number(spent).toFixed(1)}`
+          : (hrs != null ? `距上次对齐已 ${hrs}h` : '建议同步');
+        els.pillSyncHint.title = `${reason} · 截屏或复制官方 View Usage 可自动对齐`;
+      }
+    }
 
     const possibleSwitch = Boolean(
       state.possibleAccountSwitchOrReset ||
@@ -2856,6 +2869,25 @@
     }
     return { ok: false, error: result.error };
   }
+
+  window.__agyOnAutoQuotaSynced = (message, isError = false) => {
+    if (typeof message === 'string' && message.trim()) {
+      setQuickPasteFeedback(message, Boolean(isError));
+      if (!isError) {
+        activeSkinCtrl?.burstParticles?.('stars', 5);
+        activeSkinCtrl?.impulse?.({ s: 0.08, yv: -36 });
+      }
+      showSpeechBubble(message, isError ? 3200 : 4200, { allowWhileDragging: false });
+    }
+    if (!isError) {
+      apiFetch('/api/state')
+        .then((res) => (res && res.ok ? res.json() : null))
+        .then((nextState) => {
+          if (nextState) renderState(nextState);
+        })
+        .catch(() => {});
+    }
+  };
 
   async function readClipboardTextSmart() {
     if (typeof window.__agyReadClipboard === 'function') {

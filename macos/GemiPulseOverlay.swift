@@ -1,11 +1,13 @@
 import AppKit
 import Darwin
 import Foundation
+import Vision
 import WebKit
 
 private enum DefaultsKey {
     static let petOriginX = "GemiPulseOriginX"
     static let petOriginY = "GemiPulseOriginY"
+    static let clipboardAutoSync = "GemiPulseClipboardAutoSync"
 }
 
 private enum LayoutConst {
@@ -237,6 +239,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private var isPetPanelOccluded = false
     private var lastSuspendedSent: Bool?
 
+    // Zero-Permission Clipboard Vision OCR Auto-Sync (L1)
+    private var clipboardSyncTimer: Timer?
+    private var lastPasteboardChangeCount: Int = -1
+    private var clipboardOcrInFlight = false
+    private var lastAutoSyncedSignature: String = ""
+    private var clipboardAutoSyncEnabled: Bool = {
+        if UserDefaults.standard.object(forKey: DefaultsKey.clipboardAutoSync) == nil {
+            return true
+        }
+        return UserDefaults.standard.bool(forKey: DefaultsKey.clipboardAutoSync)
+    }()
+
     // Click-through, Drag Hit-Testing, Sprite Geometry & Desktop Cursor Gaze state
     private var jsHitRects: [NSRect] = []
     private var jsDragRects: [NSRect] = []
@@ -367,6 +381,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         setupModalWindow()
         setupInputAndPowerObservers()
         startParentWatchdogIfNeeded()
+        startClipboardQuotaWatcher()
 
         if let attachedURL = sidecarServerURL {
             serverBaseURL = attachedURL
@@ -381,6 +396,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         stopRoamTimers()
         stopEdgePeekTimers()
         stopThrowPhysics(notifyLanded: false)
+        clipboardSyncTimer?.invalidate()
+        clipboardSyncTimer = nil
         parentProcessSource?.cancel()
         parentProcessSource = nil
         parentWatchdogTimer?.invalidate()
@@ -788,7 +805,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                   pending.delete(reqId);
                   resolve('');
                 }
-              }, 1500);
+              }, 5000);
               pending.set(reqId, { resolve, timer });
               try {
                 bridge.postMessage({ action: 'readClipboard', requestId: reqId });
@@ -804,17 +821,264 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         return WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: false)
     }
 
-    private func handleReadClipboard(in webView: WKWebView?, payload: [String: Any]) {
-        guard let reqId = payload["requestId"] as? String, !reqId.isEmpty, let webView else {
-            return
+    // MARK: - Zero-Permission Clipboard Vision OCR & Auto Quota Sync (L1)
+
+    nonisolated private static func looksLikeViewUsageText(_ raw: String) -> Bool {
+        let lower = raw.lowercased()
+        let hasPool = lower.contains("gemini") || lower.contains("claude")
+        if !hasPool { return false }
+        let hasPct = raw.range(
+            of: #"\d+(?:\.\d+)?\s*%\s*(?:left|remaining|used|剩余|可用|已用)|(?:剩余|可用|已用)\s*\d+(?:\.\d+)?\s*%"#,
+            options: [.regularExpression, .caseInsensitive]
+        ) != nil
+        let hasLimit = lower.contains("limit") || lower.contains("resets in") || lower.contains("限额") || lower.contains("额度")
+        return hasPct && hasLimit
+    }
+
+    nonisolated private static func recognizeViewUsageText(from cgImage: CGImage) -> String? {
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.recognitionLanguages = ["en-US", "zh-Hans"]
+        request.usesLanguageCorrection = true
+
+        let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+        do {
+            try handler.perform([request])
+        } catch {
+            return nil
         }
-        let text = NSPasteboard.general.string(forType: .string) ?? ""
-        guard let argsData = try? JSONSerialization.data(withJSONObject: [reqId, text]),
+
+        guard let observations = request.results, !observations.isEmpty else {
+            return nil
+        }
+
+        // Collect top candidate with normalized box (Vision origin is bottom-left: larger midY = higher on screen)
+        struct OcrItem {
+            let text: String
+            let minX: CGFloat
+            let midY: CGFloat
+        }
+        var items: [OcrItem] = []
+        items.reserveCapacity(observations.count)
+        for obs in observations {
+            guard let cand = obs.topCandidates(1).first else { continue }
+            let trimmed = cand.string.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty { continue }
+            let box = obs.boundingBox
+            items.append(OcrItem(text: trimmed, minX: box.minX, midY: box.midY))
+        }
+        if items.isEmpty { return nil }
+
+        // Group items sharing a horizontal row (within ±0.018 normalized Y) and sort top->bottom, left->right
+        items.sort { a, b in
+            if abs(a.midY - b.midY) > 0.018 { return a.midY > b.midY }
+            return a.minX < b.minX
+        }
+        var rows: [[OcrItem]] = []
+        for item in items {
+            if var lastRow = rows.last, let anchor = lastRow.first, abs(anchor.midY - item.midY) <= 0.018 {
+                lastRow.append(item)
+                rows[rows.count - 1] = lastRow
+            } else {
+                rows.append([item])
+            }
+        }
+
+        var lines: [String] = []
+        var sawUsageSection = false
+        for row in rows {
+            let sortedRow = row.sorted { $0.minX < $1.minX }
+            let joined = sortedRow.map(\.text).joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+            if joined.isEmpty { continue }
+            // Skip GemiPulse's own popover lines if the user captured a wider screenshot containing both UIs
+            if joined.contains("GemiPulse") || joined.contains("已校准") || joined.contains("定制星灵") || joined.contains("打开 GemiPulse") {
+                continue
+            }
+            if joined.caseInsensitiveCompare("Usage") == .orderedSame {
+                sawUsageSection = true
+                lines.removeAll()
+                lines.append(joined)
+                continue
+            }
+            lines.append(joined)
+        }
+
+        let joinedAll = lines.joined(separator: "\n")
+        if sawUsageSection || looksLikeViewUsageText(joinedAll) {
+            return joinedAll
+        }
+        return nil
+    }
+
+    private func extractClipboardCGImage() -> CGImage? {
+        let pb = NSPasteboard.general
+        guard let image = NSImage(pasteboard: pb) else { return nil }
+        var rect = NSRect(origin: .zero, size: image.size)
+        guard let cg = image.cgImage(forProposedRect: &rect, context: nil, hints: nil) else {
+            return nil
+        }
+        guard cg.width >= 140, cg.height >= 70, cg.width <= 4200, cg.height <= 3200 else {
+            return nil
+        }
+        return cg
+    }
+
+    private func resolveClipboardScript(in webView: WKWebView?, reqId: String, text: String) {
+        guard let webView,
+              let argsData = try? JSONSerialization.data(withJSONObject: [reqId, text]),
               let argsJSON = String(data: argsData, encoding: .utf8) else {
             return
         }
         let script = "(function(){ const a = \(argsJSON); window.__agyResolveClipboard?.(a[0], a[1]); })()"
         webView.evaluateJavaScript(script, completionHandler: nil)
+    }
+
+    private func handleReadClipboard(in webView: WKWebView?, payload: [String: Any]) {
+        guard let reqId = payload["requestId"] as? String, !reqId.isEmpty, let webView else {
+            return
+        }
+        let plainText = NSPasteboard.general.string(forType: .string) ?? ""
+        let trimmedText = plainText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedText.isEmpty && Self.looksLikeViewUsageText(trimmedText) {
+            resolveClipboardScript(in: webView, reqId: reqId, text: plainText)
+            return
+        }
+        if let cgImage = extractClipboardCGImage() {
+            DispatchQueue.global(qos: .userInitiated).async { [weak self, weak webView] in
+                let ocrText = Self.recognizeViewUsageText(from: cgImage) ?? ""
+                let finalText = ocrText.isEmpty ? plainText : ocrText
+                Task { @MainActor [weak self, weak webView] in
+                    self?.resolveClipboardScript(in: webView, reqId: reqId, text: finalText)
+                }
+            }
+            return
+        }
+        resolveClipboardScript(in: webView, reqId: reqId, text: plainText)
+    }
+
+    private func startClipboardQuotaWatcher() {
+        lastPasteboardChangeCount = NSPasteboard.general.changeCount
+        clipboardSyncTimer?.invalidate()
+        let timer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.pollClipboardForQuotaSync()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        clipboardSyncTimer = timer
+    }
+
+    private func pollClipboardForQuotaSync() {
+        guard clipboardAutoSyncEnabled,
+              !isTerminating,
+              !isScreenSleeping,
+              !clipboardOcrInFlight,
+              serverBaseURL != nil else {
+            return
+        }
+        let currentCount = NSPasteboard.general.changeCount
+        guard currentCount != lastPasteboardChangeCount else { return }
+        lastPasteboardChangeCount = currentCount
+        runClipboardQuotaSync(manual: false)
+    }
+
+    private func runClipboardQuotaSync(manual: Bool) {
+        guard let baseURL = serverBaseURL else { return }
+        let plainText = (NSPasteboard.general.string(forType: .string) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !plainText.isEmpty && Self.looksLikeViewUsageText(plainText) {
+            submitAutoCalibrateRawText(plainText, source: "clipboard_text", baseURL: baseURL, manual: manual)
+            return
+        }
+        guard let cgImage = extractClipboardCGImage() else {
+            if manual {
+                notifyPetAutoSyncToast("剪贴板未检测到 View Usage 文本或截图", isError: true)
+            }
+            return
+        }
+        clipboardOcrInFlight = true
+        DispatchQueue.global(qos: manual ? .userInitiated : .utility).async { [weak self] in
+            let ocrText = Self.recognizeViewUsageText(from: cgImage)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.clipboardOcrInFlight = false
+                if let text = ocrText, Self.looksLikeViewUsageText(text) {
+                    self.submitAutoCalibrateRawText(text, source: "clipboard_ocr", baseURL: baseURL, manual: manual)
+                } else if manual {
+                    self.notifyPetAutoSyncToast("剪贴板图片未识别出官方 View Usage 额度", isError: true)
+                }
+            }
+        }
+    }
+
+    private func submitAutoCalibrateRawText(_ rawText: String, source: String, baseURL: URL, manual: Bool) {
+        let sig = "\(source)|\(rawText.prefix(240))"
+        if !manual && sig == lastAutoSyncedSignature {
+            return
+        }
+        let url = baseURL.appendingPathComponent("api/quota/calibrate")
+        let bodyObj: [String: Any] = ["rawText": rawText, "source": source]
+        guard let bodyData = try? JSONSerialization.data(withJSONObject: bodyObj) else { return }
+        let req = authorizedRequest(url: url, method: "POST", body: bodyData)
+        URLSession.shared.dataTask(with: req) { [weak self] data, response, error in
+            guard error == nil,
+                  let http = response as? HTTPURLResponse,
+                  (200..<300).contains(http.statusCode),
+                  let data,
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  (json["ok"] as? Bool) == true else {
+                if manual {
+                    Task { @MainActor [weak self] in
+                        self?.notifyPetAutoSyncToast("额度同步失败，请稍后重试", isError: true)
+                    }
+                }
+                return
+            }
+            var summaryParts: [String] = []
+            if let pools = json["pools"] as? [[String: Any]] {
+                for p in pools {
+                    guard (p["id"] as? String) == "gemini" else { continue }
+                    if let fh = p["fiveHour"] as? [String: Any], let r5 = fh["remainingPct"] as? NSNumber {
+                        summaryParts.append(String(format: "5h %.0f%%", r5.doubleValue))
+                    }
+                    if let wk = p["weekly"] as? [String: Any], let rw = wk["remainingPct"] as? NSNumber {
+                        summaryParts.append(String(format: "周 %.0f%%", rw.doubleValue))
+                    }
+                }
+            }
+            let tag = source == "clipboard_ocr" ? "识图对齐" : "同步对齐"
+            let msg = summaryParts.isEmpty
+                ? "已自动\(tag)官方额度 ✨"
+                : "已自动\(tag) · \(summaryParts.joined(separator: " / ")) ✨"
+            Task { @MainActor [weak self] in
+                self?.lastAutoSyncedSignature = sig
+                self?.notifyPetAutoSyncToast(msg, isError: false)
+            }
+        }.resume()
+    }
+
+    private func notifyPetAutoSyncToast(_ message: String, isError: Bool) {
+        guard isPetLoaded,
+              let argsData = try? JSONSerialization.data(withJSONObject: [message, isError]),
+              let argsJSON = String(data: argsData, encoding: .utf8) else {
+            return
+        }
+        let script = "(function(){ const a = \(argsJSON); window.__agyOnAutoQuotaSynced?.(a[0], a[1]); })()"
+        petWebView.evaluateJavaScript(script, completionHandler: nil)
+    }
+
+    @objc private func handleManualSyncFromClipboard() {
+        runClipboardQuotaSync(manual: true)
+    }
+
+    @objc private func handleToggleClipboardAutoSync() {
+        clipboardAutoSyncEnabled.toggle()
+        UserDefaults.standard.set(clipboardAutoSyncEnabled, forKey: DefaultsKey.clipboardAutoSync)
+        lastPasteboardChangeCount = NSPasteboard.general.changeCount
+        statusItem?.menu = buildTrayMenu()
+        notifyPetAutoSyncToast(
+            clipboardAutoSyncEnabled ? "已开启截屏自动对齐官方额度 ✨" : "已暂停截屏自动对齐额度",
+            isError: false
+        )
     }
 
     // MARK: - Status Bar Tray & Context Menus
@@ -964,6 +1228,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
         menu.addItem(makeMenuItem(isSidecarAttached ? "隐藏星灵" : "显示/隐藏星灵", action: #selector(handleTogglePet)))
         menu.addItem(makeMenuItem("立即刷新", action: #selector(handleRefreshData)))
+        menu.addItem(makeMenuItem("📋 剪贴板识图/文本对齐额度", action: #selector(handleManualSyncFromClipboard)))
+        let autoSyncItem = makeMenuItem("截屏自动对齐官方额度", action: #selector(handleToggleClipboardAutoSync))
+        autoSyncItem.state = clipboardAutoSyncEnabled ? .on : .off
+        menu.addItem(autoSyncItem)
         if includeConfigDir {
             menu.addItem(makeMenuItem("打开配置目录 ~/.gemini/config/gemipulse", action: #selector(handleOpenConfigDir)))
         }

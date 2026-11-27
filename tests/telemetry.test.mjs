@@ -56,15 +56,21 @@ import {
   loadPricingTable,
 } from "../core/pricing.mjs";
 import {
+  CALIBRATION_HISTORY_FILENAME,
   DEFAULT_POOL_USD_BUDGETS,
+  DRIFT_SYNC_MAX_AGE_MS,
+  DRIFT_SYNC_MAX_COST_USD,
   LEGACY_DEFAULT_USD_BUDGETS,
   PLAN_TIER_USD_PRESETS,
+  appendCalibrationHistory,
   applyDisplayHysteresis,
   calibrateQuota,
+  computeEwlsBudgetUsd,
   computeQuotaPools,
   computeRunwayRegression,
   evaluatePoolAlert,
   formatResetIn,
+  loadCalibrationHistory,
   loadQuotaConfig,
   parseOfficialUsageText,
   parseResetDurationInput,
@@ -5212,4 +5218,147 @@ test("v3.4.1+: Tab 2 date range shortcuts (3d, 15d, 90d/3m), adaptiveTrend label
 
   const mcpServerSrc = fs.readFileSync(path.join(repoRoot, "plugin", "mcp", "server.mjs"), "utf8");
   assert.ok(mcpServerSrc.includes('["today", "3d", "7d", "15d", "30d", "90d", "all", "custom"]'));
+});
+
+test("v3.4.2 (L4 + L1): calibration_history.jsonl ledger, EWLS online learning, drift needsSync hint & Vision OCR guards", () => {
+  const fx = createTempFixture();
+  try {
+    const t0 = Date.parse("2026-11-26T23:00:18.000Z"); // 07:00:18 BJT
+    const t1 = Date.parse("2026-11-27T02:27:54.000Z"); // 10:27:54 BJT
+    const t2 = Date.parse("2026-11-27T03:14:02.000Z"); // 11:14:02 BJT
+
+    // 1. Seed initial anchor (07:00:18)
+    calibrateQuota(
+      {
+        planTier: "ultra5x",
+        source: "test_seed",
+        pools: {
+          gemini: {
+            fiveHour: { remainingPct: 96, resetInText: "4h 39m" },
+            weekly: { remainingPct: 82, resetInText: "6d 9h" },
+          },
+        },
+      },
+      { configDir: fx.configDir, nowMs: t0 }
+    );
+
+    // Check needsSync triggers on >= $15 spend OR >= 2h age
+    const spendTurns = [
+      {
+        model: "gemini-4-neon-xhigh",
+        createdAtMs: t0 + 30 * 60_000,
+        inputTokens: 1,
+        cacheReadTokens: 0,
+        outputTokens: 0,
+        totalTokens: 1,
+        costUsd: DRIFT_SYNC_MAX_COST_USD + 1,
+      },
+    ];
+    const poolsAfterSpend = computeQuotaPools(spendTurns, {
+      configDir: fx.configDir,
+      nowMs: t0 + 45 * 60_000,
+    });
+    const gSpend = poolsAfterSpend.find((p) => p.id === "gemini");
+    assert.equal(gSpend.fiveHour.needsSync, true);
+    assert.equal(gSpend.fiveHour.syncHintReason, "spend");
+
+    const poolsAfterAge = computeQuotaPools([], {
+      configDir: fx.configDir,
+      nowMs: t0 + DRIFT_SYNC_MAX_AGE_MS + 60_000,
+    });
+    const gAge = poolsAfterAge.find((p) => p.id === "gemini");
+    assert.equal(gAge.fiveHour.needsSync, true);
+    assert.equal(gAge.fiveHour.syncHintReason, "age");
+
+    // 2. Second sync at 10:27:54 (-35% 5h, -8% 7d on $45.55) -> records span 1 & uses 2-point EMA (<2 spans)
+    const turnsSpan1 = [
+      {
+        model: "gemini-4-hydrogen",
+        createdAtMs: t0 + 3600_000,
+        inputTokens: 1,
+        cacheReadTokens: 0,
+        outputTokens: 0,
+        totalTokens: 1,
+        costUsd: 45.55,
+      },
+    ];
+    const cal1 = calibrateQuota(
+      {
+        planTier: "ultra5x",
+        source: "clipboard_ocr",
+        pools: {
+          gemini: {
+            fiveHour: { remainingPct: 61, resetInText: "1h 12m" },
+            weekly: { remainingPct: 74, resetInText: "6d 6h" },
+          },
+        },
+      },
+      { configDir: fx.configDir, nowMs: t1, allTurns: turnsSpan1 }
+    );
+    assert.equal(cal1.historyRecorded, true);
+    assert.equal(cal1.recordedSpans.gemini.fiveHour.deltaPct, 35);
+    assert.equal(cal1.recordedSpans.gemini.weekly.deltaPct, 8);
+
+    // 3. Third sync at 11:14:02 (-19% 5h, -6% 7d on $19.87) -> >=2 spans triggers EWLS online budget!
+    const turnsSpan2 = [
+      ...turnsSpan1,
+      {
+        model: "gemini-4-neon-xhigh",
+        createdAtMs: t1 + 20 * 60_000,
+        inputTokens: 1,
+        cacheReadTokens: 0,
+        outputTokens: 0,
+        totalTokens: 1,
+        costUsd: 19.87,
+      },
+    ];
+    const cal2 = calibrateQuota(
+      {
+        planTier: "ultra5x",
+        source: "clipboard_ocr",
+        pools: {
+          gemini: {
+            fiveHour: { remainingPct: 42, resetInText: "26m" },
+            weekly: { remainingPct: 68, resetInText: "6d 5h" },
+          },
+        },
+      },
+      { configDir: fx.configDir, nowMs: t2, allTurns: turnsSpan2 }
+    );
+    const hist = loadCalibrationHistory(fx.configDir);
+    assert.equal(hist.length, 3);
+    assert.ok(fs.existsSync(path.join(fx.configDir, CALIBRATION_HISTORY_FILENAME)));
+
+    // Verify EWLS math directly matches what calibrateQuota persisted
+    const ewls5 = computeEwlsBudgetUsd(hist, {
+      planTier: "ultra5x",
+      poolId: "gemini",
+      windowKey: "fiveHour",
+      nowMs: t2,
+      tierBudgetUsd: 130,
+    });
+    assert.ok(ewls5 && ewls5.spanCount === 2);
+    assert.ok(ewls5.budgetUsd >= 120 && ewls5.budgetUsd <= 130);
+    assert.equal(cal2.config.pools.gemini.fiveHour.budgetUsd, ewls5.budgetUsd);
+
+    // Dedup guard: re-appending identical snapshot within 5s returns false
+    const dup = appendCalibrationHistory(hist[hist.length - 1], fx.configDir);
+    assert.equal(dup, false);
+  } finally {
+    fx.cleanup();
+  }
+
+  // 4. Static guards on Swift Vision OCR & Pet UI L1 wiring
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const swiftSrc = fs.readFileSync(path.join(repoRoot, "macos", "GemiPulseOverlay.swift"), "utf8");
+  assert.ok(swiftSrc.includes("import Vision"));
+  assert.ok(swiftSrc.includes("VNRecognizeTextRequest"));
+  assert.ok(swiftSrc.includes("startClipboardQuotaWatcher"));
+  assert.ok(swiftSrc.includes("handleToggleClipboardAutoSync"));
+
+  const buildSh = fs.readFileSync(path.join(repoRoot, "macos", "build-helper.sh"), "utf8");
+  assert.ok(buildSh.includes("-framework Vision"));
+
+  const petHtml = fs.readFileSync(path.join(repoRoot, "ui", "pet.html"), "utf8");
+  assert.ok(petHtml.includes('id="pillSyncHint"'));
 });

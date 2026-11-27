@@ -40,7 +40,7 @@
 
         <div id="quickCalBar" class="quick-cal-bar">
           <div class="quick-cal-actions">
-            <button id="quickPasteCalBtn" class="btn-xs primary quick-paste-btn" type="button" title="读取剪贴板中的 View Usage 文本并一键校准">📋 粘贴 View Usage 校准</button>
+            <button id="quickPasteCalBtn" class="btn-xs primary quick-paste-btn" type="button" title="读取剪贴板中的 View Usage 文本或截图（原生 Vision 识图）并一键校准">📋 粘贴 / 识图对齐额度</button>
             <button id="switchAccountResetBtn" class="btn-xs quick-switch-btn hidden" type="button" title="重置为新账号 100% 满额起点">重置新账号(100%)</button>
           </div>
           <span id="quickPasteStatus" class="quick-paste-status"></span>
@@ -122,6 +122,7 @@
           <span class="pill-sep">·</span>
           <span id="pill7dDot" class="pill-dot"></span>
           <span class="pill-metric"><span class="lbl">周</span> <span id="pill7dVal" class="val">--</span></span>
+          <span id="pillSyncHint" class="pill-sync-hint hidden" title="距上次对齐较久或消耗较高，截屏或复制 View Usage 即可自动同步">↻</span>
         </span>
       </button>
     </div>

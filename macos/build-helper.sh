@@ -60,6 +60,7 @@ fi
   -framework AppKit \
   -framework WebKit \
   -framework Foundation \
+  -framework Vision \
   -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker "${PLIST_SRC}" \
   "${SWIFT_SRC}" \
   -o "${BINARY_OUT}"

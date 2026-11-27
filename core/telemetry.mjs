@@ -3537,6 +3537,24 @@ export function computePetState(snapshot, pools = [], options = {}) {
       fiveHourCostUsd: pillPool.fiveHour?.usedCostUsd ?? 0,
       weeklyUsedTokens: pillPool.weekly?.usedTokens ?? 0,
       weeklyCostUsd: pillPool.weekly?.usedCostUsd ?? 0,
+      needsSync:
+        pillSourceMode === "calibrated" &&
+        Boolean(pillPool.fiveHour?.needsSync || pillPool.weekly?.needsSync),
+      syncHintReason:
+        pillSourceMode === "calibrated" &&
+        Boolean(pillPool.fiveHour?.needsSync || pillPool.weekly?.needsSync)
+          ? pillPool.fiveHour?.syncHintReason || pillPool.weekly?.syncHintReason || "age"
+          : null,
+      hoursSinceAnchor: Number.isFinite(pillPool.fiveHour?.hoursSinceAnchor)
+        ? pillPool.fiveHour.hoursSinceAnchor
+        : Number.isFinite(pillPool.weekly?.hoursSinceAnchor)
+          ? pillPool.weekly.hoursSinceAnchor
+          : null,
+      costSinceAnchorUsd: Number.isFinite(pillPool.fiveHour?.costSinceAnchorUsd)
+        ? pillPool.fiveHour.costSinceAnchorUsd
+        : Number.isFinite(pillPool.weekly?.costSinceAnchorUsd)
+          ? pillPool.weekly.costSinceAnchorUsd
+          : 0,
     },
     today: todayStats,
     last30d: last30dStats,
