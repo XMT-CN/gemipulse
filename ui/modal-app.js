@@ -3869,9 +3869,9 @@
 
   // Keyboard shortcuts (Shadow-DOM-safe isEditableKeyTarget)
   document.addEventListener('keydown', (ev) => {
-    const isCmdR = ev.metaKey && !ev.ctrlKey && !ev.altKey && !ev.shiftKey
-      && (ev.key === 'r' || ev.key === 'R' || ev.code === 'KeyR');
-    if (isCmdR) {
+    const isCmdW = ev.metaKey && !ev.ctrlKey && !ev.altKey && !ev.shiftKey
+      && (ev.key === 'w' || ev.key === 'W' || ev.code === 'KeyW');
+    if (isCmdW) {
       if (uiState.sessionDrillId || isStandaloneModalPopup) {
         ev.preventDefault();
         ev.stopPropagation();

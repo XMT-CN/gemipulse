@@ -496,9 +496,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self else { return event }
             let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-            let isCmdR = mods == .command
-                && (event.keyCode == 15 || event.charactersIgnoringModifiers?.lowercased() == "r")
-            if isCmdR, self.modalWindow.isVisible, self.modalWindow.isKeyWindow {
+            let isCmdW = mods == .command
+                && (event.keyCode == 13 || event.charactersIgnoringModifiers?.lowercased() == "w")
+            if isCmdW, self.modalWindow.isVisible, self.modalWindow.isKeyWindow {
                 if self.isModalLoaded {
                     self.modalWebView.evaluateJavaScript("window.__agyModalHandleExitShortcut?.()", completionHandler: nil)
                 } else {
