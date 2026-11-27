@@ -4616,10 +4616,17 @@ test("v3.3.1: UI/CSS/JS skin switching, ultra5x calibration, 4-edge peek, and Sw
     "pet.css must reinforce pixelated image-rendering on pixelated rigs"
   );
 
-  // 4. macos/GemiPulseOverlay.swift roam guards
+  // 4. macos/GemiPulseOverlay.swift roam & Command+R exit guards
   assert.ok(
-    swiftSrc.includes("actualDist < 0.08") && swiftSrc.includes("roamStallTicks >= 3"),
-    "Swift stepRoam must detect 2D stalls (actualDist < 0.08) and halt after 3 stalled ticks"
+    swiftSrc.includes("roamFloatOrigin") &&
+      swiftSrc.includes("roamAccumulatedCommandDist >= 2.2") &&
+      swiftSrc.includes("actualDist < 0.08") &&
+      swiftSrc.includes("roamStallTicks >= 3"),
+    "Swift stepRoam must use subpixel roamFloatOrigin accumulator and halt on real OS stalls (actualDist < 0.08, 3 ticks)"
+  );
+  assert.ok(
+    swiftSrc.includes("roamIgnoreHoverUntil") && swiftSrc.includes("__agyModalHandleExitShortcut"),
+    "Swift must grant hover-grace on roam toggle and route Command+R to __agyModalHandleExitShortcut"
   );
   assert.ok(
     /private func scheduleEdgePeekIdleTimer\(\)[\s\S]*?!roamEnabled/.test(swiftSrc),

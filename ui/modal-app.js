@@ -3854,8 +3854,32 @@
   els.refreshBrainBtn?.addEventListener('click', () => loadBrainStats(true));
   els.refreshDoctorBtn?.addEventListener('click', () => loadDoctorStats());
 
+  function handleExitShortcut() {
+    if (uiState.sessionDrillId) {
+      exitSessionDrill();
+      return true;
+    }
+    if (isStandaloneModalPopup) {
+      closeModal();
+      return true;
+    }
+    return false;
+  }
+  window.__agyModalHandleExitShortcut = handleExitShortcut;
+
   // Keyboard shortcuts (Shadow-DOM-safe isEditableKeyTarget)
   document.addEventListener('keydown', (ev) => {
+    const isCmdR = ev.metaKey && !ev.ctrlKey && !ev.altKey && !ev.shiftKey
+      && (ev.key === 'r' || ev.key === 'R' || ev.code === 'KeyR');
+    if (isCmdR) {
+      if (uiState.sessionDrillId || isStandaloneModalPopup) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        handleExitShortcut();
+      }
+      return;
+    }
+
     if (ev.key === 'Escape') {
       if (els.exportDropdown && !els.exportDropdown.classList.contains('hidden')) {
         closeExportDropdown();
@@ -3871,11 +3895,6 @@
         if (lastData) renderStepsTable(lastData);
         return;
       }
-      if (uiState.sessionDrillId) {
-        exitSessionDrill();
-        return;
-      }
-      if (isStandaloneModalPopup) closeModal();
       return;
     }
 
@@ -3893,7 +3912,7 @@
       switchStepsSub('list');
       setTimeout(() => els.stepSearchInput?.focus(), 20);
     }
-  });
+  }, true);
 
   window.addEventListener('agy:refresh', () => {
     loadAnalytics({ preserveScroll: true });

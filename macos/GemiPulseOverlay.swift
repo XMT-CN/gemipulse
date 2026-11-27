@@ -280,6 +280,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private var roamFacingDir: Int = 1
     private var roamStartOrigin: NSPoint = .zero
     private var roamTargetOrigin: NSPoint = .zero
+    private var roamFloatOrigin: NSPoint = .zero
+    private var roamLastAppliedOrigin: NSPoint = .zero
+    private var roamAccumulatedCommandDist: CGFloat = 0
+    private var roamIgnoreHoverUntil: TimeInterval = 0
     private var roamCruiseSpeed: CGFloat = 62.0
     private var roamLegDuration: TimeInterval = 4.0
     private var roamLegElapsed: TimeInterval = 0
@@ -318,6 +322,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         guard petPanel != nil else { return false }
         let mouse = NSEvent.mouseLocation
         return interactiveScreenRects().contains { $0.insetBy(dx: -2, dy: -2).contains(mouse) }
+    }
+
+    private var isRoamHoverPaused: Bool {
+        ProcessInfo.processInfo.systemUptime >= roamIgnoreHoverUntil && isPointerHoveringPet
     }
 
     private var canStartOrResumeRoam: Bool {
@@ -487,11 +495,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private func setupInputAndPowerObservers() {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self else { return event }
-            if event.keyCode == 53 {
-                if self.modalWindow.isVisible, self.modalWindow.isKeyWindow {
+            let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            let isCmdR = mods == .command
+                && (event.keyCode == 15 || event.charactersIgnoringModifiers?.lowercased() == "r")
+            if isCmdR, self.modalWindow.isVisible, self.modalWindow.isKeyWindow {
+                if self.isModalLoaded {
+                    self.modalWebView.evaluateJavaScript("window.__agyModalHandleExitShortcut?.()", completionHandler: nil)
+                } else {
                     self.hideModal()
-                    return nil
                 }
+                return nil
+            }
+            if event.keyCode == 53 {
                 if self.petPanel?.isPopoverExpanded == true {
                     self.collapsePetPopoverAtomically()
                     return nil
@@ -1114,9 +1129,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         modalWindow.backgroundColor = .clear
         modalWindow.hasShadow = true
         modalWindow.isMovable = false
-        modalWindow.onEscapePressed = { [weak self] in
-            self?.hideModal()
-        }
+        modalWindow.onEscapePressed = nil
 
         let config = WKWebViewConfiguration()
         config.userContentController.addUserScript(makeClipboardUserScript(bridgeName: "modalBridge"))
@@ -1321,6 +1334,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 syncWebViewEdgeLayout()
                 stopThrowPhysics(notifyLanded: true, impactSpeed: peakThrowImpactSpeed)
                 scheduleEdgePeekIdleTimer()
+                resumeRoamIfEligible(afterDelay: 1.2)
                 return
             }
 
@@ -2666,6 +2680,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         let changed = (roamEnabled != enabled)
         roamEnabled = enabled
         if enabled {
+            if let panel = petPanel, panel.isVisible {
+                isPetPanelOccluded = !panel.occlusionState.contains(.visible)
+            }
+            if changed {
+                // Grace window so clicking "桌面漫步" from the pet's right-click menu steps off immediately
+                roamIgnoreHoverUntil = ProcessInfo.processInfo.systemUptime + 2.5
+            }
             edgePeekIdleTimer?.invalidate()
             edgePeekIdleTimer = nil
             let shouldExitPeek = exitEdgePeekIfActive ?? changed
@@ -2674,11 +2695,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                     exitEdgePeek(animated: true)
                 }
             } else if changed || (roamTimer == nil && roamResumeTimer == nil) {
-                if !isPointerHoveringPet {
+                if !isRoamHoverPaused {
                     startRoamLeg()
+                } else {
+                    scheduleNextRoamLeg(afterDelay: 0.9, triggerPauseAction: false)
                 }
             }
         } else {
+            roamIgnoreHoverUntil = 0
             stopRoamTimers()
             if edgePeekEnabled && edgePeekSide == nil {
                 scheduleEdgePeekIdleTimer()
@@ -2700,7 +2724,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private func resumeRoamIfEligible(afterDelay delaySec: TimeInterval = 1.2) {
         guard canStartOrResumeRoam else { return }
         guard roamTimer == nil, roamResumeTimer == nil else { return }
-        guard !isPointerHoveringPet else { return }
+        guard !isRoamHoverPaused else { return }
         scheduleNextRoamLeg(afterDelay: delaySec, triggerPauseAction: false)
     }
 
@@ -2788,13 +2812,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         edgePeekIdleTimer?.invalidate()
         edgePeekIdleTimer = nil
         guard canStartOrResumeRoam else { return }
-        guard !isPointerHoveringPet else { return }
+        guard !isRoamHoverPaused else { return }
         guard roamTimer == nil else { return }
 
         let frame = petPanel.frame
         let sp = unshiftedSpriteRectInPanel(forSize: frame.size)
         let screen = preferredScreen(forPoint: NSPoint(x: frame.midX, y: frame.minY + sp.midY))
         roamStartOrigin = frame.origin
+        roamFloatOrigin = frame.origin
+        roamLastAppliedOrigin = frame.origin
+        roamAccumulatedCommandDist = 0
 
         if roamScope == "fullscreen", let vf = screen?.visibleFrame {
             let safeMinX = vf.minX - sp.minX + 14.0
@@ -2851,7 +2878,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         }
 
         roamLegElapsed = 0
-        roamCurrentSpeed = 0
+        roamCurrentSpeed = 24.0
         roamStallTicks = 0
         roamLastTickTime = ProcessInfo.processInfo.systemUptime
 
@@ -2928,10 +2955,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 petWebView.evaluateJavaScript("window.__agyNativeStageHover?.(\(flag))", completionHandler: nil)
             }
         }
-        let pointerHoveringPet = isPointerHoveringPet
+        let pointerHoveringPet = isRoamHoverPaused
 
         var frame = petPanel.frame
-        let oldOrigin = frame.origin
+        let prevFloatOrigin = roamFloatOrigin
         let sp = unshiftedSpriteRectInPanel(forSize: frame.size)
         let screen = preferredScreen(forPoint: NSPoint(x: frame.midX, y: frame.minY + sp.midY))
         guard let vf = screen?.visibleFrame else { return }
@@ -2948,10 +2975,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             return
         }
 
-        let rampDuration: TimeInterval = 0.35
+        let rampDuration: TimeInterval = 0.25
         let isFullscreen = (roamScope == "fullscreen")
-        let remX = roamTargetOrigin.x - oldOrigin.x
-        let remY = roamTargetOrigin.y - oldOrigin.y
+        let remX = roamTargetOrigin.x - prevFloatOrigin.x
+        let remY = roamTargetOrigin.y - prevFloatOrigin.y
         let remDist = hypot(remX, remY)
 
         let targetSpeed: CGFloat
@@ -2961,7 +2988,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         } else {
             roamLegElapsed += dt
             let remaining = max(0.0, roamLegDuration - roamLegElapsed)
-            let accelEase = smoothStep01(roamLegElapsed / rampDuration)
+            let accelEase = max(0.35, smoothStep01(roamLegElapsed / rampDuration))
             let timeDecelEase = smoothStep01(remaining / rampDuration)
             if isFullscreen {
                 let distDecelEase = max(0.18, smoothStep01(Double(remDist) / 48.0))
@@ -2999,6 +3026,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
         let desiredX: CGFloat
         let desiredY: CGFloat
+        let nextFloatOrigin: NSPoint
         var hitBoundary = false
 
         if isFullscreen {
@@ -3011,8 +3039,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             let ux = remX / remDist
             let uy = remY / remDist
             let stepMag = min(remDist, roamCurrentSpeed * CGFloat(dt))
-            desiredX = oldOrigin.x + ux * stepMag
-            desiredY = oldOrigin.y + uy * stepMag
+            desiredX = prevFloatOrigin.x + ux * stepMag
+            desiredY = prevFloatOrigin.y + uy * stepMag
 
             let clampedX = min(max(desiredX, minX), maxX)
             let clampedY = min(max(desiredY, minY), maxY)
@@ -3021,30 +3049,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 || (uy < -0.01 && desiredY <= minY)
                 || (uy > 0.01 && desiredY >= maxY) {
                 hitBoundary = true
-                frame.origin = NSPoint(x: clampedX, y: clampedY)
-            } else {
-                frame.origin = NSPoint(x: clampedX, y: clampedY)
             }
+            nextFloatOrigin = NSPoint(x: clampedX, y: clampedY)
         } else {
             let vx = roamDirection * roamCurrentSpeed
             let dx = vx * CGFloat(dt)
-            desiredX = oldOrigin.x + dx
+            desiredX = prevFloatOrigin.x + dx
             let targetY = minY
-            let rawNextY = abs(oldOrigin.y - targetY) > 1.5
-                ? oldOrigin.y + (targetY - oldOrigin.y) * CGFloat(1.0 - exp(-8.0 * dt))
+            let rawNextY = abs(prevFloatOrigin.y - targetY) > 1.5
+                ? prevFloatOrigin.y + (targetY - prevFloatOrigin.y) * CGFloat(1.0 - exp(-8.0 * dt))
                 : targetY
             desiredY = min(max(rawNextY, minY), maxY)
 
             if (roamDirection < 0 && desiredX <= minX) || (roamDirection > 0 && desiredX >= maxX) {
                 hitBoundary = true
-                frame.origin = NSPoint(x: roamDirection < 0 ? minX : maxX, y: desiredY)
+                nextFloatOrigin = NSPoint(x: roamDirection < 0 ? minX : maxX, y: desiredY)
             } else {
-                frame.origin = NSPoint(x: desiredX, y: desiredY)
+                nextFloatOrigin = NSPoint(x: desiredX, y: desiredY)
             }
         }
 
+        roamFloatOrigin = nextFloatOrigin
+        frame.origin = NSPoint(x: round(nextFloatOrigin.x), y: round(nextFloatOrigin.y))
+
         if hitBoundary {
             petPanel.setFrameOrigin(frame.origin)
+            roamLastAppliedOrigin = petPanel.frame.origin
+            roamFloatOrigin = roamLastAppliedOrigin
+            roamAccumulatedCommandDist = 0
             roamStallTicks = 0
             savePetOrigin()
             syncWebViewEdgeLayout()
@@ -3053,49 +3085,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             return
         }
 
-        let desiredDist = hypot(frame.origin.x - oldOrigin.x, frame.origin.y - oldOrigin.y)
+        let floatDx = nextFloatOrigin.x - prevFloatOrigin.x
+        let floatDy = nextFloatOrigin.y - prevFloatOrigin.y
+        let floatDist = hypot(floatDx, floatDy)
+        roamAccumulatedCommandDist += floatDist
+
         petPanel.setFrameOrigin(frame.origin)
         syncWebViewEdgeLayout()
 
         let newOrigin = petPanel.frame.origin
-        let actualDx = newOrigin.x - oldOrigin.x
-        let actualDy = newOrigin.y - oldOrigin.y
+        let actualDx = newOrigin.x - roamLastAppliedOrigin.x
+        let actualDy = newOrigin.y - roamLastAppliedOrigin.y
         let actualDist = hypot(actualDx, actualDy)
 
-        let commandedAndBlocked = (desiredDist >= 0.12 && actualDist < 0.08)
-        let cruisingAndStalled = (roamLegElapsed > rampDuration
-            && (!isFullscreen || remDist > 8.0)
-            && (roamLegDuration - roamLegElapsed) > rampDuration
-            && actualDist < 0.08)
-        if !pointerHoveringPet && (commandedAndBlocked || cruisingAndStalled) {
+        if actualDist >= 0.5 {
+            roamLastAppliedOrigin = newOrigin
+            roamAccumulatedCommandDist = 0
+            roamStallTicks = 0
+        } else if !pointerHoveringPet && roamAccumulatedCommandDist >= 2.2 && actualDist < 0.08 {
             roamStallTicks += 1
             if roamStallTicks >= 3 {
+                roamFloatOrigin = newOrigin
+                roamLastAppliedOrigin = newOrigin
+                roamAccumulatedCommandDist = 0
                 roamStallTicks = 0
                 savePetOrigin()
                 notifyStepStop()
                 scheduleNextRoamLeg(triggerPauseAction: false)
                 return
             }
-        } else {
-            roamStallTicks = 0
         }
 
         let dirInt = isFullscreen ? roamFacingDir : (roamDirection >= 0 ? 1 : -1)
         if isPetLoaded {
-            if actualDist > 0.05 {
+            if floatDist > 0.05 && roamStallTicks == 0 {
                 if dirInt != lastWalkNotifiedDir {
                     lastWalkNotifiedDir = dirInt
                     isNativeWalkActiveInJS = true
                     petWebView.evaluateJavaScript("window.__agyNativeWalk?.(\(dirInt))", completionHandler: nil)
                 }
                 isNativeWalkActiveInJS = true
-                let actualVx = CGFloat(dirInt) * (actualDist / CGFloat(dt))
+                let actualVx = CGFloat(dirInt) * (floatDist / CGFloat(dt))
                 let stepScript = String(
                     format: "window.__agyNativeStep?.(%.3f, %.2f, %d, %.3f)",
-                    Double(actualDx),
+                    Double(floatDx),
                     Double(actualVx),
                     dirInt,
-                    Double(actualDy)
+                    Double(floatDy)
                 )
                 petWebView.evaluateJavaScript(stepScript, completionHandler: nil)
             } else if isNativeWalkActiveInJS || lastWalkNotifiedDir != 0 {
