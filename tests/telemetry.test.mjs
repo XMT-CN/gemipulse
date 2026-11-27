@@ -5149,3 +5149,67 @@ test("v3.4.1: tiered-high 0.5x pricing, ultra5x 130/640 migration, weekly rollov
     fx.cleanup();
   }
 });
+
+test("v3.4.1+: Tab 2 date range shortcuts (3d, 15d, 90d/3m), adaptiveTrend labels, modal segmented controls & MCP schema enum", () => {
+  const nowMs = Date.parse("2026-11-27T02:30:00.000Z"); // 2026-11-27 10:30 Asia/Shanghai
+  const tz = "Asia/Shanghai";
+
+  const r3d = resolveDateRange("3d", { nowMs, timeZone: tz });
+  assert.deepEqual(r3d, { range: "3d", start: "2026-11-25", end: "2026-11-27" });
+
+  const r15d = resolveDateRange("15d", { nowMs, timeZone: tz });
+  assert.deepEqual(r15d, { range: "15d", start: "2026-11-13", end: "2026-11-27" });
+
+  const r90d = resolveDateRange("90d", { nowMs, timeZone: tz });
+  assert.deepEqual(r90d, { range: "90d", start: "2026-08-30", end: "2026-11-27" });
+
+  const r3mAlias = resolveDateRange("3m", { nowMs, timeZone: tz });
+  assert.deepEqual(r3mAlias, r90d);
+
+  const fx = createTempFixture();
+  try {
+    const snap = loadTelemetrySnapshot({
+      antigravityDir: fx.antigravityDir,
+      configDir: fx.configDir,
+      timeZone: tz,
+    });
+    const ov3d = computeAnalytics({ view: "overview", range: "3d" }, { snapshot: snap, nowMs, configDir: fx.configDir });
+    assert.equal(ov3d.adaptiveTrend.mode, "hourly");
+    assert.equal(ov3d.adaptiveTrend.buckets.length, 72);
+    assert.equal(ov3d.adaptiveTrend.granularityLabel, "3天分时");
+
+    const ov15d = computeAnalytics({ view: "overview", range: "15d" }, { snapshot: snap, nowMs, configDir: fx.configDir });
+    assert.equal(ov15d.adaptiveTrend.mode, "daily");
+    assert.equal(ov15d.adaptiveTrend.buckets.length, 15);
+    assert.equal(ov15d.adaptiveTrend.granularityLabel, "15天趋势");
+
+    const ov90d = computeAnalytics({ view: "overview", range: "90d" }, { snapshot: snap, nowMs, configDir: fx.configDir });
+    assert.equal(ov90d.adaptiveTrend.mode, "daily");
+    assert.equal(ov90d.adaptiveTrend.buckets.length, 90);
+    assert.equal(ov90d.adaptiveTrend.granularityLabel, "近 3 个月趋势");
+  } finally {
+    fx.cleanup();
+  }
+
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const modalHtml = fs.readFileSync(path.join(repoRoot, "ui", "modal.html"), "utf8");
+  for (const [val, lbl] of [
+    ["today", "今日"],
+    ["3d", "3天"],
+    ["7d", "7天"],
+    ["15d", "15天"],
+    ["30d", "30天"],
+    ["90d", "3个月"],
+    ["all", "全部"],
+    ["custom", "自定义"],
+  ]) {
+    assert.ok(
+      modalHtml.includes(`data-range="${val}">${lbl}</button>`),
+      `modal.html missing shortcut button ${val} (${lbl})`
+    );
+  }
+  assert.ok(modalHtml.includes('id="rangeSpanBadge"'));
+
+  const mcpServerSrc = fs.readFileSync(path.join(repoRoot, "plugin", "mcp", "server.mjs"), "utf8");
+  assert.ok(mcpServerSrc.includes('["today", "3d", "7d", "15d", "30d", "90d", "all", "custom"]'));
+});

@@ -30,7 +30,7 @@ const QUERY_PROPS = {
   view: { type: "string", enum: ["overview", "model", "session"], description: "视图模式：overview(总览)、model(单模型) 或 session(单会话上下文)" },
   model: { type: "string", description: "单模型视图的模型 ID，如 gemini-4-neon-xhigh" },
   session: { type: "string", description: "单会话视图的会话 ID" },
-  range: { type: "string", enum: ["today", "7d", "30d", "all", "custom"], description: "时间范围，默认 today" },
+  range: { type: "string", enum: ["today", "3d", "7d", "15d", "30d", "90d", "all", "custom"], description: "时间范围（today/3d/7d/15d/30d/90d/all/custom），默认 today" },
   from: { type: "string", description: "自定义起始日期 YYYY-MM-DD" },
   to: { type: "string", description: "自定义结束日期 YYYY-MM-DD" },
   day: { type: "string", description: "按单日筛选 YYYY-MM-DD" },

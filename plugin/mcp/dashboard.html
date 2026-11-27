@@ -1868,40 +1868,86 @@ html[data-theme="light"] .tree-sub-tag {
 }
 
 .range-bar {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--surface-pill);
+  border: 1px solid var(--border-soft);
+  max-width: 100%;
   flex-wrap: wrap;
 }
 
+.range-bar-sep {
+  width: 1px;
+  height: 12px;
+  margin: 0 2px;
+  background: var(--border-subtle);
+  flex-shrink: 0;
+}
+
 .range-pill {
-  height: 23px;
+  height: 21px;
   padding: 0 8px;
-  border-radius: 999px;
-  border: 1px solid var(--border-soft);
-  background: var(--surface-pill);
+  border-radius: 6px;
+  border: none;
+  background: transparent;
   color: var(--text-muted);
   font-size: 0.84em;
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
+  transition: background 120ms ease, color 120ms ease, box-shadow 120ms ease;
 }
 
 .range-pill:hover {
   color: var(--text-primary);
+  background: var(--surface-hover);
 }
 
 .range-pill.active {
   background: var(--indigo-fill);
-  border-color: rgba(99, 102, 241, 0.75);
   color: #ffffff;
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(79, 70, 229, 0.28);
+}
+
+.range-span-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 25px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border-soft);
+  background: var(--surface-pill);
+  color: var(--text-muted);
+  font-size: 0.8em;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.is-wide .range-span-badge {
+  margin-left: auto;
 }
 
 .custom-date-box {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 5px;
+  align-self: flex-start;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border-soft);
+  background: var(--surface-pill);
   flex-wrap: wrap;
+}
+
+.custom-date-label {
+  font-size: 0.8em;
+  color: var(--text-muted);
+  font-weight: 500;
+  white-space: nowrap;
 }
 
 .date-input {
@@ -6257,12 +6303,15 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
       <!-- Unified Compact Filter Bar -->
       <div class="analytics-filter-deck">
         <div class="analytics-filter-primary">
-          <div id="rangeBar" class="range-bar" aria-label="时间范围">
+          <div id="rangeBar" class="range-bar" role="group" aria-label="时间范围">
             <button class="range-pill active" type="button" data-range="today">今日</button>
+            <button class="range-pill" type="button" data-range="3d">3天</button>
             <button class="range-pill" type="button" data-range="7d">7天</button>
+            <button class="range-pill" type="button" data-range="15d">15天</button>
             <button class="range-pill" type="button" data-range="30d">30天</button>
-            <button class="range-pill" type="button" data-range="90d">90天</button>
+            <button class="range-pill" type="button" data-range="90d">3个月</button>
             <button class="range-pill" type="button" data-range="all">全部</button>
+            <span class="range-bar-sep" aria-hidden="true"></span>
             <button class="range-pill" type="button" data-range="custom">自定义</button>
           </div>
 
@@ -6279,9 +6328,12 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
               <button class="mini-seg-btn" type="button" data-source="cli">CLI</button>
             </div>
           </div>
+
+          <span id="rangeSpanBadge" class="range-span-badge tabular hidden" aria-label="当前统计日期区间"></span>
         </div>
 
         <div id="customDateBox" class="custom-date-box hidden">
+          <span class="custom-date-label">自定义区间</span>
           <input id="customFromInput" class="date-input" type="date" aria-label="开始日期" />
           <span class="cell-muted">~</span>
           <input id="customToInput" class="date-input" type="date" aria-label="结束日期" />
@@ -7346,9 +7398,14 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     });
 
     const colW = plotW / buckets.length;
-    const maxLabels = Math.max(4, Math.floor(plotW / 44));
+    const isMultiDayHourly = isHourly && buckets.length > 24;
+    const minLabelWidth = isMultiDayHourly ? 62 : 44;
+    const maxLabels = Math.max(4, Math.floor(plotW / minLabelWidth));
     const dense = buckets.length > maxLabels;
-    const labelStep = dense ? Math.max(1, Math.ceil(buckets.length / maxLabels)) : 1;
+    const rawStep = dense ? Math.max(1, Math.ceil(buckets.length / maxLabels)) : 1;
+    const labelStep = isMultiDayHourly
+      ? (rawStep <= 12 ? 12 : 24)
+      : rawStep;
 
     buckets.forEach((b, idx) => {
       const cx = padL + colW * idx + colW / 2;
@@ -7412,10 +7469,20 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
 
       const showX = !dense || idx === 0 || idx === buckets.length - 1 || (idx % labelStep === 0 && (buckets.length - 1 - idx) >= Math.max(2, Math.floor(labelStep / 2)));
       if (showX) {
+        const anchor = dense && idx === 0
+          ? 'start'
+          : dense && idx === buckets.length - 1
+            ? 'end'
+            : 'middle';
+        const labelX = anchor === 'start'
+          ? padL
+          : anchor === 'end'
+            ? (W - padR)
+            : cx;
         const xl = svgEl('text', {
-          x: cx.toFixed(1),
+          x: labelX.toFixed(1),
           y: H - 5,
-          'text-anchor': 'middle',
+          'text-anchor': anchor,
           fill: isSelected ? 'var(--text-primary)' : 'var(--text-muted)',
           'font-size': '10',
           'font-weight': isSelected ? '600' : '400',
@@ -11447,6 +11514,7 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     // Tab 2: Analytics (Plan B Compact Bento)
     rangeBar: document.getElementById('rangeBar'),
     rangePills: Array.from(document.querySelectorAll('.range-pill')),
+    rangeSpanBadge: document.getElementById('rangeSpanBadge'),
     customDateBox: document.getElementById('customDateBox'),
     customFromInput: document.getElementById('customFromInput'),
     customToInput: document.getElementById('customToInput'),
@@ -12515,16 +12583,36 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
   // =========================================================
   // TAB 2: ANALYTICS RENDERER (PLAN B: M1 + M2 + M3 + M4 + M5-7 + M8)
   // =========================================================
+  function formatRangeSpanText(dateRange) {
+    const start = dateRange?.start;
+    const end = dateRange?.end;
+    if (!start || !end) return '';
+    if (start === end) return start;
+    const sameYear = start.slice(0, 4) === end.slice(0, 4);
+    return sameYear ? `${start.slice(5)} ~ ${end.slice(5)}` : `${start} ~ ${end}`;
+  }
+
   function updateAnalyticsFilterControls(data) {
     for (const pill of els.rangePills) {
       pill.classList.toggle('active', pill.dataset.range === uiState.range);
     }
+    const todayMax = formatLocalYmd();
+    if (els.customFromInput) els.customFromInput.max = todayMax;
+    if (els.customToInput) els.customToInput.max = todayMax;
     els.customDateBox?.classList.toggle('hidden', uiState.range !== 'custom');
     if (uiState.from && els.customFromInput && els.customFromInput.value !== uiState.from) {
       els.customFromInput.value = uiState.from;
     }
     if (uiState.to && els.customToInput && els.customToInput.value !== uiState.to) {
       els.customToInput.value = uiState.to;
+    }
+    if (els.rangeSpanBadge) {
+      const spanText = formatRangeSpanText(data?.dateRange);
+      els.rangeSpanBadge.textContent = spanText;
+      els.rangeSpanBadge.title = data?.dateRange?.start && data?.dateRange?.end
+        ? `统计区间：${data.dateRange.start} ~ ${data.dateRange.end}`
+        : '';
+      els.rangeSpanBadge.classList.toggle('hidden', !spanText);
     }
 
     if (els.poolFilterSeg) {
@@ -14631,9 +14719,10 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
       uiState.day = '';
       uiState.activeMonth = '';
       if (next === 'custom') {
-        const today = lastData?.dateRange?.end || formatLocalYmd();
-        if (!uiState.from) uiState.from = els.customFromInput?.value || today;
-        if (!uiState.to) uiState.to = els.customToInput?.value || today;
+        const curStart = lastData?.dateRange?.start || formatLocalYmd();
+        const curEnd = lastData?.dateRange?.end || curStart;
+        if (!uiState.from) uiState.from = els.customFromInput?.value || curStart;
+        if (!uiState.to) uiState.to = els.customToInput?.value || curEnd;
       }
       updateAnalyticsFilterControls(lastData);
       loadAnalytics();
@@ -14643,8 +14732,15 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
   const onCustomDate = () => {
     uiState.day = '';
     uiState.activeMonth = '';
-    uiState.from = els.customFromInput?.value || '';
-    uiState.to = els.customToInput?.value || '';
+    let fromVal = els.customFromInput?.value || '';
+    let toVal = els.customToInput?.value || '';
+    if (fromVal && toVal && fromVal > toVal) {
+      [fromVal, toVal] = [toVal, fromVal];
+      if (els.customFromInput) els.customFromInput.value = fromVal;
+      if (els.customToInput) els.customToInput.value = toVal;
+    }
+    uiState.from = fromVal;
+    uiState.to = toVal;
     if (uiState.range === 'custom' && uiState.from && uiState.to) loadAnalytics();
   };
   els.customFromInput?.addEventListener('change', onCustomDate);

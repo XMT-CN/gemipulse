@@ -1861,40 +1861,86 @@ html[data-theme="light"] .tree-sub-tag {
 }
 
 .range-bar {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--surface-pill);
+  border: 1px solid var(--border-soft);
+  max-width: 100%;
   flex-wrap: wrap;
 }
 
+.range-bar-sep {
+  width: 1px;
+  height: 12px;
+  margin: 0 2px;
+  background: var(--border-subtle);
+  flex-shrink: 0;
+}
+
 .range-pill {
-  height: 23px;
+  height: 21px;
   padding: 0 8px;
-  border-radius: 999px;
-  border: 1px solid var(--border-soft);
-  background: var(--surface-pill);
+  border-radius: 6px;
+  border: none;
+  background: transparent;
   color: var(--text-muted);
   font-size: 0.84em;
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
+  transition: background 120ms ease, color 120ms ease, box-shadow 120ms ease;
 }
 
 .range-pill:hover {
   color: var(--text-primary);
+  background: var(--surface-hover);
 }
 
 .range-pill.active {
   background: var(--indigo-fill);
-  border-color: rgba(99, 102, 241, 0.75);
   color: #ffffff;
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(79, 70, 229, 0.28);
+}
+
+.range-span-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 25px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border-soft);
+  background: var(--surface-pill);
+  color: var(--text-muted);
+  font-size: 0.8em;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.is-wide .range-span-badge {
+  margin-left: auto;
 }
 
 .custom-date-box {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 5px;
+  align-self: flex-start;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border-soft);
+  background: var(--surface-pill);
   flex-wrap: wrap;
+}
+
+.custom-date-label {
+  font-size: 0.8em;
+  color: var(--text-muted);
+  font-weight: 500;
+  white-space: nowrap;
 }
 
 .date-input {

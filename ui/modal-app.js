@@ -301,6 +301,7 @@
     // Tab 2: Analytics (Plan B Compact Bento)
     rangeBar: document.getElementById('rangeBar'),
     rangePills: Array.from(document.querySelectorAll('.range-pill')),
+    rangeSpanBadge: document.getElementById('rangeSpanBadge'),
     customDateBox: document.getElementById('customDateBox'),
     customFromInput: document.getElementById('customFromInput'),
     customToInput: document.getElementById('customToInput'),
@@ -1369,16 +1370,36 @@
   // =========================================================
   // TAB 2: ANALYTICS RENDERER (PLAN B: M1 + M2 + M3 + M4 + M5-7 + M8)
   // =========================================================
+  function formatRangeSpanText(dateRange) {
+    const start = dateRange?.start;
+    const end = dateRange?.end;
+    if (!start || !end) return '';
+    if (start === end) return start;
+    const sameYear = start.slice(0, 4) === end.slice(0, 4);
+    return sameYear ? `${start.slice(5)} ~ ${end.slice(5)}` : `${start} ~ ${end}`;
+  }
+
   function updateAnalyticsFilterControls(data) {
     for (const pill of els.rangePills) {
       pill.classList.toggle('active', pill.dataset.range === uiState.range);
     }
+    const todayMax = formatLocalYmd();
+    if (els.customFromInput) els.customFromInput.max = todayMax;
+    if (els.customToInput) els.customToInput.max = todayMax;
     els.customDateBox?.classList.toggle('hidden', uiState.range !== 'custom');
     if (uiState.from && els.customFromInput && els.customFromInput.value !== uiState.from) {
       els.customFromInput.value = uiState.from;
     }
     if (uiState.to && els.customToInput && els.customToInput.value !== uiState.to) {
       els.customToInput.value = uiState.to;
+    }
+    if (els.rangeSpanBadge) {
+      const spanText = formatRangeSpanText(data?.dateRange);
+      els.rangeSpanBadge.textContent = spanText;
+      els.rangeSpanBadge.title = data?.dateRange?.start && data?.dateRange?.end
+        ? `统计区间：${data.dateRange.start} ~ ${data.dateRange.end}`
+        : '';
+      els.rangeSpanBadge.classList.toggle('hidden', !spanText);
     }
 
     if (els.poolFilterSeg) {
@@ -3485,9 +3506,10 @@
       uiState.day = '';
       uiState.activeMonth = '';
       if (next === 'custom') {
-        const today = lastData?.dateRange?.end || formatLocalYmd();
-        if (!uiState.from) uiState.from = els.customFromInput?.value || today;
-        if (!uiState.to) uiState.to = els.customToInput?.value || today;
+        const curStart = lastData?.dateRange?.start || formatLocalYmd();
+        const curEnd = lastData?.dateRange?.end || curStart;
+        if (!uiState.from) uiState.from = els.customFromInput?.value || curStart;
+        if (!uiState.to) uiState.to = els.customToInput?.value || curEnd;
       }
       updateAnalyticsFilterControls(lastData);
       loadAnalytics();
@@ -3497,8 +3519,15 @@
   const onCustomDate = () => {
     uiState.day = '';
     uiState.activeMonth = '';
-    uiState.from = els.customFromInput?.value || '';
-    uiState.to = els.customToInput?.value || '';
+    let fromVal = els.customFromInput?.value || '';
+    let toVal = els.customToInput?.value || '';
+    if (fromVal && toVal && fromVal > toVal) {
+      [fromVal, toVal] = [toVal, fromVal];
+      if (els.customFromInput) els.customFromInput.value = fromVal;
+      if (els.customToInput) els.customToInput.value = toVal;
+    }
+    uiState.from = fromVal;
+    uiState.to = toVal;
     if (uiState.range === 'custom' && uiState.from && uiState.to) loadAnalytics();
   };
   els.customFromInput?.addEventListener('change', onCustomDate);

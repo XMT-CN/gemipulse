@@ -209,15 +209,22 @@ export function resolveDateRange(range = "today", options = {}) {
   const timeZone = options.timeZone || getDefaultTimeZone();
   const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
   const today = formatLocalDate(nowMs, timeZone);
-  const normalizedRange = ["today", "7d", "30d", "90d", "all", "custom"].includes(range)
-    ? range
+  const rawRange = range === "3m" ? "90d" : range;
+  const normalizedRange = ["today", "3d", "7d", "15d", "30d", "90d", "all", "custom"].includes(rawRange)
+    ? rawRange
     : "today";
 
   if (normalizedRange === "today") {
     return { range: "today", start: today, end: today };
   }
+  if (normalizedRange === "3d") {
+    return { range: "3d", start: addCalendarDays(today, -2), end: today };
+  }
   if (normalizedRange === "7d") {
     return { range: "7d", start: addCalendarDays(today, -6), end: today };
+  }
+  if (normalizedRange === "15d") {
+    return { range: "15d", start: addCalendarDays(today, -14), end: today };
   }
   if (normalizedRange === "30d") {
     return { range: "30d", start: addCalendarDays(today, -29), end: today };
@@ -2178,7 +2185,7 @@ function buildAdaptiveTrend(filteredTurns, allTurns, dateRange, todayStr, timeZo
     }
     return {
       mode: "daily",
-      granularityLabel: `${finalized.length}天趋势`,
+      granularityLabel: dateRange.range === "90d" ? "近 3 个月趋势" : `${finalized.length}天趋势`,
       buckets: finalized,
       peakIndex,
       streakDays,

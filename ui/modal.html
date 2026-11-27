@@ -158,12 +158,15 @@
       <!-- Unified Compact Filter Bar -->
       <div class="analytics-filter-deck">
         <div class="analytics-filter-primary">
-          <div id="rangeBar" class="range-bar" aria-label="时间范围">
+          <div id="rangeBar" class="range-bar" role="group" aria-label="时间范围">
             <button class="range-pill active" type="button" data-range="today">今日</button>
+            <button class="range-pill" type="button" data-range="3d">3天</button>
             <button class="range-pill" type="button" data-range="7d">7天</button>
+            <button class="range-pill" type="button" data-range="15d">15天</button>
             <button class="range-pill" type="button" data-range="30d">30天</button>
-            <button class="range-pill" type="button" data-range="90d">90天</button>
+            <button class="range-pill" type="button" data-range="90d">3个月</button>
             <button class="range-pill" type="button" data-range="all">全部</button>
+            <span class="range-bar-sep" aria-hidden="true"></span>
             <button class="range-pill" type="button" data-range="custom">自定义</button>
           </div>
 
@@ -180,9 +183,12 @@
               <button class="mini-seg-btn" type="button" data-source="cli">CLI</button>
             </div>
           </div>
+
+          <span id="rangeSpanBadge" class="range-span-badge tabular hidden" aria-label="当前统计日期区间"></span>
         </div>
 
         <div id="customDateBox" class="custom-date-box hidden">
+          <span class="custom-date-label">自定义区间</span>
           <input id="customFromInput" class="date-input" type="date" aria-label="开始日期" />
           <span class="cell-muted">~</span>
           <input id="customToInput" class="date-input" type="date" aria-label="结束日期" />

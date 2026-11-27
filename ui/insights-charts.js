@@ -493,9 +493,14 @@
     });
 
     const colW = plotW / buckets.length;
-    const maxLabels = Math.max(4, Math.floor(plotW / 44));
+    const isMultiDayHourly = isHourly && buckets.length > 24;
+    const minLabelWidth = isMultiDayHourly ? 62 : 44;
+    const maxLabels = Math.max(4, Math.floor(plotW / minLabelWidth));
     const dense = buckets.length > maxLabels;
-    const labelStep = dense ? Math.max(1, Math.ceil(buckets.length / maxLabels)) : 1;
+    const rawStep = dense ? Math.max(1, Math.ceil(buckets.length / maxLabels)) : 1;
+    const labelStep = isMultiDayHourly
+      ? (rawStep <= 12 ? 12 : 24)
+      : rawStep;
 
     buckets.forEach((b, idx) => {
       const cx = padL + colW * idx + colW / 2;
@@ -559,10 +564,20 @@
 
       const showX = !dense || idx === 0 || idx === buckets.length - 1 || (idx % labelStep === 0 && (buckets.length - 1 - idx) >= Math.max(2, Math.floor(labelStep / 2)));
       if (showX) {
+        const anchor = dense && idx === 0
+          ? 'start'
+          : dense && idx === buckets.length - 1
+            ? 'end'
+            : 'middle';
+        const labelX = anchor === 'start'
+          ? padL
+          : anchor === 'end'
+            ? (W - padR)
+            : cx;
         const xl = svgEl('text', {
-          x: cx.toFixed(1),
+          x: labelX.toFixed(1),
           y: H - 5,
-          'text-anchor': 'middle',
+          'text-anchor': anchor,
           fill: isSelected ? 'var(--text-primary)' : 'var(--text-muted)',
           'font-size': '10',
           'font-weight': isSelected ? '600' : '400',
