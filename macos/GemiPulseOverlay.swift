@@ -856,6 +856,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         struct OcrItem {
             let text: String
             let minX: CGFloat
+            let maxX: CGFloat
             let midY: CGFloat
         }
         var items: [OcrItem] = []
@@ -864,8 +865,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             guard let cand = obs.topCandidates(1).first else { continue }
             let trimmed = cand.string.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty { continue }
+            // Drop per-item GemiPulse popover noise before row-merging so neighboring columns stay intact
+            if trimmed.contains("GemiPulse") || trimmed.contains("已校准") || trimmed.contains("本地估算")
+                || trimmed.contains("定制星灵") || trimmed.contains("打开 GemiPulse") {
+                continue
+            }
             let box = obs.boundingBox
-            items.append(OcrItem(text: trimmed, minX: box.minX, midY: box.midY))
+            items.append(OcrItem(text: trimmed, minX: box.minX, maxX: box.maxX, midY: box.midY))
+        }
+        if items.isEmpty { return nil }
+
+        // If this is a wide/full-screen screenshot, isolate the official View Usage popup column
+        // using high-confidence anchor tokens ("Weekly limit", "5h limit", "% left", "Resets in").
+        var anchorMinX: CGFloat = 1.0
+        var anchorMaxX: CGFloat = 0.0
+        var anchorMinY: CGFloat = 1.0
+        var anchorMaxY: CGFloat = 0.0
+        var anchorCount = 0
+        for it in items {
+            let lower = it.text.lowercased()
+            let isCardAnchor =
+                lower.contains("weekly limit") ||
+                lower.contains("5h limit") ||
+                lower.contains("resets in") ||
+                it.text.range(of: #"\d+(?:\.\d+)?\s*%\s*(?:left|remaining|used|剩余|可用)"#, options: [.regularExpression, .caseInsensitive]) != nil
+            if isCardAnchor {
+                anchorMinX = min(anchorMinX, it.minX)
+                anchorMaxX = max(anchorMaxX, it.maxX)
+                anchorMinY = min(anchorMinY, it.midY)
+                anchorMaxY = max(anchorMaxY, it.midY)
+                anchorCount += 1
+            }
+        }
+        if anchorCount >= 2 && anchorMaxX > anchorMinX {
+            let padLeft: CGFloat = 0.04
+            let padRight: CGFloat = 0.06
+            let padBottom: CGFloat = 0.05
+            let padTop: CGFloat = 0.16 // include "Usage" & "Gemini Models" headers above first limit row
+            items = items.filter { it in
+                it.minX >= (anchorMinX - padLeft) &&
+                it.maxX <= (anchorMaxX + padRight) &&
+                it.midY >= (anchorMinY - padBottom) &&
+                it.midY <= (anchorMaxY + padTop)
+            }
         }
         if items.isEmpty { return nil }
 
@@ -890,10 +932,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             let sortedRow = row.sorted { $0.minX < $1.minX }
             let joined = sortedRow.map(\.text).joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
             if joined.isEmpty { continue }
-            // Skip GemiPulse's own popover lines if the user captured a wider screenshot containing both UIs
-            if joined.contains("GemiPulse") || joined.contains("已校准") || joined.contains("定制星灵") || joined.contains("打开 GemiPulse") {
-                continue
-            }
             if joined.caseInsensitiveCompare("Usage") == .orderedSame {
                 sawUsageSection = true
                 lines.removeAll()
