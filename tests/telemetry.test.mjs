@@ -84,6 +84,7 @@ import {
   clearTelemetryCache,
   computeAnalytics,
   computePetState,
+  flushTelemetryParseCache,
   formatDisplayTime,
   formatLocalDate,
   importSettingsBackup,
@@ -5361,4 +5362,111 @@ test("v3.4.2 (L4 + L1): calibration_history.jsonl ledger, EWLS online learning, 
 
   const petHtml = fs.readFileSync(path.join(repoRoot, "ui", "pet.html"), "utf8");
   assert.ok(petHtml.includes('id="pillSyncHint"'));
+});
+
+test("v3.4.3: performance optimizations — LOESS scatter compaction, snapshot fingerprint cache, disk parse cache, tabScope & MCP guards", () => {
+  // 1. computeMultiModelLoess downsamples large scatter arrays while preserving exact count & p98Y
+  const turns = Array.from({ length: 1200 }, (_, i) => ({
+    model: "gemini-4-hydrogen-high",
+    inputTokens: 5_000 + i * 120,
+    cacheReadTokens: 10_000 + i * 240,
+    outputTokens: 600,
+    ttftSec: i === 1199 ? 95.0 : 0.8 + (i % 40) * 0.05,
+    streamingSec: 3.0 + (i % 20) * 0.2,
+    costUsd: 0.01 + i * 0.0002,
+    priced: true,
+  }));
+  const multi = computeMultiModelLoess(turns);
+  const m = multi.metrics.ttftVsContext.models[0];
+  assert.equal(m.count, 1200);
+  assert.ok(m.points.length <= 180, `Expected <= 180 scatter points, got ${m.points.length}`);
+  assert.equal(m.curve.length, 56);
+  assert.ok(Number.isFinite(m.p98Y) && m.p98Y > 0 && m.p98Y < 10, `p98Y should ignore 95s outlier: ${m.p98Y}`);
+  assert.equal(m.rawMaxY, 95);
+
+  // 2. Snapshot fingerprint cache, tabScope payload pruning, and persistent disk parse cache hydration
+  const fx = createTempFixture();
+  try {
+    clearTelemetryCache();
+    const convId = "99999999-9999-4999-8999-999999999991";
+    const logDir = path.join(fx.brainDir, convId, ".system_generated", "logs");
+    fs.mkdirSync(logDir, { recursive: true });
+    const logPath = path.join(logDir, "transcript.jsonl");
+    const line1 = JSON.stringify({
+      type: "PLANNER_RESPONSE",
+      step_index: 1,
+      created_at: "2026-11-28T04:00:00.000Z",
+      model: "gemini-4-hydrogen-high",
+      input_tokens: 1000,
+      cache_read_tokens: 5000,
+      output_tokens: 200,
+      content: "hello",
+    });
+    fs.writeFileSync(logPath, `${line1}\n`, "utf8");
+
+    const snap1 = loadTelemetrySnapshot({ antigravityDir: fx.antigravityDir, configDir: fx.configDir });
+    const snap2 = loadTelemetrySnapshot({ antigravityDir: fx.antigravityDir, configDir: fx.configDir });
+    assert.strictEqual(snap1, snap2, "Unchanged disk should return cached snapshot reference");
+    assert.equal(snap1.allTurns.length, 1);
+
+    // Compute overview twice for same range -> memoized LOESS, stepDetails & monthly series
+    const an1 = computeAnalytics({ range: "all" }, { snapshot: snap1 });
+    const an2 = computeAnalytics({ range: "all" }, { snapshot: snap1 });
+    assert.strictEqual(an1.loess, an2.loess);
+    assert.strictEqual(an1.stepDetails, an2.stepDetails);
+    assert.strictEqual(an1.monthlyModelSeries, an2.monthlyModelSeries);
+
+    // tabScope=analytics omits heavy Tab 3 fields while keeping stepDetailsTotal
+    const anTab2 = computeAnalytics({ range: "all", tabScope: "analytics" }, { snapshot: snap1 });
+    assert.equal(anTab2._tabScope, "analytics");
+    assert.equal(anTab2.stepDetails, null);
+    assert.equal(anTab2.loess, null);
+    assert.equal(anTab2.stepDetailsTotal, 1);
+    assert.equal(anTab2.kpi.totalTurns, 1);
+
+    const anSteps = computeAnalytics({ range: "all", tabScope: "steps" }, { snapshot: snap1 });
+    assert.ok(Array.isArray(anSteps.stepDetails) && anSteps.stepDetails.length === 1);
+    assert.equal(anSteps.loess, null);
+
+    const anLoess = computeAnalytics({ range: "all", tabScope: "loess" }, { snapshot: snap1 });
+    assert.equal(anLoess.stepDetails, null);
+    assert.ok(anLoess.loess && anLoess.loess.metrics);
+
+    // Disk parse cache flush + cold RAM reset + hydrate + detect file append immediately
+    const flushed = flushTelemetryParseCache(fx.configDir, fx.antigravityDir);
+    assert.equal(flushed, true);
+    clearTelemetryCache();
+    const snapHydrated = loadTelemetrySnapshot({ antigravityDir: fx.antigravityDir, configDir: fx.configDir });
+    assert.equal(snapHydrated.allTurns.length, 1);
+
+    // Appending a turn invalidates disk/RAM snapshot fingerprint automatically
+    const line2 = JSON.stringify({
+      type: "PLANNER_RESPONSE",
+      step_index: 2,
+      created_at: "2026-11-28T04:05:00.000Z",
+      model: "gemini-4-hydrogen-high",
+      input_tokens: 1500,
+      cache_read_tokens: 6000,
+      output_tokens: 300,
+      content: "world",
+    });
+    fs.appendFileSync(logPath, `${line2}\n`, "utf8");
+    const snap3 = loadTelemetrySnapshot({ antigravityDir: fx.antigravityDir, configDir: fx.configDir });
+    assert.notStrictEqual(snap3, snapHydrated, "Disk write must rebuild snapshot immediately");
+    assert.equal(snap3.allTurns.length, 2);
+  } finally {
+    clearTelemetryCache();
+    fx.cleanup();
+  }
+
+  // 3. Static guards: MCP worker never nukes all SQLite caches on normal refresh, and bridge uses soft-refresh + coalescing
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const workerSrc = fs.readFileSync(path.join(repoRoot, "plugin", "mcp", "mcp-worker.mjs"), "utf8");
+  assert.ok(workerSrc.includes("refreshTelemetryCache()"), "mcp-worker should use incremental refreshTelemetryCache");
+  assert.ok(!workerSrc.includes("if (args.refresh === true) clearTelemetryCache()"), "mcp-worker must not nuke all caches on refresh");
+
+  const bundleSrc = fs.readFileSync(path.join(repoRoot, "plugin", "mcp", "app-bundle-builder.mjs"), "utf8");
+  assert.ok(bundleSrc.includes("callAnalyticsCoalesced"), "MCP bridge should coalesce rapid analytics switches");
+  assert.ok(bundleSrc.includes("__agySoftRefresh"), "MCP bridge 30s timer should soft-refresh without nuking caches");
+  assert.ok(!bundleSrc.includes("refreshBtn.click()"), "MCP bridge must not click #refreshBtn every 30s");
 });

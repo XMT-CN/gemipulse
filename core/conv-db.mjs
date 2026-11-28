@@ -25,11 +25,44 @@ const STEP_TIME_WANT = new Set([1, 6, 7, 8, 32]);
 const MIN_VALID_MS = Date.UTC(2020, 0, 1);
 const MAX_VALID_MS = Date.UTC(2100, 0, 1);
 
-const MAX_CACHE_SIZE = 1024;
+const MAX_CACHE_SIZE = 4096;
 const convDbCache = new Map();
+const diskHydratedConvDb = new Map();
 const dbStatusByPath = new Map();
 let lastDbError = null;
 let lastCacheDate = getLocalYmd();
+let convDbRevision = 1;
+
+export function getConvDbRevision() {
+  return convDbRevision;
+}
+
+export function hydrateConvDbCacheEntries(entriesMap) {
+  if (!entriesMap || typeof entriesMap !== "object") return 0;
+  let count = 0;
+  for (const [dbPath, rec] of Object.entries(entriesMap)) {
+    if (!dbPath || !rec || typeof rec.sig !== "string" || !rec.data || !Array.isArray(rec.data.calls)) {
+      continue;
+    }
+    if (!convDbCache.has(dbPath)) {
+      diskHydratedConvDb.set(dbPath, { sig: rec.sig, data: rec.data });
+      count += 1;
+    }
+  }
+  return count;
+}
+
+export function exportConvDbCacheEntries(antigravityDir = DEFAULT_ANTIGRAVITY_DIR) {
+  const convPrefix = path.resolve(path.join(antigravityDir, "conversations")) + path.sep;
+  const out = {};
+  for (const [dbPath, rec] of convDbCache.entries()) {
+    const resolved = path.resolve(dbPath);
+    if (!resolved.startsWith(convPrefix)) continue;
+    if (!rec || typeof rec.sig !== "string" || !rec.data) continue;
+    out[dbPath] = { sig: rec.sig, data: rec.data };
+  }
+  return out;
+}
 
 export function getLocalYmd(nowMs = Date.now()) {
   const dt = new Date(nowMs);
@@ -49,20 +82,27 @@ function statSafe(targetPath) {
 
 export function clearConvDbCache() {
   convDbCache.clear();
+  diskHydratedConvDb.clear();
   dbStatusByPath.clear();
   lastDbError = null;
   lastCacheDate = getLocalYmd();
+  convDbRevision += 1;
 }
 
 /**
  * Prune deleted DB paths from convDbCache while keeping valid (size, mtimeMs) entries warm.
  */
 export function pruneConvDbCache() {
+  let deleted = false;
   for (const dbPath of [...convDbCache.keys()]) {
     if (!statSafe(dbPath)) {
       convDbCache.delete(dbPath);
       dbStatusByPath.delete(dbPath);
+      deleted = true;
     }
+  }
+  if (deleted) {
+    convDbRevision += 1;
   }
 }
 
@@ -85,7 +125,10 @@ export function getConvDbHealth() {
   };
 }
 
-function setLruCache(key, value) {
+function setLruCache(key, value, isHit = false) {
+  if (isHit && convDbCache.size < MAX_CACHE_SIZE) {
+    return;
+  }
   if (convDbCache.has(key)) {
     convDbCache.delete(key);
   }
@@ -93,6 +136,7 @@ function setLruCache(key, value) {
   if (convDbCache.size > MAX_CACHE_SIZE) {
     const oldestKey = convDbCache.keys().next().value;
     convDbCache.delete(oldestKey);
+    convDbRevision += 1;
   }
 }
 
@@ -719,19 +763,22 @@ function isRetryableSqliteOpenOrLockError(err) {
   );
 }
 
-function readConvDbEntry(dbPath) {
+function readConvDbEntry(dbPath, todayOverride = null) {
   if (typeof dbPath !== "string" || !dbPath.trim()) return null;
   const st = statSafe(dbPath);
   if (!st || !st.isFile()) return null;
 
-  const today = getLocalYmd();
+  const today = todayOverride || getLocalYmd();
   if (today !== lastCacheDate) {
+    let evicted = false;
     for (const [k, v] of convDbCache.entries()) {
       if (v?.cachedDate !== today) {
         convDbCache.delete(k);
+        evicted = true;
       }
     }
     lastCacheDate = today;
+    if (evicted) convDbRevision += 1;
   }
 
   const fallbackMtimeMs = Math.round(st.mtimeMs || Date.now());
@@ -750,11 +797,30 @@ function readConvDbEntry(dbPath) {
   const sig = `${birthtimeMs}:${st.mtimeMs}:${st.size}:${walMtimeMs}:${walSize}`;
   const cached = convDbCache.get(dbPath);
   if (cached && cached.sig === sig && cached.cachedDate === today) {
-    setLruCache(dbPath, cached);
+    setLruCache(dbPath, cached, true);
     return cached.data;
+  }
+  if (!cached) {
+    const diskRec = diskHydratedConvDb.get(dbPath);
+    if (diskRec) {
+      diskHydratedConvDb.delete(dbPath);
+      if (diskRec.sig === sig && diskRec.data) {
+        dbStatusByPath.set(dbPath, "normal");
+        setLruCache(dbPath, {
+          sig,
+          cachedDate: today,
+          openMode: "normal",
+          acc: null,
+          data: diskRec.data,
+        });
+        convDbRevision += 1;
+        return diskRec.data;
+      }
+    }
   }
   if (cached && cached.cachedDate !== today) {
     convDbCache.delete(dbPath);
+    convDbRevision += 1;
   }
 
   const fileUriBase = pathToFileURL(path.resolve(dbPath)).href;
@@ -826,6 +892,7 @@ function readConvDbEntry(dbPath) {
   };
 
   setLruCache(dbPath, { sig, cachedDate: today, openMode, acc: result.acc, data: entry });
+  convDbRevision += 1;
   return entry;
 }
 
@@ -851,6 +918,7 @@ export function loadAllConvDbEntries(antigravityDir = DEFAULT_ANTIGRAVITY_DIR) {
     return result;
   }
 
+  const today = getLocalYmd();
   for (const entry of entries) {
     if (!entry.isFile() || !entry.name.endsWith(".db") || entry.name.startsWith(".")) {
       continue;
@@ -858,7 +926,7 @@ export function loadAllConvDbEntries(antigravityDir = DEFAULT_ANTIGRAVITY_DIR) {
     const convId = entry.name.slice(0, -3);
     if (!convId) continue;
     const dbPath = path.join(convDir, entry.name);
-    const parsed = readConvDbEntry(dbPath);
+    const parsed = readConvDbEntry(dbPath, today);
     if (parsed) {
       result.set(convId, parsed);
     }

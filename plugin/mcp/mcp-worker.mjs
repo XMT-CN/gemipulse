@@ -16,6 +16,7 @@ const [
     DEFAULT_ANTIGRAVITY_DIR,
     importSettingsBackup,
     loadTelemetrySnapshot,
+    refreshTelemetryCache,
   },
   { calibrateQuota, computeQuotaPools, loadQuotaConfig, parseOfficialUsageText },
   {
@@ -57,9 +58,60 @@ function formatPoolSummary(p) {
   return `${p.name}(${p.sourceMode || "calibrated"}): 5h余${fhPct ?? "--"}% / 周余${wkPct ?? "--"}%`;
 }
 
+let workerSnapshotMemo = null;
+let workerPoolsMemo = null;
+
+function invalidateWorkerMemo() {
+  workerSnapshotMemo = null;
+  workerPoolsMemo = null;
+}
+
+function getWorkerSnapshot(nowMs, force = false) {
+  const wallNow = Date.now();
+  if (
+    !force &&
+    workerSnapshotMemo &&
+    Math.abs(nowMs - workerSnapshotMemo.nowMs) < 1200 &&
+    wallNow - workerSnapshotMemo.wallMs < 1200
+  ) {
+    return workerSnapshotMemo.snapshot;
+  }
+  const snapshot = loadTelemetrySnapshot({ antigravityDir, configDir, nowMs });
+  workerSnapshotMemo = { wallMs: wallNow, nowMs, snapshot };
+  return snapshot;
+}
+
+function getWorkerPools(snapshot, nowMs, force = false) {
+  const wallNow = Date.now();
+  if (
+    !force &&
+    workerPoolsMemo &&
+    workerPoolsMemo.snapshotRev === snapshot._rev &&
+    Math.abs(nowMs - workerPoolsMemo.nowMs) < 1200 &&
+    wallNow - workerPoolsMemo.wallMs < 1200
+  ) {
+    return workerPoolsMemo.pools;
+  }
+  const pools = computeQuotaPools(snapshot.allTurns, { configDir, nowMs });
+  workerPoolsMemo = { snapshotRev: snapshot._rev, wallMs: wallNow, nowMs, pools };
+  return pools;
+}
+
 function trimPayloadIfNeeded(data) {
   if (Buffer.byteLength(JSON.stringify(data), "utf8") <= MAX_BYTES) return data;
   const clone = structuredClone(data);
+  if (clone.loess?.metrics && typeof clone.loess.metrics === "object") {
+    for (const block of Object.values(clone.loess.metrics)) {
+      if (!Array.isArray(block?.models)) continue;
+      for (const m of block.models) {
+        if (Array.isArray(m?.points) && m.points.length > 120) {
+          const stride = Math.max(1, Math.ceil(m.points.length / 120));
+          m.points = m.points.filter((_, idx) => idx % stride === 0).slice(0, 120);
+        }
+      }
+    }
+  }
+  if (Buffer.byteLength(JSON.stringify(clone), "utf8") <= MAX_BYTES) return clone;
   if (Array.isArray(clone.insights?.sessionCards)) {
     clone.insights.sessionCards = clone.insights.sessionCards.slice(0, 60).map((c) => {
       if (!c || typeof c !== "object") return c;
@@ -95,10 +147,14 @@ function trimPayloadIfNeeded(data) {
 }
 
 function runAnalytics(args = {}) {
-  if (args.refresh === true) clearTelemetryCache();
+  const isRefresh = args.refresh === true;
+  if (isRefresh) {
+    refreshTelemetryCache();
+    invalidateWorkerMemo();
+  }
   const nowMs = Date.now();
-  const snapshot = loadTelemetrySnapshot({ antigravityDir, configDir, nowMs });
-  const pools = computeQuotaPools(snapshot.allTurns, { configDir, nowMs });
+  const snapshot = getWorkerSnapshot(nowMs, isRefresh);
+  const pools = getWorkerPools(snapshot, nowMs, isRefresh);
   const query = {
     view: args.view === "model" ? "model" : args.view === "session" ? "session" : "overview",
     model: args.model || undefined,
@@ -116,6 +172,7 @@ function runAnalytics(args = {}) {
     q: args.q || undefined,
     sort: args.sort || undefined,
     tab: args.tab || undefined,
+    tabScope: args.tabScope || undefined,
     page: args.page || 1,
     pageSize: args.pageSize || 10,
     tool: args.tool || undefined,
@@ -202,9 +259,10 @@ async function handleToolCall(name, args = {}) {
   }
   if (name === "calibrate_quota") {
     const nowMs = Date.now();
-    const snapshot = loadTelemetrySnapshot({ antigravityDir, configDir, nowMs });
+    const snapshot = getWorkerSnapshot(nowMs, false);
     calibrateQuota(args, { configDir, nowMs, allTurns: snapshot.allTurns });
-    const pools = computeQuotaPools(snapshot.allTurns, { configDir, nowMs });
+    workerPoolsMemo = null;
+    const pools = getWorkerPools(snapshot, nowMs, true);
     const state = computePetState(snapshot, pools, { configDir, nowMs });
     const summary = pools.map(formatPoolSummary).join(" | ");
     return {
@@ -294,6 +352,7 @@ async function handleToolCall(name, args = {}) {
   if (name === "import_settings") {
     const restored = importSettingsBackup(args, { configDir, nowMs: Date.now() });
     clearTelemetryCache();
+    invalidateWorkerMemo();
     return {
       content: [{ type: "text", text: "已导入并恢复配置" }],
       structuredContent: { ok: true, ...restored },

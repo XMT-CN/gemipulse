@@ -48,7 +48,8 @@ function normalizePoints(points) {
 }
 
 /**
- * Evaluate Cleveland tri-cube local linear regression at x0 over sorted points.
+ * Evaluate Cleveland tri-cube local linear regression at x0 over sorted points
+ * using a zero-allocation contiguous sliding window [startIdx, endIdx].
  */
 function evalLocalLinearAt(sortedPts, x0, q, selfIdx = -1) {
   const n = sortedPts.length;
@@ -62,57 +63,58 @@ function evalLocalLinearAt(sortedPts, x0, q, selfIdx = -1) {
   }
   let left = lo - 1;
   let right = lo;
-  const indices = [];
+  let count = 0;
   let maxDist = 0;
-  while (indices.length < q && (left >= 0 || right < n)) {
-    const dLeft = left >= 0 ? Math.abs(x0 - sortedPts[left].x) : Infinity;
-    const dRight = right < n ? Math.abs(sortedPts[right].x - x0) : Infinity;
+  while (count < q && (left >= 0 || right < n)) {
+    const dLeft = left >= 0 ? x0 - sortedPts[left].x : Infinity;
+    const dRight = right < n ? sortedPts[right].x - x0 : Infinity;
     if (dLeft <= dRight) {
-      indices.push(left);
       if (dLeft > maxDist) maxDist = dLeft;
       left--;
     } else {
-      indices.push(right);
       if (dRight > maxDist) maxDist = dRight;
       right++;
     }
+    count++;
   }
 
   // Also include any tied points at the exact boundary maxDist
-  while (left >= 0 && Math.abs(x0 - sortedPts[left].x) <= maxDist + 1e-12) {
-    indices.push(left--);
+  const bound = maxDist + 1e-12;
+  while (left >= 0 && Math.abs(x0 - sortedPts[left].x) <= bound) {
+    left--;
   }
-  while (right < n && Math.abs(sortedPts[right].x - x0) <= maxDist + 1e-12) {
-    indices.push(right++);
+  while (right < n && Math.abs(sortedPts[right].x - x0) <= bound) {
+    right++;
   }
 
-  if (maxDist <= 1e-12) {
-    const k = indices.length;
+  const startIdx = left + 1;
+  const endIdx = right - 1;
+  const winLen = endIdx - startIdx + 1;
+
+  if (maxDist <= 1e-12 || winLen <= 0) {
+    const k = Math.max(1, winLen);
     let sumY = 0;
-    for (const idx of indices) sumY += sortedPts[idx].y;
+    for (let idx = startIdx; idx <= endIdx; idx++) sumY += sortedPts[idx].y;
     const yHat = sumY / k;
     return {
       yHat,
       leverageNormSq: 1 / k,
-      diagHat: selfIdx >= 0 && indices.includes(selfIdx) ? 1 / k : 1 / k,
+      diagHat: 1 / k,
     };
   }
 
-  const h = maxDist * 1.0001;
+  const invH = 1 / (maxDist * 1.0001);
   let s0 = 0;
   let s1 = 0;
   let s2 = 0;
-  const localWeights = new Float64Array(indices.length);
-  const localDx = new Float64Array(indices.length);
 
-  for (let m = 0; m < indices.length; m++) {
-    const idx = indices[m];
+  for (let idx = startIdx; idx <= endIdx; idx++) {
     const dx = sortedPts[idx].x - x0;
-    const u = Math.min(1, Math.abs(dx) / h);
+    const absDx = dx < 0 ? -dx : dx;
+    const u = absDx * invH;
+    if (u >= 1) continue;
     const t = 1 - u * u * u;
     const w = t * t * t;
-    localWeights[m] = w;
-    localDx[m] = dx;
     s0 += w;
     s1 += w * dx;
     s2 += w * dx * dx;
@@ -124,17 +126,23 @@ function evalLocalLinearAt(sortedPts, x0, q, selfIdx = -1) {
 
   const denom = s0 * s2 - s1 * s1;
   const useLinear = denom > 1e-12 * s0 * s2;
+  const invDenom = useLinear ? 1 / denom : 1 / s0;
 
   let yHat = 0;
   let leverageNormSq = 0;
   let diagHat = 0;
 
-  for (let m = 0; m < indices.length; m++) {
-    const idx = indices[m];
-    const w = localWeights[m];
+  for (let idx = startIdx; idx <= endIdx; idx++) {
+    const pt = sortedPts[idx];
+    const dx = pt.x - x0;
+    const absDx = dx < 0 ? -dx : dx;
+    const u = absDx * invH;
+    if (u >= 1) continue;
+    const t = 1 - u * u * u;
+    const w = t * t * t;
     if (w <= 0) continue;
-    const l = useLinear ? (w * (s2 - s1 * localDx[m])) / denom : w / s0;
-    yHat += l * sortedPts[idx].y;
+    const l = useLinear ? w * (s2 - s1 * dx) * invDenom : w * invDenom;
+    yHat += l * pt.y;
     leverageNormSq += l * l;
     if (idx === selfIdx) diagHat = l;
   }
@@ -170,12 +178,13 @@ function interpolateFromGrid(grid, x) {
  * plus Student-t 95% confidence bands (ciLow / ciHigh).
  */
 export function computeLoessCurve(points = [], options = {}) {
-  const sorted = normalizePoints(points);
+  const sorted = options.preSorted === true ? points : normalizePoints(points);
   const n = sorted.length;
   const span = Math.min(1.0, Math.max(0.15, Number(options.span) || 0.5));
   const gridSize = Math.max(8, Math.min(256, Math.round(Number(options.gridSize) || 64)));
   const minVal = Number.isFinite(Number(options.minVal)) ? Number(options.minVal) : -Infinity;
   const maxVal = Number.isFinite(Number(options.maxVal)) ? Number(options.maxVal) : Infinity;
+  const includePoints = options.includePoints !== false;
 
   if (n === 0) {
     return { ok: false, method: "empty", n: 0, span, dfRes: 0, sigmaHat: 0, points: [], curve: [] };
@@ -194,7 +203,9 @@ export function computeLoessCurve(points = [], options = {}) {
       span,
       dfRes: Math.max(1, n - 1),
       sigmaHat: 0,
-      points: sorted.map((p) => ({ x: p.x, y: p.y, yHat: clamped, ciLow: clamped, ciHigh: clamped })),
+      points: includePoints
+        ? sorted.map((p) => ({ x: p.x, y: p.y, yHat: clamped, ciLow: clamped, ciHigh: clamped }))
+        : [],
       curve: [{ x: xMin, y: clamped, ciLow: clamped, ciHigh: clamped }],
     };
   }
@@ -252,10 +263,12 @@ export function computeLoessCurve(points = [], options = {}) {
       span,
       dfRes,
       sigmaHat,
-      points: sorted.map((p) => {
-        const res = evalOls(p.x);
-        return { x: p.x, y: p.y, yHat: res.y, ciLow: res.ciLow, ciHigh: res.ciHigh };
-      }),
+      points: includePoints
+        ? sorted.map((p) => {
+            const res = evalOls(p.x);
+            return { x: p.x, y: p.y, yHat: res.y, ciLow: res.ciLow, ciHigh: res.ciHigh };
+          })
+        : [],
       curve: gridPts,
     };
   }
@@ -273,7 +286,7 @@ export function computeLoessCurve(points = [], options = {}) {
 
   let sse = 0;
   let traceL = 0;
-  const sampleFits = new Array(n);
+  const sampleFits = includePoints ? new Array(n) : null;
 
   if (useGridMode) {
     // O(M * N) grid interpolation for n > 200
@@ -283,7 +296,7 @@ export function computeLoessCurve(points = [], options = {}) {
       const err = p.y - interp.yHat;
       sse += err * err;
       traceL += Math.min(1, Math.max(0, interp.leverageNormSq));
-      sampleFits[i] = interp;
+      if (sampleFits) sampleFits[i] = interp;
     }
   } else {
     for (let i = 0; i < n; i++) {
@@ -292,7 +305,7 @@ export function computeLoessCurve(points = [], options = {}) {
       const err = p.y - fit.yHat;
       sse += err * err;
       traceL += Math.min(1, Math.max(0, fit.diagHat));
-      sampleFits[i] = fit;
+      if (sampleFits) sampleFits[i] = fit;
     }
   }
 
@@ -310,17 +323,19 @@ export function computeLoessCurve(points = [], options = {}) {
     };
   });
 
-  const fittedPoints = sorted.map((p, i) => {
-    const fit = sampleFits[i];
-    const half = tCrit * sigmaHat * Math.sqrt(Math.max(0, fit.leverageNormSq));
-    return {
-      x: p.x,
-      y: p.y,
-      yHat: clampBound(fit.yHat, minVal, maxVal),
-      ciLow: clampBound(fit.yHat - half, minVal, maxVal),
-      ciHigh: clampBound(fit.yHat + half, minVal, maxVal),
-    };
-  });
+  const fittedPoints = includePoints
+    ? sorted.map((p, i) => {
+        const fit = sampleFits[i];
+        const half = tCrit * sigmaHat * Math.sqrt(Math.max(0, fit.leverageNormSq));
+        return {
+          x: p.x,
+          y: p.y,
+          yHat: clampBound(fit.yHat, minVal, maxVal),
+          ciLow: clampBound(fit.yHat - half, minVal, maxVal),
+          ciHigh: clampBound(fit.yHat + half, minVal, maxVal),
+        };
+      })
+    : [];
 
   return {
     ok: true,
@@ -334,7 +349,48 @@ export function computeLoessCurve(points = [], options = {}) {
   };
 }
 
-function buildMetricModels(byModelMap, minPoints, maxModels, loessOptions) {
+function roundCompact(val, digits = 4) {
+  if (!Number.isFinite(val)) return 0;
+  return Number(val.toFixed(digits));
+}
+
+function summarizeAndSampleScatter(sortedPts, maxScatterPoints) {
+  const n = sortedPts.length;
+  if (n === 0) return { points: [], p98Y: 0, rawMaxY: 0 };
+
+  const ys = new Float64Array(n);
+  let rawMaxY = 0;
+  for (let i = 0; i < n; i++) {
+    const py = sortedPts[i].y;
+    ys[i] = py;
+    if (py > rawMaxY) rawMaxY = py;
+  }
+  ys.sort();
+  const p98Y = roundCompact(ys[Math.min(n - 1, Math.floor(n * 0.98))], 4);
+  const compactMaxY = roundCompact(rawMaxY, 4);
+
+  if (!Number.isFinite(maxScatterPoints) || n <= maxScatterPoints) {
+    return {
+      points: sortedPts.map((p) => ({ x: Math.round(p.x), y: roundCompact(p.y, 4) })),
+      p98Y,
+      rawMaxY: compactMaxY,
+    };
+  }
+
+  const picked = new Set([0, n - 1]);
+  const stride = (n - 1) / Math.max(1, maxScatterPoints - 1);
+  for (let k = 0; k < maxScatterPoints; k++) {
+    picked.add(Math.min(n - 1, Math.round(k * stride)));
+  }
+  const orderedIdx = [...picked].sort((a, b) => a - b);
+  const sampled = orderedIdx.map((idx) => ({
+    x: Math.round(sortedPts[idx].x),
+    y: roundCompact(sortedPts[idx].y, 4),
+  }));
+  return { points: sampled, p98Y, rawMaxY: compactMaxY };
+}
+
+function buildMetricModels(byModelMap, minPoints, maxModels, loessOptions, maxScatterPoints = 180) {
   const candidates = [];
   for (const [modelId, entry] of byModelMap.entries()) {
     if (entry.points.length < minPoints) continue;
@@ -342,17 +398,36 @@ function buildMetricModels(byModelMap, minPoints, maxModels, loessOptions) {
   }
   candidates.sort((a, b) => b.points.length - a.points.length || a.model.localeCompare(b.model));
 
+  const keepFull = maxScatterPoints === Infinity;
   return candidates.slice(0, maxModels).map((entry) => {
-    const fit = computeLoessCurve(entry.points, loessOptions);
+    const sorted = normalizePoints(entry.points);
+    const fit = computeLoessCurve(sorted, {
+      ...loessOptions,
+      preSorted: true,
+      includePoints: keepFull,
+    });
+    const scatterInfo = keepFull
+      ? { points: fit.points, p98Y: null, rawMaxY: null }
+      : summarizeAndSampleScatter(sorted, maxScatterPoints);
+    const compactCurve = keepFull
+      ? fit.curve
+      : fit.curve.map((c) => ({
+          x: Math.round(c.x),
+          y: roundCompact(c.y, 4),
+          ciLow: roundCompact(c.ciLow, 4),
+          ciHigh: roundCompact(c.ciHigh, 4),
+        }));
     return {
       model: entry.model,
       modelDisplay: entry.modelDisplay,
       count: entry.points.length,
       method: fit.method,
-      dfRes: fit.dfRes,
-      sigmaHat: fit.sigmaHat,
-      points: fit.points,
-      curve: fit.curve,
+      dfRes: roundCompact(fit.dfRes, 2),
+      sigmaHat: roundCompact(fit.sigmaHat, 4),
+      ...(Number.isFinite(scatterInfo.p98Y) ? { p98Y: scatterInfo.p98Y } : {}),
+      ...(Number.isFinite(scatterInfo.rawMaxY) ? { rawMaxY: scatterInfo.rawMaxY } : {}),
+      points: scatterInfo.points,
+      curve: compactCurve,
     };
   });
 }
@@ -365,6 +440,10 @@ export function computeMultiModelLoess(turns = [], options = {}) {
   const safeTurns = Array.isArray(turns) ? turns : [];
   const minPoints = Math.max(1, Math.round(Number(options.minPoints) || 6));
   const maxModels = Math.max(1, Math.round(Number(options.maxModels) || 5));
+  const maxScatterPoints =
+    options.maxScatterPoints === Infinity
+      ? Infinity
+      : Math.max(32, Math.round(Number(options.maxScatterPoints) || 180));
   const loessOptions = {
     span: options.span ?? 0.5,
     gridSize: options.gridSize ?? 56,
@@ -434,13 +513,13 @@ export function computeMultiModelLoess(turns = [], options = {}) {
   return {
     metrics: {
       ttftVsContext: {
-        models: buildMetricModels(ttftMap, minPoints, maxModels, loessOptions),
+        models: buildMetricModels(ttftMap, minPoints, maxModels, loessOptions, maxScatterPoints),
       },
       tpsVsContext: {
-        models: buildMetricModels(tpsMap, minPoints, maxModels, loessOptions),
+        models: buildMetricModels(tpsMap, minPoints, maxModels, loessOptions, maxScatterPoints),
       },
       costVsContext: {
-        models: buildMetricModels(costMap, minPoints, maxModels, loessOptions),
+        models: buildMetricModels(costMap, minPoints, maxModels, loessOptions, maxScatterPoints),
       },
     },
     totalValidTurns,

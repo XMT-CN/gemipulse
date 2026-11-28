@@ -1,11 +1,15 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import zlib from "node:zlib";
 import { DatabaseSync } from "node:sqlite";
 import { DEFAULT_CONFIG_DIR, ensureMigratedConfigDir } from "./config-dir.mjs";
 import {
   clearConvDbCache,
+  exportConvDbCacheEntries,
   getConvDbHealth,
+  getConvDbRevision,
+  hydrateConvDbCacheEntries,
   loadAllConvDbEntries,
   pruneConvDbCache,
   readConversationDbMetrics,
@@ -22,6 +26,7 @@ import {
   PRICING_DISCLAIMER,
   PRICING_VERSION,
   estimateCallCost,
+  estimateCallCostBundle,
   loadPricingTable,
 } from "./pricing.mjs";
 import {
@@ -34,12 +39,24 @@ import {
 export const DEFAULT_ANTIGRAVITY_DIR = path.join(os.homedir(), ".gemini", "antigravity");
 export { DEFAULT_CONFIG_DIR };
 
-const MAX_TRANSCRIPT_CACHE_SIZE = 1024;
+const MAX_TRANSCRIPT_CACHE_SIZE = 4096;
+const MAX_SNAPSHOT_MEMO_ENTRIES = 64;
+const DISK_PARSE_CACHE_VERSION = 1;
+const DISK_PARSE_CACHE_FILENAME = "telemetry_parse_cache_v1.json.gz";
 const transcriptCache = new Map();
+const diskHydratedTranscripts = new Map();
+const diskHydratedKeys = new Set();
+const diskLastFlushedRev = new Map();
+const diskFlushTimers = new Map();
 const summariesDbCache = new Map();
+const snapshotMemoCache = new Map();
 const dateFormatterCache = new Map();
 const timeFormatterCache = new Map();
 const poolAlertStateMap = new Map();
+const LOCAL_TIME_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Shanghai";
+let transcriptCacheRevision = 1;
+let summariesCacheRevision = 1;
+let snapshotSeq = 1;
 
 export function resetAlertState() {
   poolAlertStateMap.clear();
@@ -83,7 +100,10 @@ function statSafe(targetPath) {
   }
 }
 
-function setTranscriptLru(filePath, entry) {
+function setTranscriptLru(filePath, entry, isHit = false) {
+  if (isHit && transcriptCache.size < MAX_TRANSCRIPT_CACHE_SIZE) {
+    return;
+  }
   if (transcriptCache.has(filePath)) {
     transcriptCache.delete(filePath);
   }
@@ -91,11 +111,16 @@ function setTranscriptLru(filePath, entry) {
   if (transcriptCache.size > MAX_TRANSCRIPT_CACHE_SIZE) {
     const oldestKey = transcriptCache.keys().next().value;
     transcriptCache.delete(oldestKey);
+    transcriptCacheRevision += 1;
   }
 }
 
 export function getDefaultTimeZone() {
-  return Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Shanghai";
+  return LOCAL_TIME_ZONE;
+}
+
+function pad2(n) {
+  return n < 10 ? `0${n}` : String(n);
 }
 
 function getDateFormatter(timeZone) {
@@ -132,7 +157,15 @@ function getTimeFormatter(timeZone) {
 /**
  * Format an epoch millisecond timestamp as YYYY-MM-DD in the given time zone.
  */
-export function formatLocalDate(ms, timeZone = getDefaultTimeZone()) {
+export function formatLocalDate(ms, timeZone = LOCAL_TIME_ZONE) {
+  if (timeZone === LOCAL_TIME_ZONE) {
+    const dt = new Date(ms);
+    if (!Number.isNaN(dt.getTime())) {
+      const y = dt.getFullYear();
+      const yStr = y < 1000 ? String(y).padStart(4, "0") : String(y);
+      return `${yStr}-${pad2(dt.getMonth() + 1)}-${pad2(dt.getDate())}`;
+    }
+  }
   const parts = getDateFormatter(timeZone).formatToParts(ms);
   let y = "0000";
   let m = "01";
@@ -148,7 +181,13 @@ export function formatLocalDate(ms, timeZone = getDefaultTimeZone()) {
 /**
  * Format an epoch millisecond timestamp as "MM-DD HH:mm:ss" in the given time zone.
  */
-export function formatDisplayTime(ms, timeZone = getDefaultTimeZone()) {
+export function formatDisplayTime(ms, timeZone = LOCAL_TIME_ZONE) {
+  if (timeZone === LOCAL_TIME_ZONE) {
+    const dt = new Date(ms);
+    if (!Number.isNaN(dt.getTime())) {
+      return `${pad2(dt.getMonth() + 1)}-${pad2(dt.getDate())} ${pad2(dt.getHours())}:${pad2(dt.getMinutes())}:${pad2(dt.getSeconds())}`;
+    }
+  }
   const parts = getTimeFormatter(timeZone).formatToParts(ms);
   let month = "01";
   let day = "01";
@@ -165,7 +204,13 @@ export function formatDisplayTime(ms, timeZone = getDefaultTimeZone()) {
   return `${month}-${day} ${hour}:${minute}:${second}`;
 }
 
-function formatHourInTimeZone(ms, timeZone = getDefaultTimeZone()) {
+function formatHourInTimeZone(ms, timeZone = LOCAL_TIME_ZONE) {
+  if (timeZone === LOCAL_TIME_ZONE) {
+    const dt = new Date(ms);
+    if (!Number.isNaN(dt.getTime())) {
+      return dt.getHours();
+    }
+  }
   const parts = getTimeFormatter(timeZone).formatToParts(ms);
   for (const p of parts) {
     if (p.type === "hour") {
@@ -259,9 +304,131 @@ export function resolveDateRange(range = "today", options = {}) {
 /**
  * Clear all in-memory transcript, summaries DB, and conversation DB parse caches (cold reset).
  */
+function isTempConfigDir(dirPath) {
+  if (typeof dirPath !== "string" || !dirPath) return true;
+  const resolved = path.resolve(dirPath);
+  const tmpDir = path.resolve(os.tmpdir());
+  return resolved === tmpDir || resolved.startsWith(tmpDir + path.sep);
+}
+
+function hydrateDiskParseCacheOnce(configDir, antigravityDir) {
+  if (process.env.GEMIPULSE_DISABLE_DISK_CACHE === "1") return false;
+  if (!configDir || !antigravityDir) return false;
+  const key = `${path.resolve(configDir)}|${path.resolve(antigravityDir)}`;
+  if (diskHydratedKeys.has(key)) return false;
+  diskHydratedKeys.add(key);
+
+  const cachePath = path.join(configDir, DISK_PARSE_CACHE_FILENAME);
+  if (!fs.existsSync(cachePath)) return false;
+
+  try {
+    const rawGz = fs.readFileSync(cachePath);
+    const parsed = JSON.parse(zlib.gunzipSync(rawGz).toString("utf8"));
+    if (
+      !parsed ||
+      parsed.version !== DISK_PARSE_CACHE_VERSION ||
+      path.resolve(String(parsed.antigravityDir || "")) !== path.resolve(antigravityDir)
+    ) {
+      return false;
+    }
+    if (parsed.convDbs && typeof parsed.convDbs === "object") {
+      hydrateConvDbCacheEntries(parsed.convDbs);
+    }
+    if (parsed.transcripts && typeof parsed.transcripts === "object") {
+      for (const [filePath, rec] of Object.entries(parsed.transcripts)) {
+        if (
+          !filePath ||
+          !rec ||
+          !Number.isFinite(rec.mtimeMs) ||
+          !Number.isFinite(rec.size) ||
+          typeof rec.timeZone !== "string" ||
+          !rec.data
+        ) {
+          continue;
+        }
+        if (!transcriptCache.has(filePath)) {
+          diskHydratedTranscripts.set(filePath, rec);
+        }
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Persist validated conv-db & transcript parse caches atomically into <configDir>/telemetry_parse_cache_v1.json.gz
+ * so cold restarts skip re-opening hundreds of unchanged historical SQLite files.
+ */
+export function flushTelemetryParseCache(configDir = DEFAULT_CONFIG_DIR, antigravityDir = DEFAULT_ANTIGRAVITY_DIR) {
+  if (process.env.GEMIPULSE_DISABLE_DISK_CACHE === "1") return false;
+  if (!configDir || !antigravityDir) return false;
+  try {
+    fs.mkdirSync(configDir, { recursive: true });
+    const brainPrefix = path.resolve(path.join(antigravityDir, "brain")) + path.sep;
+    const transcripts = {};
+    for (const [filePath, rec] of transcriptCache.entries()) {
+      const resolved = path.resolve(filePath);
+      if (!resolved.startsWith(brainPrefix)) continue;
+      if (!rec || !rec.data) continue;
+      transcripts[filePath] = {
+        mtimeMs: rec.mtimeMs,
+        size: rec.size,
+        timeZone: rec.timeZone,
+        data: rec.data,
+      };
+    }
+    const convDbs = exportConvDbCacheEntries(antigravityDir);
+    if (Object.keys(convDbs).length === 0 && Object.keys(transcripts).length === 0) {
+      return false;
+    }
+    const payload = {
+      version: DISK_PARSE_CACHE_VERSION,
+      antigravityDir: path.resolve(antigravityDir),
+      savedAt: Date.now(),
+      convDbs,
+      transcripts,
+    };
+    const gz = zlib.gzipSync(Buffer.from(JSON.stringify(payload), "utf8"), { level: 1 });
+    const targetPath = path.join(configDir, DISK_PARSE_CACHE_FILENAME);
+    const tmpPath = `${targetPath}.tmp.${process.pid}.${Date.now()}`;
+    fs.writeFileSync(tmpPath, gz);
+    fs.renameSync(tmpPath, targetPath);
+    const revKey = `${path.resolve(configDir)}|${path.resolve(antigravityDir)}`;
+    diskLastFlushedRev.set(revKey, `${getConvDbRevision()}:${transcriptCacheRevision}`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function scheduleDiskParseCacheFlush(configDir, antigravityDir) {
+  if (process.env.GEMIPULSE_DISABLE_DISK_CACHE === "1") return;
+  if (!configDir || !antigravityDir || isTempConfigDir(configDir)) return;
+  const revKey = `${path.resolve(configDir)}|${path.resolve(antigravityDir)}`;
+  const curRev = `${getConvDbRevision()}:${transcriptCacheRevision}`;
+  if (diskLastFlushedRev.get(revKey) === curRev) return;
+  if (diskFlushTimers.has(revKey)) return;
+  const timer = setTimeout(() => {
+    diskFlushTimers.delete(revKey);
+    flushTelemetryParseCache(configDir, antigravityDir);
+  }, 600);
+  timer.unref?.();
+  diskFlushTimers.set(revKey, timer);
+}
+
 export function clearTelemetryCache() {
   transcriptCache.clear();
+  diskHydratedTranscripts.clear();
+  diskHydratedKeys.clear();
+  diskLastFlushedRev.clear();
+  for (const timer of diskFlushTimers.values()) clearTimeout(timer);
+  diskFlushTimers.clear();
   summariesDbCache.clear();
+  snapshotMemoCache.clear();
+  transcriptCacheRevision += 1;
+  summariesCacheRevision += 1;
   clearConvDbCache();
 }
 
@@ -269,16 +436,25 @@ export function clearTelemetryCache() {
  * Fast incremental refresh: prune deleted files while preserving unchanged (size, mtimeMs) cache entries.
  */
 export function refreshTelemetryCache() {
+  let deletedTranscript = false;
   for (const filePath of [...transcriptCache.keys()]) {
     if (!statSafe(filePath)) {
       transcriptCache.delete(filePath);
+      deletedTranscript = true;
     }
   }
+  if (deletedTranscript) transcriptCacheRevision += 1;
+
+  let deletedSummary = false;
   for (const dbPath of [...summariesDbCache.keys()]) {
     if (!statSafe(dbPath)) {
       summariesDbCache.delete(dbPath);
+      deletedSummary = true;
     }
   }
+  if (deletedSummary) summariesCacheRevision += 1;
+
+  snapshotMemoCache.clear();
   pruneConvDbCache();
 }
 
@@ -393,13 +569,18 @@ function querySummariesFromConnection(db) {
  * Read conversation metadata and parent edges from conversation_summaries.db using read-only SQLite,
  * cached by (mtimeMs, size, walMtimeMs, walSize). Never uses unsafe immutable=1 on live WAL DBs.
  */
+const EMPTY_SUMMARIES_DATA = Object.freeze({
+  summaryById: new Map(),
+  parentMap: new Map(),
+});
+
 export function readConversationSummaries(dbPath) {
   if (!dbPath) {
-    return { summaryById: new Map(), parentMap: new Map() };
+    return EMPTY_SUMMARIES_DATA;
   }
   const st = statSafe(dbPath);
   if (!st || !st.isFile()) {
-    return { summaryById: new Map(), parentMap: new Map() };
+    return EMPTY_SUMMARIES_DATA;
   }
 
   const walSt = statSafe(`${dbPath}-wal`);
@@ -414,6 +595,7 @@ export function readConversationSummaries(dbPath) {
     db = new DatabaseSync(dbPath, { readOnly: true });
     const data = querySummariesFromConnection(db);
     summariesDbCache.set(dbPath, { sig, data });
+    summariesCacheRevision += 1;
     return data;
   } catch {
     return cached ? cached.data : { summaryById: new Map(), parentMap: new Map() };
@@ -527,8 +709,24 @@ export function parseTranscriptFile(filePath, timeZone = getDefaultTimeZone()) {
     cached.size === stat.size &&
     cached.timeZone === timeZone
   ) {
-    setTranscriptLru(filePath, cached);
+    setTranscriptLru(filePath, cached, true);
     return cached.data;
+  }
+  if (!cached) {
+    const diskRec = diskHydratedTranscripts.get(filePath);
+    if (diskRec) {
+      diskHydratedTranscripts.delete(filePath);
+      if (
+        diskRec.mtimeMs === stat.mtimeMs &&
+        diskRec.size === stat.size &&
+        diskRec.timeZone === timeZone &&
+        diskRec.data
+      ) {
+        setTranscriptLru(filePath, diskRec);
+        transcriptCacheRevision += 1;
+        return diskRec.data;
+      }
+    }
   }
 
   let raw;
@@ -685,6 +883,7 @@ export function parseTranscriptFile(filePath, timeZone = getDefaultTimeZone()) {
     timeZone,
     data: parsed,
   });
+  transcriptCacheRevision += 1;
 
   return parsed;
 }
@@ -715,6 +914,47 @@ function resolveRootConversation(convId, convMap, summaryById, parentMap) {
   return currentId;
 }
 
+function getSnapshotMemo(snapshot, key, computeFn) {
+  if (!snapshot || typeof snapshot !== "object") return computeFn();
+  if (!(snapshot._memo instanceof Map)) {
+    snapshot._memo = new Map();
+  }
+  if (snapshot._memo.has(key)) {
+    return snapshot._memo.get(key);
+  }
+  const value = computeFn();
+  if (snapshot._memo.size >= MAX_SNAPSHOT_MEMO_ENTRIES) {
+    const oldest = snapshot._memo.keys().next().value;
+    snapshot._memo.delete(oldest);
+  }
+  snapshot._memo.set(key, value);
+  return value;
+}
+
+function getSnapshotDbMetrics(convId, snapshot, antigravityDir = null) {
+  if (!convId) return null;
+  if (snapshot?._dbMetricsById instanceof Map) {
+    if (snapshot._dbMetricsById.has(convId)) {
+      return snapshot._dbMetricsById.get(convId);
+    }
+    if (snapshot._hasCompleteDbMetricsIndex) {
+      return null;
+    }
+  }
+  const resolvedDir = antigravityDir || snapshot?.antigravityDir || DEFAULT_ANTIGRAVITY_DIR;
+  return readConversationDbMetrics(convId, { antigravityDir: resolvedDir });
+}
+
+function getSnapshotSortedTurns(snapshot) {
+  if (!snapshot || !Array.isArray(snapshot.allTurns)) return [];
+  if (Array.isArray(snapshot._sortedTurns)) return snapshot._sortedTurns;
+  const sorted = [...snapshot.allTurns].sort(
+    (a, b) => a.createdAtMs - b.createdAtMs || a.stepIndex - b.stepIndex
+  );
+  snapshot._sortedTurns = sorted;
+  return sorted;
+}
+
 /**
  * Load all local conversations, resolve main/subagent relationships, and collect turns.
  */
@@ -724,10 +964,14 @@ export function loadTelemetrySnapshot(options = {}) {
   const brainDir = options.brainDir || path.join(antigravityDir, "brain");
   const configDir = options.configDir || DEFAULT_CONFIG_DIR;
   ensureMigratedConfigDir(configDir);
+  if (options.useDiskCache !== false) {
+    hydrateDiskParseCacheOnce(configDir, antigravityDir);
+  }
   const timeZone = options.timeZone || getDefaultTimeZone();
   const pricingTable = options.pricingTable || loadPricingTable(configDir);
 
-  const { summaryById, parentMap } = readConversationSummaries(dbPath);
+  const summariesData = readConversationSummaries(dbPath);
+  const { summaryById, parentMap } = summariesData;
   const dbEntriesMap = loadAllConvDbEntries(antigravityDir);
   const transcriptMap = new Map();
   const convMap = new Map();
@@ -748,6 +992,27 @@ export function loadTelemetrySnapshot(options = {}) {
     const parsed = parseTranscriptFile(logPath, timeZone);
     if (!parsed) continue;
     transcriptMap.set(convId, parsed);
+  }
+
+  const convDbRev = getConvDbRevision();
+  const memoKey = `${antigravityDir}|${dbPath}|${brainDir}|${configDir}|${timeZone}`;
+  const memoEntry = snapshotMemoCache.get(memoKey);
+  if (
+    memoEntry &&
+    memoEntry.summariesData === summariesData &&
+    memoEntry.summariesRev === summariesCacheRevision &&
+    memoEntry.convDbRev === convDbRev &&
+    memoEntry.dbCount === dbEntriesMap.size &&
+    memoEntry.transcriptRev === transcriptCacheRevision &&
+    memoEntry.transcriptCount === transcriptMap.size &&
+    memoEntry.pricingTable === pricingTable
+  ) {
+    return memoEntry.snapshot;
+  }
+
+  const dbMetricsById = new Map();
+  for (const [convId, dbEntry] of dbEntriesMap.entries()) {
+    dbMetricsById.set(convId, dbEntry?.metrics || null);
   }
 
   const allConvIds = new Set([...dbEntriesMap.keys(), ...transcriptMap.keys()]);
@@ -854,7 +1119,7 @@ export function loadTelemetrySnapshot(options = {}) {
               ? tTurn.model
               : "unknown";
         const denom = c.inputTokens + c.cacheReadTokens;
-        const cost = estimateCallCost(
+        const cost = estimateCallCostBundle(
           {
             model,
             inputTokens: c.inputTokens,
@@ -863,18 +1128,6 @@ export function loadTelemetrySnapshot(options = {}) {
           },
           pricingTable
         );
-        const noCacheCost =
-          c.cacheReadTokens > 0
-            ? estimateCallCost(
-                {
-                  model,
-                  inputTokens: c.inputTokens + c.cacheReadTokens,
-                  outputTokens: c.outputTokens,
-                  cacheReadTokens: 0,
-                },
-                pricingTable
-              )
-            : cost;
 
         fusedTurns.push({
           stepIndex: tTurn ? tTurn.stepIndex : c.idx,
@@ -898,7 +1151,7 @@ export function loadTelemetrySnapshot(options = {}) {
           hasContent: tTurn ? tTurn.hasContent : c.textOutputTokens > 0,
           status: tTurn ? tTurn.status : "DONE",
           costUsd: cost.costUsd,
-          costWithoutCacheUsd: noCacheCost.costUsd,
+          costWithoutCacheUsd: cost.costWithoutCacheUsd,
           cacheSavedUsd: cost.cacheSavedUsd || 0,
           priced: cost.priced,
           ttftSec: c.ttftSec || 0,
@@ -927,25 +1180,13 @@ export function loadTelemetrySnapshot(options = {}) {
       }
     } else {
       fusedTurns = parsed.turns.map((turn) => {
-        const cost = estimateCallCost(turn, pricingTable);
-        const noCacheCost =
-          (turn.cacheReadTokens || 0) > 0
-            ? estimateCallCost(
-                {
-                  model: turn.model,
-                  inputTokens: (turn.inputTokens || 0) + (turn.cacheReadTokens || 0),
-                  outputTokens: turn.outputTokens || 0,
-                  cacheReadTokens: 0,
-                },
-                pricingTable
-              )
-            : cost;
+        const cost = estimateCallCostBundle(turn, pricingTable);
         return {
           ...turn,
           hasThinkingSplit: false,
           userPrompt: parsed.lastUserPrompt || parsed.firstUserPrompt || "",
           costUsd: cost.costUsd,
-          costWithoutCacheUsd: noCacheCost.costUsd,
+          costWithoutCacheUsd: cost.costWithoutCacheUsd,
           cacheSavedUsd: cost.cacheSavedUsd || 0,
           priced: cost.priced,
         };
@@ -998,7 +1239,7 @@ export function loadTelemetrySnapshot(options = {}) {
     }
   }
 
-  return {
+  const snapshot = {
     antigravityDir,
     configDir,
     timeZone,
@@ -1006,7 +1247,32 @@ export function loadTelemetrySnapshot(options = {}) {
     conversations,
     allTurns,
     summaryById,
+    _rev: snapshotSeq++,
+    _dbMetricsById: dbMetricsById,
+    _hasCompleteDbMetricsIndex: true,
+    _memo: new Map(),
   };
+
+  if (snapshotMemoCache.size >= 8) {
+    const oldest = snapshotMemoCache.keys().next().value;
+    snapshotMemoCache.delete(oldest);
+  }
+  snapshotMemoCache.set(memoKey, {
+    summariesData,
+    summariesRev: summariesCacheRevision,
+    convDbRev,
+    dbCount: dbEntriesMap.size,
+    transcriptRev: transcriptCacheRevision,
+    transcriptCount: transcriptMap.size,
+    pricingTable,
+    snapshot,
+  });
+
+  if (options.useDiskCache !== false) {
+    scheduleDiskParseCacheFlush(configDir, antigravityDir);
+  }
+
+  return snapshot;
 }
 
 function reprojectTurnsToTimeZone(allTurns, timeZone) {
@@ -1515,7 +1781,7 @@ function aggregateDbMetricsForTurns(turns, snapshot, rootOnly = false) {
   }
   const metricsById = new Map();
   for (const id of ids) {
-    const m = readConversationDbMetrics(id, { antigravityDir });
+    const m = getSnapshotDbMetrics(id, snapshot, antigravityDir);
     if (m) metricsById.set(id, m);
   }
   return metricsById;
@@ -1799,7 +2065,7 @@ function buildSessionCards(turns, snapshot, nowMs, sortMode = "recent", searchQu
         }
       }
     }
-    const dbMetrics = readConversationDbMetrics(metricsConvId, { antigravityDir });
+    const dbMetrics = getSnapshotDbMetrics(metricsConvId, snapshot, antigravityDir);
     const denom = s.inputTokens + s.cacheReadTokens;
     const contextLimit = resolveEffectiveContextWindow(dbMetrics, primaryInfo);
     const contextUsed = dbMetrics?.usedTokens || 0;
@@ -2310,10 +2576,19 @@ function computeValidDecodeTps(t) {
 }
 
 function buildStepDetails(turns, limit = 500, snapshot = null, explicitDbMetrics = null) {
-  const compressedSet = detectCompressedTurnSet(turns);
   const sorted = [...turns].sort(
     (a, b) => b.createdAtMs - a.createdAtMs || b.stepIndex - a.stepIndex
   );
+  const topTurns = sorted.slice(0, limit);
+  const targetConvIds = new Set();
+  for (const t of topTurns) {
+    targetConvIds.add(t.conversationId);
+  }
+  const relevantTurns =
+    targetConvIds.size > 0 && topTurns.length < turns.length
+      ? turns.filter((t) => targetConvIds.has(t.conversationId))
+      : turns;
+  const compressedSet = detectCompressedTurnSet(relevantTurns);
   const antigravityDir = snapshot?.antigravityDir || DEFAULT_ANTIGRAVITY_DIR;
   const dbMetricsByRoot = new Map();
   const getDbMetricsForTurn = (t) => {
@@ -2321,11 +2596,11 @@ function buildStepDetails(turns, limit = 500, snapshot = null, explicitDbMetrics
     const rootId = t.rootConversationId || t.conversationId;
     if (!rootId || !snapshot) return null;
     if (!dbMetricsByRoot.has(rootId)) {
-      dbMetricsByRoot.set(rootId, readConversationDbMetrics(rootId, { antigravityDir }));
+      dbMetricsByRoot.set(rootId, getSnapshotDbMetrics(rootId, snapshot, antigravityDir));
     }
     return dbMetricsByRoot.get(rootId);
   };
-  return sorted.slice(0, limit).map((t) => {
+  return topTurns.map((t) => {
     const info = resolveModelInfo(t.model);
     const inputTokens = Math.max(0, Number(t.inputTokens) || 0);
     const cacheReadTokens = Math.max(0, Number(t.cacheReadTokens) || 0);
@@ -2580,9 +2855,9 @@ function buildLiveTelemetry(snapshot, nowMs, antigravityDir) {
   const currentModel = latestModelTurn?.model || "gemini-4-neon-xhigh";
   const currentModelInfo = resolveModelInfo(currentModel);
   const dbMetrics = currentSessionId
-    ? readConversationDbMetrics(currentSessionId, { antigravityDir })
+    ? getSnapshotDbMetrics(currentSessionId, snapshot, antigravityDir)
     : activeConv
-      ? readConversationDbMetrics(activeConv.conversationId, { antigravityDir })
+      ? getSnapshotDbMetrics(activeConv.conversationId, snapshot, antigravityDir)
       : null;
 
   let currentSessionCostUsd = 0;
@@ -2617,9 +2892,7 @@ function buildLiveTelemetry(snapshot, nowMs, antigravityDir) {
     }
   }
 
-  const sortedGlobalTurns = [...snapshot.allTurns].sort(
-    (a, b) => a.createdAtMs - b.createdAtMs || a.stepIndex - b.stepIndex
-  );
+  const sortedGlobalTurns = getSnapshotSortedTurns(snapshot);
   if (!lastTurnTps) {
     for (let i = sortedGlobalTurns.length - 1; i >= 0; i--) {
       const tps = computeValidDecodeTps(sortedGlobalTurns[i]);
@@ -2794,8 +3067,16 @@ export function computeAnalytics(query = {}, options = {}) {
     typeof query.stepModel === "string" && query.stepModel.trim() ? query.stepModel.trim() : null;
   const searchQuery = typeof query.q === "string" ? query.q.trim() : "";
   const sortMode = ["recent", "tokens", "context"].includes(query.sort) ? query.sort : "recent";
+  const rawTabScope = typeof query.tabScope === "string" ? query.tabScope.trim() : "";
+  const tabScope = ["live", "analytics", "steps", "loess", "settings"].includes(rawTabScope)
+    ? rawTabScope
+    : null;
   const pricingTable = snapshot.pricingTable || loadPricingTable(snapshot.configDir || DEFAULT_CONFIG_DIR);
-  const live = buildLiveTelemetry(snapshot, nowMs, antigravityDir);
+  const liveBucket = Math.floor(nowMs / 2000);
+  const liveBase = getSnapshotMemo(snapshot, `live:${antigravityDir}:${liveBucket}`, () =>
+    buildLiveTelemetry(snapshot, nowMs, antigravityDir)
+  );
+  const live = { ...liveBase, updatedAt: new Date(nowMs).toISOString() };
   const doctor = buildDoctorInfo(snapshot, pools, { nowMs, timeZone, antigravityDir });
   const activeModelInfo = resolveModelInfo(live.currentModel || "gemini-4-neon-xhigh");
   const activePoolId = activeModelInfo.poolId === "claudeGpt" ? "claudeGpt" : "gemini";
@@ -2816,7 +3097,7 @@ export function computeAnalytics(query = {}, options = {}) {
       .sort((a, b) => a.createdAtMs - b.createdAtMs || a.stepIndex - b.stepIndex);
 
     const rootConv = snapshot.conversations.get(requestedSession);
-    const dbMetrics = readConversationDbMetrics(requestedSession, { antigravityDir });
+    const dbMetrics = getSnapshotDbMetrics(requestedSession, snapshot, antigravityDir);
     const { kpi, topTools } = summarizeTurns(sessionTurnsAll);
     const filteredTurns = toolFilter
       ? sessionTurnsAll.filter((t) => t.tools.includes(toolFilter))
@@ -2918,182 +3199,254 @@ export function computeAnalytics(query = {}, options = {}) {
   }
 
   if (view === "overview") {
-    const workspaceCountMap = new Map();
-    const seenRootWs = new Set();
-    for (const t of rangedTurns) {
-      if (seenRootWs.has(t.rootConversationId)) continue;
-      seenRootWs.add(t.rootConversationId);
-      const ws = t.workspace || "default-workspace";
-      workspaceCountMap.set(ws, (workspaceCountMap.get(ws) || 0) + 1);
-    }
-    const workspaces = [...workspaceCountMap.entries()]
-      .map(([name, count]) => ({ name, count }))
-      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
-
-    const clientSources = buildClientSources(rangedTurns);
-
-    let scopedTurns = rangedTurns;
-    if (workspaceFilter) {
-      scopedTurns = scopedTurns.filter((t) => (t.workspace || "default-workspace") === workspaceFilter);
-    }
-    if (clientSourceFilter) {
-      scopedTurns = scopedTurns.filter((t) => (t.clientSource || "unknown") === clientSourceFilter);
-    }
-    if (poolFilter) {
-      scopedTurns = scopedTurns.filter((t) => resolveModelInfo(t.model).poolId === poolFilter);
-    }
-
-    let baseTurns = scopedTurns;
-    if (skillFilter) {
-      const matchedRoots = new Set(
-        baseTurns.filter((t) => t.skills.includes(skillFilter)).map((t) => t.rootConversationId)
-      );
-      baseTurns = baseTurns.filter((t) => matchedRoots.has(t.rootConversationId));
-    }
-    if (toolFilter) {
-      baseTurns = baseTurns.filter((t) => t.tools.includes(toolFilter));
-    }
-    if (commandFilter) {
-      baseTurns = baseTurns.filter((t) => t.commands.includes(commandFilter));
-    }
-
-    const { kpi: rawKpi } = summarizeTurns(baseTurns);
-    const { topTools } = summarizeTurns(scopedTurns);
-    const timingSummary = buildTimingSummary(baseTurns, dateRange);
-
-    let monthlyHistoryTurns = allTurns;
-    if (workspaceFilter) {
-      monthlyHistoryTurns = monthlyHistoryTurns.filter(
-        (t) => (t.workspace || "default-workspace") === workspaceFilter
-      );
-    }
-    if (clientSourceFilter) {
-      monthlyHistoryTurns = monthlyHistoryTurns.filter(
-        (t) => (t.clientSource || "unknown") === clientSourceFilter
-      );
-    }
-    if (poolFilter) {
-      monthlyHistoryTurns = monthlyHistoryTurns.filter(
-        (t) => resolveModelInfo(t.model).poolId === poolFilter
-      );
-    }
-
     const todayStr = formatLocalDate(nowMs, timeZone);
-    const start30d = addCalendarDays(todayStr, -29);
-    let todayCostUsd = 0;
-    let last30dCostUsd = 0;
-    let last30dTokens = 0;
-    let last30dTurns = 0;
-    for (const t of monthlyHistoryTurns) {
-      if (t.localDate === todayStr) {
-        todayCostUsd += t.costUsd || 0;
-      }
-      if (t.localDate >= start30d && t.localDate <= todayStr) {
-        last30dCostUsd += t.costUsd || 0;
-        last30dTokens += t.totalTokens || 0;
-        last30dTurns += 1;
-      }
-    }
-    const kpi = {
-      ...rawKpi,
-      avgTtftSec: timingSummary.avgTtftSec,
-      todayCostUsd,
-      last30dCostUsd,
-      last30dTokens,
-      last30dTurns,
-    };
+    const historyFilterKey = `${workspaceFilter || ""}|${clientSourceFilter || ""}|${poolFilter || ""}|${todayStr}|${timeZone}`;
+    const baseFilterKey = `${dateRange.range}|${dateRange.start}|${dateRange.end}|${historyFilterKey}|${skillFilter || ""}|${toolFilter || ""}|${commandFilter || ""}`;
+    const ovBucket = Math.floor(nowMs / 5000);
+    const ovCoreKey = `ovCore:${baseFilterKey}|${tabScope || "all"}|${page}|${pageSize}|${sortMode}|${searchQuery}|${stepModelFilter || ""}|${ovBucket}`;
 
-    const byModel = new Map();
-    for (const t of baseTurns) {
-      let arr = byModel.get(t.model);
-      if (!arr) {
-        arr = [];
-        byModel.set(t.model, arr);
+    const ovCore = getSnapshotMemo(snapshot, ovCoreKey, () => {
+      const workspaceCountMap = new Map();
+      const seenRootWs = new Set();
+      for (const t of rangedTurns) {
+        if (seenRootWs.has(t.rootConversationId)) continue;
+        seenRootWs.add(t.rootConversationId);
+        const ws = t.workspace || "default-workspace";
+        workspaceCountMap.set(ws, (workspaceCountMap.get(ws) || 0) + 1);
       }
-      arr.push(t);
-    }
+      const workspaces = [...workspaceCountMap.entries()]
+        .map(([name, count]) => ({ name, count }))
+        .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
 
-    const models = [...byModel.entries()]
-      .map(([modelId, modelTurns]) => {
-        const info = resolveModelInfo(modelId);
-        const summary = summarizeTurns(modelTurns).kpi;
-        const sharePct =
-          kpi.totalTokens > 0
-            ? Number(((summary.totalTokens / kpi.totalTokens) * 100).toFixed(1))
-            : 0;
-        const costSharePct =
-          kpi.estimatedCostUsd > 0
-            ? Number(((summary.estimatedCostUsd / kpi.estimatedCostUsd) * 100).toFixed(1))
-            : 0;
+      const clientSources = buildClientSources(rangedTurns);
+
+      let scopedTurns = rangedTurns;
+      if (workspaceFilter) {
+        scopedTurns = scopedTurns.filter((t) => (t.workspace || "default-workspace") === workspaceFilter);
+      }
+      if (clientSourceFilter) {
+        scopedTurns = scopedTurns.filter((t) => (t.clientSource || "unknown") === clientSourceFilter);
+      }
+      if (poolFilter) {
+        scopedTurns = scopedTurns.filter((t) => resolveModelInfo(t.model).poolId === poolFilter);
+      }
+
+      let baseTurns = scopedTurns;
+      if (skillFilter) {
+        const matchedRoots = new Set(
+          baseTurns.filter((t) => t.skills.includes(skillFilter)).map((t) => t.rootConversationId)
+        );
+        baseTurns = baseTurns.filter((t) => matchedRoots.has(t.rootConversationId));
+      }
+      if (toolFilter) {
+        baseTurns = baseTurns.filter((t) => t.tools.includes(toolFilter));
+      }
+      if (commandFilter) {
+        baseTurns = baseTurns.filter((t) => t.commands.includes(commandFilter));
+      }
+
+      const baseSummary = summarizeTurns(baseTurns);
+      const rawKpi = baseSummary.kpi;
+      const topTools = baseTurns === scopedTurns ? baseSummary.topTools : summarizeTurns(scopedTurns).topTools;
+      const timingSummary = buildTimingSummary(baseTurns, dateRange);
+
+      const historyStats = getSnapshotMemo(snapshot, `histStats:${historyFilterKey}`, () => {
+        let monthlyHistoryTurns = allTurns;
+        if (workspaceFilter) {
+          monthlyHistoryTurns = monthlyHistoryTurns.filter(
+            (t) => (t.workspace || "default-workspace") === workspaceFilter
+          );
+        }
+        if (clientSourceFilter) {
+          monthlyHistoryTurns = monthlyHistoryTurns.filter(
+            (t) => (t.clientSource || "unknown") === clientSourceFilter
+          );
+        }
+        if (poolFilter) {
+          monthlyHistoryTurns = monthlyHistoryTurns.filter(
+            (t) => resolveModelInfo(t.model).poolId === poolFilter
+          );
+        }
+
+        const start30d = addCalendarDays(todayStr, -29);
+        let todayCostUsd = 0;
+        let last30dCostUsd = 0;
+        let last30dTokens = 0;
+        let last30dTurns = 0;
+        for (const t of monthlyHistoryTurns) {
+          if (t.localDate === todayStr) {
+            todayCostUsd += t.costUsd || 0;
+          }
+          if (t.localDate >= start30d && t.localDate <= todayStr) {
+            last30dCostUsd += t.costUsd || 0;
+            last30dTokens += t.totalTokens || 0;
+            last30dTurns += 1;
+          }
+        }
         return {
-          model: info.id,
-          modelDisplay: info.displayName,
-          poolId: info.poolId,
-          poolName: info.poolName,
-          ...summary,
-          sharePct,
-          costSharePct,
+          monthlyHistoryTurns,
+          todayCostUsd,
+          last30dCostUsd,
+          last30dTokens,
+          last30dTurns,
+          monthlyModelSeries: buildMonthlyModelSeries(monthlyHistoryTurns, nowMs, timeZone),
+          daily7d: buildDaily7d(monthlyHistoryTurns, todayStr),
+          heatmap8w: buildHeatmap8w(monthlyHistoryTurns, todayStr),
         };
-      })
-      .sort((a, b) => b.totalTokens - a.totalTokens || a.model.localeCompare(b.model));
+      });
 
-    const sessions = buildSessionsPage(baseTurns, page, pageSize);
-    const usageChart = buildUsageChartSeries(monthlyHistoryTurns, dateRange, { timeZone });
-    const tokenComposition = buildTokenComposition(kpi, baseTurns, snapshot);
-    const stepTurns = stepModelFilter
-      ? baseTurns.filter((t) => t.model === stepModelFilter)
-      : baseTurns;
+      const {
+        monthlyHistoryTurns,
+        todayCostUsd,
+        last30dCostUsd,
+        last30dTokens,
+        last30dTurns,
+        monthlyModelSeries,
+        daily7d,
+        heatmap8w,
+      } = historyStats;
+
+      const kpi = {
+        ...rawKpi,
+        avgTtftSec: timingSummary.avgTtftSec,
+        todayCostUsd,
+        last30dCostUsd,
+        last30dTokens,
+        last30dTurns,
+      };
+
+      const byModel = new Map();
+      for (const t of baseTurns) {
+        let arr = byModel.get(t.model);
+        if (!arr) {
+          arr = [];
+          byModel.set(t.model, arr);
+        }
+        arr.push(t);
+      }
+
+      const models = [...byModel.entries()]
+        .map(([modelId, modelTurns]) => {
+          const info = resolveModelInfo(modelId);
+          const summary = summarizeTurns(modelTurns).kpi;
+          const sharePct =
+            kpi.totalTokens > 0
+              ? Number(((summary.totalTokens / kpi.totalTokens) * 100).toFixed(1))
+              : 0;
+          const costSharePct =
+            kpi.estimatedCostUsd > 0
+              ? Number(((summary.estimatedCostUsd / kpi.estimatedCostUsd) * 100).toFixed(1))
+              : 0;
+          return {
+            model: info.id,
+            modelDisplay: info.displayName,
+            poolId: info.poolId,
+            poolName: info.poolName,
+            ...summary,
+            sharePct,
+            costSharePct,
+          };
+        })
+        .sort((a, b) => b.totalTokens - a.totalTokens || a.model.localeCompare(b.model));
+
+      const sessions = buildSessionsPage(baseTurns, page, pageSize);
+      const usageChart = getSnapshotMemo(snapshot, `usageChart:${dateRange.range}|${dateRange.start}|${dateRange.end}|${historyFilterKey}`, () =>
+        buildUsageChartSeries(monthlyHistoryTurns, dateRange, { timeZone })
+      );
+      const tokenComposition = buildTokenComposition(kpi, baseTurns, snapshot);
+      const stepTurns = stepModelFilter
+        ? baseTurns.filter((t) => t.model === stepModelFilter)
+        : baseTurns;
+      const adaptiveTrend = getSnapshotMemo(snapshot, `adaptiveTrend:${baseFilterKey}`, () =>
+        buildAdaptiveTrend(baseTurns, monthlyHistoryTurns, dateRange, todayStr, timeZone)
+      );
+      const includeStepDetails = !tabScope || tabScope === "steps";
+      const includeLoess = !tabScope || tabScope === "loess";
+      const stepDetails = includeStepDetails
+        ? getSnapshotMemo(snapshot, `steps:${baseFilterKey}|${stepModelFilter || ""}`, () =>
+            buildStepDetails(stepTurns, 500, snapshot)
+          )
+        : null;
+      const loess = includeLoess
+        ? getSnapshotMemo(snapshot, `loess:${baseFilterKey}`, () =>
+            computeMultiModelLoess(baseTurns)
+          )
+        : null;
+      const cardsBucket = Math.floor(nowMs / 10_000);
+      const sessionCards = getSnapshotMemo(
+        snapshot,
+        `cards:${baseFilterKey}|${sortMode}|${searchQuery}|${cardsBucket}`,
+        () => buildSessionCards(baseTurns, snapshot, nowMs, sortMode, searchQuery)
+      );
+
+      return {
+        kpi,
+        topTools,
+        models,
+        sessions,
+        cacheRoi: buildCacheRoi(baseTurns, pricingTable),
+        clientSources,
+        projectRankings: buildProjectRankings(baseTurns),
+        monthlyModelSeries,
+        adaptiveTrend,
+        stepDetails,
+        stepDetailsTotal: stepTurns.length,
+        loess,
+        insights: {
+          activeFilters: {
+            day: dayFilter,
+            workspace: workspaceFilter,
+            clientSource: clientSourceFilter || "all",
+            pool: poolFilter || "all",
+            stepModel: stepModelFilter,
+            skill: skillFilter,
+            tool: toolFilter,
+            command: commandFilter,
+            q: searchQuery || null,
+            sort: sortMode,
+          },
+          agentSplit: buildAgentSplit(baseTurns),
+          daily7d,
+          dailySeries: usageChart.series,
+          dailyGranularity: usageChart.granularity,
+          heatmap8w,
+          tokenComposition,
+          tokenBreakdown: tokenComposition,
+          timing: timingSummary,
+          skills: buildActivityItems(scopedTurns, "skills", nowMs, 30),
+          tools: buildActivityItems(scopedTurns, "tools", nowMs, 30),
+          commands: buildActivityItems(scopedTurns, "commands", nowMs, 30),
+          workspaces,
+          sessionCards,
+        },
+      };
+    });
 
     return {
       view: "overview",
+      _tabScope: tabScope || "all",
       range: dateRange.range,
       dateRange: { start: dateRange.start, end: dateRange.end },
       activePoolId,
       possibleAccountSwitchOrReset,
       pools,
       quota,
-      kpi,
-      topTools,
+      kpi: ovCore.kpi,
+      topTools: ovCore.topTools,
       activeToolFilter: toolFilter,
-      models,
-      sessions,
-      cacheRoi: buildCacheRoi(baseTurns, pricingTable),
+      models: ovCore.models,
+      sessions: ovCore.sessions,
+      cacheRoi: ovCore.cacheRoi,
       live,
-      clientSources,
-      projectRankings: buildProjectRankings(baseTurns),
-      monthlyModelSeries: buildMonthlyModelSeries(monthlyHistoryTurns, nowMs, timeZone),
-      adaptiveTrend: buildAdaptiveTrend(baseTurns, monthlyHistoryTurns, dateRange, todayStr, timeZone),
-      stepDetails: buildStepDetails(stepTurns, 500, snapshot),
-      stepDetailsTotal: stepTurns.length,
-      loess: computeMultiModelLoess(baseTurns),
+      clientSources: ovCore.clientSources,
+      projectRankings: ovCore.projectRankings,
+      monthlyModelSeries: ovCore.monthlyModelSeries,
+      adaptiveTrend: ovCore.adaptiveTrend,
+      stepDetails: ovCore.stepDetails,
+      stepDetailsTotal: ovCore.stepDetailsTotal,
+      loess: ovCore.loess,
       doctor,
-      insights: {
-        activeFilters: {
-          day: dayFilter,
-          workspace: workspaceFilter,
-          clientSource: clientSourceFilter || "all",
-          pool: poolFilter || "all",
-          stepModel: stepModelFilter,
-          skill: skillFilter,
-          tool: toolFilter,
-          command: commandFilter,
-          q: searchQuery || null,
-          sort: sortMode,
-        },
-        agentSplit: buildAgentSplit(baseTurns),
-        daily7d: buildDaily7d(monthlyHistoryTurns, todayStr),
-        dailySeries: usageChart.series,
-        dailyGranularity: usageChart.granularity,
-        heatmap8w: buildHeatmap8w(monthlyHistoryTurns, todayStr),
-        tokenComposition,
-        tokenBreakdown: tokenComposition,
-        timing: timingSummary,
-        skills: buildActivityItems(scopedTurns, "skills", nowMs, 30),
-        tools: buildActivityItems(scopedTurns, "tools", nowMs, 30),
-        commands: buildActivityItems(scopedTurns, "commands", nowMs, 30),
-        workspaces,
-        sessionCards: buildSessionCards(baseTurns, snapshot, nowMs, sortMode, searchQuery),
-      },
+      insights: ovCore.insights,
     };
   }
 

@@ -751,6 +751,8 @@
     colsWrap.className = 'em-hm-cols';
 
     const levels = ['var(--em-hm-0)', 'var(--em-hm-1)', 'var(--em-hm-2)', 'var(--em-hm-3)', 'var(--em-hm-4)'];
+    const bucketByDate = new Map();
+    const frag = document.createDocumentFragment();
 
     weeks.forEach((wk) => {
       const col = document.createElement('div');
@@ -771,30 +773,43 @@
             lvl = ratio >= 0.75 ? 4 : ratio >= 0.5 ? 3 : ratio >= 0.25 ? 2 : 1;
           }
           cell.style.background = levels[lvl];
+          if (b.date) {
+            cell.dataset.date = b.date;
+            bucketByDate.set(b.date, b);
+          }
           if (b.date === todayStr) cell.classList.add('is-today');
           if (activeDay && b.date === activeDay) cell.classList.add('is-active');
-
-          const onHover = (ev) => {
-            rightReadout.textContent = `${b.date} · ${formatTokensCompact(b.totalTokens)} · ${formatUsd(b.costUsd)}`;
-            showGlobalTooltip(b.date, `${Number(b.turns || b.calls || 0)} 轮`, [
-              { color: '#10b981', label: 'Token', value: formatTokensCompact(b.totalTokens), sensitive: true },
-              { color: '#f59e0b', label: '费用', value: formatUsd(b.costUsd), sensitive: true },
-            ], ev);
-          };
-          cell.addEventListener('mouseenter', onHover);
-          cell.addEventListener('mousemove', onHover);
-          cell.addEventListener('mouseleave', () => {
-            rightReadout.textContent = activeDay ? `已筛选 ${activeDay} (再点取消)` : defaultReadout;
-            hideGlobalTooltip();
-          });
-          if (onSelectDay && b.date) {
-            cell.addEventListener('click', () => onSelectDay(b.date));
-          }
         }
         col.appendChild(cell);
       }
-      colsWrap.appendChild(col);
+      frag.appendChild(col);
     });
+    colsWrap.appendChild(frag);
+
+    // Event delegation: 3 listeners total instead of ~1,484 per-cell closures!
+    const handleCellHover = (ev) => {
+      const cell = ev.target?.closest?.('.em-hm-cell[data-date]');
+      if (!cell) return;
+      const b = bucketByDate.get(cell.dataset.date);
+      if (!b) return;
+      rightReadout.textContent = `${b.date} · ${formatTokensCompact(b.totalTokens)} · ${formatUsd(b.costUsd)}`;
+      showGlobalTooltip(b.date, `${Number(b.turns || b.calls || 0)} 轮`, [
+        { color: '#10b981', label: 'Token', value: formatTokensCompact(b.totalTokens), sensitive: true },
+        { color: '#f59e0b', label: '费用', value: formatUsd(b.costUsd), sensitive: true },
+      ], ev);
+    };
+    colsWrap.addEventListener('mouseover', handleCellHover);
+    colsWrap.addEventListener('mousemove', handleCellHover);
+    colsWrap.addEventListener('mouseleave', () => {
+      rightReadout.textContent = activeDay ? `已筛选 ${activeDay} (再点取消)` : defaultReadout;
+      hideGlobalTooltip();
+    });
+    if (onSelectDay) {
+      colsWrap.addEventListener('click', (ev) => {
+        const cell = ev.target?.closest?.('.em-hm-cell[data-date]');
+        if (cell?.dataset?.date) onSelectDay(cell.dataset.date);
+      });
+    }
 
     matrix.appendChild(colsWrap);
     scrollArea.appendChild(matrix);
@@ -1120,7 +1135,8 @@
       dot.style.background = color;
       const lbl = document.createElement('span');
       const pts = m.points || m.scatter || [];
-      lbl.textContent = `${m.modelDisplay || m.label || key} (${pts.length})`;
+      const totalCount = Number.isFinite(Number(m.count)) ? Number(m.count) : pts.length;
+      lbl.textContent = `${m.modelDisplay || m.label || key} (${totalCount})`;
       pill.append(dot, lbl);
       pill.addEventListener('click', () => {
         if (onToggleModel) onToggleModel(key);
@@ -1130,13 +1146,19 @@
     wrap.appendChild(toggleRow);
 
     const visibleModels = models
-      .map((m, i) => ({
-        key: m.model || m.id || `m-${i}`,
-        label: m.modelDisplay || m.label || m.model || `Model ${i + 1}`,
-        color: m.color || DEFAULT_COLORS[i % DEFAULT_COLORS.length],
-        points: Array.isArray(m.points) ? m.points : (Array.isArray(m.scatter) ? m.scatter : []),
-        curve: Array.isArray(m.curve) ? m.curve : [],
-      }))
+      .map((m, i) => {
+        const pts = Array.isArray(m.points) ? m.points : (Array.isArray(m.scatter) ? m.scatter : []);
+        return {
+          key: m.model || m.id || `m-${i}`,
+          label: m.modelDisplay || m.label || m.model || `Model ${i + 1}`,
+          color: m.color || DEFAULT_COLORS[i % DEFAULT_COLORS.length],
+          count: Number.isFinite(Number(m.count)) ? Number(m.count) : pts.length,
+          p98Y: Number.isFinite(Number(m.p98Y)) ? Number(m.p98Y) : null,
+          rawMaxY: Number.isFinite(Number(m.rawMaxY)) ? Number(m.rawMaxY) : null,
+          points: pts,
+          curve: Array.isArray(m.curve) ? m.curve : [],
+        };
+      })
       .filter((m) => !hiddenModels.has(m.key));
 
     if (!visibleModels.length) {
@@ -1152,8 +1174,16 @@
     let maxX = -Infinity;
     let rawMaxY = 0;
     let maxCurveY = 0;
+    let precomputedMaxP98 = 0;
+    let allHaveP98 = visibleModels.length > 0;
     const allPointYs = [];
     for (const m of visibleModels) {
+      if (m.rawMaxY != null && m.rawMaxY > rawMaxY) rawMaxY = m.rawMaxY;
+      if (m.p98Y != null && m.p98Y > 0) {
+        if (m.p98Y > precomputedMaxP98) precomputedMaxP98 = m.p98Y;
+      } else {
+        allHaveP98 = false;
+      }
       for (const p of m.points) {
         const px = Number(p.x ?? 0);
         const py = Number(p.y ?? 0);
@@ -1179,9 +1209,12 @@
     // Robust p98 Y-cap so a single outlier (e.g. 160s TTFT spike) doesn't squash 98% of curves into bottom 10%!
     let maxY = rawMaxY;
     let clippedOutliers = 0;
-    if (allPointYs.length >= 10 && rawMaxY > 0) {
-      const sortedYs = [...allPointYs].sort((a, b) => a - b);
-      const p98 = sortedYs[Math.min(sortedYs.length - 1, Math.floor(sortedYs.length * 0.98))];
+    if ((allPointYs.length >= 10 || allHaveP98) && rawMaxY > 0) {
+      let p98 = precomputedMaxP98;
+      if (!allHaveP98 || p98 <= 0) {
+        const sortedYs = [...allPointYs].sort((a, b) => a - b);
+        p98 = sortedYs[Math.min(sortedYs.length - 1, Math.floor(sortedYs.length * 0.98))];
+      }
       const robustCap = Math.max(p98 * 1.15, maxCurveY * 1.12);
       if (robustCap > 0 && rawMaxY > robustCap * 1.35) {
         maxY = robustCap;
@@ -1282,7 +1315,7 @@
 
     // Draw 95% CI bands (skip wild small-sample bands when n < 20), scatter dots (pinning outliers), and LOESS curves
     for (const m of visibleModels) {
-      if (m.curve.length >= 2 && m.points.length >= 20) {
+      if (m.curve.length >= 2 && m.count >= 20) {
         const upper = m.curve.map((c) => `${xScale(c.x).toFixed(1)},${yScale(c.ciHigh ?? c.y).toFixed(1)}`);
         const lower = [...m.curve].reverse().map((c) => `${xScale(c.x).toFixed(1)},${yScale(Math.max(0, c.ciLow ?? c.y)).toFixed(1)}`);
         svg.appendChild(
@@ -1534,6 +1567,8 @@
       'var(--hm-4, #3b82f6)',
     ];
 
+    const cellByDate = new Map();
+    const frag = document.createDocumentFragment();
     for (const c of cells) {
       const btn = document.createElement('button');
       btn.type = 'button';
@@ -1541,23 +1576,33 @@
       if (c.isFuture) btn.classList.add('future');
       if (activeDay && c.date === activeDay) btn.classList.add('active');
       btn.style.background = c.isFuture ? 'var(--hm-future, rgba(255,255,255,0.025))' : (levelColors[c.level] || levelColors[0]);
-      if (!c.isFuture) {
-        const onHover = (ev) => {
-          const rows = [
-            { color: '#3b82f6', label: 'Token', value: formatTokensCompact(c.totalTokens), sensitive: true },
-            { color: '#10b981', label: '费用', value: formatUsd(c.costUsd), sensitive: true },
-            { color: '#f59e0b', label: '会话', value: `${Number(c.sessions || 0)} 个` },
-          ];
-          showGlobalTooltip(c.date, '点击按日筛选', rows, ev);
-        };
-        btn.addEventListener('mouseenter', onHover);
-        btn.addEventListener('mousemove', onHover);
-        btn.addEventListener('mouseleave', hideGlobalTooltip);
-        btn.addEventListener('click', () => {
-          if (typeof onSelectDay === 'function') onSelectDay(c.date);
-        });
+      if (!c.isFuture && c.date) {
+        btn.dataset.date = c.date;
+        cellByDate.set(c.date, c);
       }
-      grid.appendChild(btn);
+      frag.appendChild(btn);
+    }
+    grid.appendChild(frag);
+    const handleHmHover = (ev) => {
+      const btn = ev.target?.closest?.('.heatmap-cell[data-date]');
+      if (!btn) return;
+      const c = cellByDate.get(btn.dataset.date);
+      if (!c) return;
+      const rows = [
+        { color: '#3b82f6', label: 'Token', value: formatTokensCompact(c.totalTokens), sensitive: true },
+        { color: '#10b981', label: '费用', value: formatUsd(c.costUsd), sensitive: true },
+        { color: '#f59e0b', label: '会话', value: `${Number(c.sessions || 0)} 个` },
+      ];
+      showGlobalTooltip(c.date, '点击按日筛选', rows, ev);
+    };
+    grid.addEventListener('mouseover', handleHmHover);
+    grid.addEventListener('mousemove', handleHmHover);
+    grid.addEventListener('mouseleave', hideGlobalTooltip);
+    if (typeof onSelectDay === 'function') {
+      grid.addEventListener('click', (ev) => {
+        const btn = ev.target?.closest?.('.heatmap-cell[data-date]');
+        if (btn?.dataset?.date) onSelectDay(btn.dataset.date);
+      });
     }
     gridWrap.appendChild(grid);
     wrap.appendChild(gridWrap);

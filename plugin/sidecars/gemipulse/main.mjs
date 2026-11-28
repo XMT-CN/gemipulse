@@ -65,19 +65,42 @@ const SSE_POLL_MS = 1500;
 const SSE_HEARTBEAT_MS = 15000;
 
 let snapshotMemo = null;
+let poolsMemo = null;
 
 function getSnapshot(nowMs = Date.now(), force = false) {
   const wallNow = Date.now();
-  if (!force && snapshotMemo && wallNow - snapshotMemo.wallMs < 350) {
+  if (
+    !force &&
+    snapshotMemo &&
+    Math.abs(nowMs - snapshotMemo.nowMs) < 1200 &&
+    wallNow - snapshotMemo.wallMs < 1200
+  ) {
     return snapshotMemo.snapshot;
   }
   const snapshot = loadTelemetrySnapshot({ antigravityDir, configDir, timeZone, nowMs });
-  snapshotMemo = { wallMs: wallNow, snapshot };
+  snapshotMemo = { wallMs: wallNow, nowMs, snapshot };
   return snapshot;
+}
+
+function getPools(snapshot, nowMs = Date.now(), force = false) {
+  const wallNow = Date.now();
+  if (
+    !force &&
+    poolsMemo &&
+    poolsMemo.snapshotRev === snapshot._rev &&
+    Math.abs(nowMs - poolsMemo.nowMs) < 1200 &&
+    wallNow - poolsMemo.wallMs < 1200
+  ) {
+    return poolsMemo.pools;
+  }
+  const pools = computeQuotaPools(snapshot.allTurns, { configDir, nowMs });
+  poolsMemo = { snapshotRev: snapshot._rev, wallMs: wallNow, nowMs, pools };
+  return pools;
 }
 
 function invalidateMemo() {
   snapshotMemo = null;
+  poolsMemo = null;
 }
 
 function jsonError(err, defaultStatus = 400) {
@@ -90,7 +113,7 @@ function jsonError(err, defaultStatus = 400) {
 function buildState(force = false) {
   const nowMs = Date.now();
   const snapshot = getSnapshot(nowMs, force);
-  const pools = computeQuotaPools(snapshot.allTurns, { configDir, nowMs });
+  const pools = getPools(snapshot, nowMs, force);
   const petState = computePetState(snapshot, pools, { nowMs, timeZone });
   return {
     ...petState,
@@ -143,7 +166,7 @@ function ensureSharedSseTimers() {
         return;
       }
       try {
-        const nextState = buildState(true);
+        const nextState = buildState(false);
         const sig = stateSignature(nextState);
         let frames = null;
         for (const client of sseClients) {
@@ -319,7 +342,7 @@ app.api('/api/state', () => buildState(false), 'GET');
 app.api('/api/analytics', (data = {}) => {
   const nowMs = Date.now();
   const snapshot = getSnapshot(nowMs, false);
-  const pools = computeQuotaPools(snapshot.allTurns, { configDir, nowMs });
+  const pools = getPools(snapshot, nowMs, false);
   return computeAnalytics(
     {
       view: data.view || 'overview',
@@ -338,6 +361,7 @@ app.api('/api/analytics', (data = {}) => {
       q: data.q || undefined,
       sort: data.sort || undefined,
       tab: data.tab || undefined,
+      tabScope: data.tabScope || undefined,
       page: data.page || undefined,
       pageSize: data.pageSize || undefined,
       tool: data.tool || undefined,

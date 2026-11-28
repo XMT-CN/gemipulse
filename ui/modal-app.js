@@ -63,7 +63,35 @@
     return preset[poolId] || preset.gemini;
   }
 
+  const clientAnalyticsCache = new Map();
+  const CLIENT_ANALYTICS_CACHE_TTL_MS = 8000;
+  const CLIENT_ANALYTICS_CACHE_MAX = 16;
+
+  function clearClientAnalyticsCache() {
+    clientAnalyticsCache.clear();
+  }
+
+  function putClientAnalyticsCache(key, data) {
+    if (!key || !data || typeof data !== 'object') return;
+    if (clientAnalyticsCache.has(key)) clientAnalyticsCache.delete(key);
+    clientAnalyticsCache.set(key, { ts: Date.now(), data });
+    if (clientAnalyticsCache.size > CLIENT_ANALYTICS_CACHE_MAX) {
+      const oldest = clientAnalyticsCache.keys().next().value;
+      clientAnalyticsCache.delete(oldest);
+    }
+  }
+
   function apiFetch(url, opts) {
+    const method = String(opts?.method || 'GET').toUpperCase();
+    if (
+      method === 'POST' &&
+      typeof url === 'string' &&
+      (url.startsWith('/api/refresh') ||
+        url.startsWith('/api/quota/calibrate') ||
+        url.startsWith('/api/settings/import'))
+    ) {
+      clearClientAnalyticsCache();
+    }
     if (window.sidecar && typeof window.sidecar.fetch === 'function') {
       return window.sidecar.fetch(url, opts);
     }
@@ -519,6 +547,11 @@
   let planTierRequestSeq = 0;
   let customBudgetEdited = false;
   let activeFetchSeq = 0;
+  let activeFetchController = null;
+  let activeFetchIndicatorTimer = null;
+  const lastTabRenderSig = { live: '', analytics: '', steps: '', settings: '' };
+  let lastMonthlyChartSig = '';
+  let lastHeatmap8wSig = '';
   let sseDebounce = null;
   let resetRefreshTimer = null;
   let pasteParseTimer = null;
@@ -805,6 +838,85 @@
     els.exportMenuBtn?.setAttribute('aria-expanded', 'false');
   }
 
+  function buildTabRenderSig(data, tabName) {
+    if (!data || typeof data !== 'object') return '';
+    const k = data.kpi || {};
+    const dr = data.dateRange || {};
+    if (tabName === 'analytics') {
+      return JSON.stringify([
+        data.range || '',
+        dr.start || '',
+        dr.end || '',
+        k.totalTokens || 0,
+        k.totalTurns || 0,
+        Number(k.estimatedCostUsd || 0).toFixed(4),
+        k.sessionCount || 0,
+        data.insights?.activeFilters || null,
+        uiState.trendMetric,
+        uiState.monthlyMetric,
+        uiState.tokenMode,
+        uiState.rankDim,
+        uiState.rankMetric,
+        uiState.behaviorDim,
+        uiState.monthlyModelFilter,
+        uiState.activeMonth,
+      ]);
+    }
+    if (tabName === 'steps') {
+      const firstStep = Array.isArray(data.stepDetails) && data.stepDetails[0] ? data.stepDetails[0] : null;
+      return JSON.stringify([
+        data.range || '',
+        dr.start || '',
+        dr.end || '',
+        data.stepDetailsTotal || 0,
+        firstStep?.time || '',
+        firstStep?.totalTokens || 0,
+        uiState.stepsSub,
+        uiState.loessMetric,
+        uiState.stepModel,
+        uiState.stepSearch,
+        uiState.stepAnomaly,
+        [...uiState.loessHiddenModels].sort().join(','),
+      ]);
+    }
+    if (tabName === 'live') {
+      const lv = data.live || {};
+      const poolSig = (data.pools || []).map((p) => [
+        p.id,
+        p.sourceMode,
+        p.fiveHour?.remainingPct,
+        p.fiveHour?.usedTokens,
+        p.fiveHour?.resetAt,
+        p.weekly?.remainingPct,
+        p.weekly?.usedTokens,
+        p.weekly?.resetAt,
+      ]);
+      return JSON.stringify([
+        lv.isActive,
+        lv.currentSessionId,
+        lv.currentModel,
+        lv.currentSessionTurns,
+        lv.currentSessionCostUsd,
+        lv.tokPerSec,
+        lv.context?.usedTokens,
+        lv.context?.pct,
+        Number(k.todayCostUsd || 0).toFixed(4),
+        Number(k.last30dCostUsd || 0).toFixed(4),
+        poolSig,
+      ]);
+    }
+    return '';
+  }
+
+  function dataSatisfiesTab(data, tabName, stepsSub = uiState.stepsSub) {
+    if (!data || typeof data !== 'object') return false;
+    if (tabName === 'steps') {
+      if (stepsSub === 'loess') return Boolean(data.loess && data.loess.metrics);
+      return Array.isArray(data.stepDetails);
+    }
+    return true;
+  }
+
   function switchTab(tab) {
     if (!['live', 'analytics', 'steps', 'settings'].includes(tab)) return;
     closeExportDropdown();
@@ -816,8 +928,16 @@
     uiState.activeTab = tab;
     window.AgyCharts?.hideGlobalTooltip?.();
     renderTabVisibility();
-    if (lastData) renderAllViews(lastData);
-    else loadAnalytics();
+    if (lastData && dataSatisfiesTab(lastData, tab)) {
+      const sig = buildTabRenderSig(lastData, tab);
+      if (!sig || lastTabRenderSig[tab] !== sig) {
+        renderAllViews(lastData);
+      } else {
+        renderTopStatusPill(lastData);
+      }
+    } else {
+      loadAnalytics();
+    }
     if (tab === 'settings') {
       if (uiState.settingsSub === 'studio') ensureStudioMounted();
       if (uiState.settingsSub === 'appearance') ensureDiagnosticsLoaded();
@@ -839,9 +959,12 @@
     uiState.stepsSub = sub === 'loess' ? 'loess' : 'list';
     window.AgyCharts?.hideGlobalTooltip?.();
     renderStepsSubVisibility();
-    if (lastData) {
+    if (lastData && dataSatisfiesTab(lastData, 'steps', uiState.stepsSub)) {
       if (uiState.stepsSub === 'loess') renderLoessView(lastData);
       else renderStepsTable(lastData);
+      lastTabRenderSig.steps = buildTabRenderSig(lastData, 'steps');
+    } else {
+      loadAnalytics({ preserveScroll: true });
     }
   }
 
@@ -905,6 +1028,13 @@
     if (uiState.command) p.set('command', uiState.command);
     if (uiState.sessionSearch) p.set('q', uiState.sessionSearch);
     if (uiState.sessionSort && uiState.sessionSort !== 'recent') p.set('sort', uiState.sessionSort);
+    if (!uiState.sessionDrillId) {
+      const scope =
+        uiState.activeTab === 'steps'
+          ? (uiState.stepsSub === 'loess' ? 'loess' : 'steps')
+          : uiState.activeTab;
+      if (scope) p.set('tabScope', scope);
+    }
     return `/api/analytics?${p.toString()}`;
   }
 
@@ -922,25 +1052,80 @@
     } catch {}
   }
 
-  async function loadAnalytics({ preserveScroll = false } = {}) {
+  async function loadAnalytics({ preserveScroll = false, silent = false, force = false } = {}) {
     const seq = ++activeFetchSeq;
     const activePane = uiState.sessionDrillId
       ? els.sessionView
       : ({ live: els.tabLive, analytics: els.tabAnalytics, steps: els.tabSteps, settings: els.tabSettings }[uiState.activeTab]);
     const savedScroll = preserveScroll && activePane ? activePane.scrollTop : 0;
+    const baseUrl = buildAnalyticsUrl();
+
+    // Instant client-side cache hit for rapid range/filter switching (skipped on background sync or forced refresh).
+    if (!silent && !force) {
+      const hit = clientAnalyticsCache.get(baseUrl);
+      if (hit && Date.now() - hit.ts < CLIENT_ANALYTICS_CACHE_TTL_MS) {
+        if (activeFetchController) {
+          try { activeFetchController.abort(); } catch {}
+          activeFetchController = null;
+        }
+        clearTimeout(activeFetchIndicatorTimer);
+        activePane?.classList.remove('is-fetching');
+        const data = hit.data;
+        if (uiState.sessionDrillId) {
+          lastSessionData = data;
+          renderSessionDrillView(data);
+        } else {
+          lastData = data;
+          renderAllViews(data);
+          scheduleResetRefresh(getKnownPools(data));
+        }
+        if (preserveScroll && activePane) {
+          activePane.scrollTop = savedScroll;
+        }
+        return;
+      }
+    }
+
+    // Cancel superseded in-flight HTTP requests immediately on user interactions.
+    if (!silent && activeFetchController) {
+      try { activeFetchController.abort(); } catch {}
+      activeFetchController = null;
+    }
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    if (!silent) {
+      activeFetchController = controller;
+      clearTimeout(activeFetchIndicatorTimer);
+      if (activePane) {
+        activeFetchIndicatorTimer = setTimeout(() => {
+          if (seq === activeFetchSeq) activePane.classList.add('is-fetching');
+        }, 120);
+      }
+    }
+
+    const fetchUrl = silent ? `${baseUrl}${baseUrl.includes('?') ? '&' : '?'}_bg=1` : baseUrl;
 
     try {
-      const res = await apiFetch(buildAnalyticsUrl(), { cache: 'no-store' });
+      const fetchOpts = { cache: 'no-store' };
+      if (controller) fetchOpts.signal = controller.signal;
+      const res = await apiFetch(fetchUrl, fetchOpts);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       if (seq !== activeFetchSeq) return;
+
+      putClientAnalyticsCache(baseUrl, data);
 
       if (uiState.sessionDrillId) {
         lastSessionData = data;
         renderSessionDrillView(data);
       } else {
+        const nextSig = buildTabRenderSig(data, uiState.activeTab);
+        const unchanged = Boolean(silent && lastData && nextSig && lastTabRenderSig[uiState.activeTab] === nextSig);
         lastData = data;
-        renderAllViews(data);
+        if (unchanged) {
+          renderTopStatusPill(data);
+        } else {
+          renderAllViews(data);
+        }
         scheduleResetRefresh(getKnownPools(data));
       }
 
@@ -948,16 +1133,28 @@
         activePane.scrollTop = savedScroll;
       }
     } catch (err) {
-      if (seq !== activeFetchSeq) return;
+      if (seq !== activeFetchSeq || err?.name === 'AbortError') return;
       if (els.liveStatusText) els.liveStatusText.textContent = '离线';
+    } finally {
+      if (seq === activeFetchSeq) {
+        clearTimeout(activeFetchIndicatorTimer);
+        activePane?.classList.remove('is-fetching');
+        if (activeFetchController === controller) activeFetchController = null;
+      }
     }
   }
+
+  window.__agySoftRefresh = () => {
+    if (document.hidden) return;
+    loadAnalytics({ preserveScroll: true, silent: true });
+  };
 
   async function refreshNow() {
     els.refreshBtn?.classList.add('spinning');
     try {
+      clearClientAnalyticsCache();
       await apiFetch('/api/refresh', { method: 'POST' }).catch(() => null);
-      await loadAnalytics({ preserveScroll: true });
+      await loadAnalytics({ preserveScroll: true, force: true });
       if (uiState.activeTab === 'settings' && uiState.settingsSub === 'appearance') {
         await Promise.all([loadBrainStats(true), loadDoctorStats()]);
       }
@@ -1840,6 +2037,76 @@
     }
   }
 
+  function renderAdaptiveTrendCard(data) {
+    const trend = data?.adaptiveTrend || buildFallbackTrend(data);
+    const modeTitles = { hourly: '分时消耗趋势', daily: '每日消耗趋势', heatmap: '活跃热力日历' };
+    if (els.adaptiveTrendTitle) els.adaptiveTrendTitle.textContent = modeTitles[trend.mode] || '趋势概览';
+    if (els.adaptiveTrendSub) els.adaptiveTrendSub.textContent = trend.granularityLabel || '';
+    window.AgyCharts?.renderAdaptiveTrend?.(els.adaptiveTrendChart, trend, {
+      metric: uiState.trendMetric,
+      activeDay: uiState.day,
+      onSelectDay: (dayStr) => {
+        uiState.day = uiState.day === dayStr ? '' : dayStr;
+        loadAnalytics({ preserveScroll: true });
+      },
+    });
+  }
+
+  function buildMonthlyChartSig(data) {
+    const series = Array.isArray(data?.monthlyModelSeries) ? data.monthlyModelSeries : [];
+    const lastM = series[series.length - 1] || null;
+    const totalTok = series.reduce((acc, m) => acc + Number(m?.totalTokens || 0), 0);
+    const totalCost = series.reduce((acc, m) => acc + Number(m?.costUsd || 0), 0);
+    const w = els.monthlyStackedChart ? Math.round(els.monthlyStackedChart.clientWidth || 0) : 0;
+    const theme = document.documentElement.getAttribute('data-theme') || '';
+    return `${theme}|${w}|${series.length}|${lastM?.month || ''}|${totalTok}|${totalCost.toFixed(4)}|${uiState.monthlyMetric}|${uiState.activeMonth}|${uiState.monthlyModelFilter}`;
+  }
+
+  function buildHeatmap8wSig(data) {
+    const cells = Array.isArray(data?.insights?.heatmap8w) ? data.insights.heatmap8w : [];
+    const totalTok = cells.reduce((acc, c) => acc + Number(c?.totalTokens || 0), 0);
+    const lastC = cells[cells.length - 1] || null;
+    const theme = document.documentElement.getAttribute('data-theme') || '';
+    return `${theme}|${cells.length}|${lastC?.date || ''}|${totalTok}|${uiState.day}`;
+  }
+
+  function renderMonthlyStackedCard(data, force = false) {
+    const sig = buildMonthlyChartSig(data);
+    if (!force && sig === lastMonthlyChartSig && els.monthlyStackedChart?.childElementCount > 0) {
+      return;
+    }
+    lastMonthlyChartSig = sig;
+    window.AgyCharts?.renderMonthlyStackedBars?.(els.monthlyStackedChart, data?.monthlyModelSeries || [], {
+      metric: uiState.monthlyMetric,
+      activeMonth: uiState.activeMonth,
+      activeModel: uiState.monthlyModelFilter,
+      onSelectModel: (modelKey, label) => {
+        uiState.monthlyModelFilter = modelKey || '';
+        uiState.monthlyModelLabel = label || modelKey || '';
+        renderMonthlyStackedCard(data, true);
+        lastTabRenderSig.analytics = buildTabRenderSig(data, 'analytics');
+      },
+      onSelectMonth: (monthStr) => {
+        if (uiState.activeMonth === monthStr) {
+          uiState.activeMonth = '';
+          uiState.range = '30d';
+          uiState.from = '';
+          uiState.to = '';
+        } else {
+          const bounds = getMonthDateBounds(monthStr);
+          if (bounds) {
+            uiState.activeMonth = monthStr;
+            uiState.range = 'custom';
+            uiState.day = '';
+            uiState.from = bounds.from;
+            uiState.to = bounds.to;
+          }
+        }
+        loadAnalytics();
+      },
+    });
+  }
+
   function renderAnalyticsTab(data) {
     updateAnalyticsFilterControls(data);
 
@@ -1909,60 +2176,26 @@
     }
 
     // Row 1 Right: Tightened Adaptive Trend / Heatmap
-    const trend = data?.adaptiveTrend || buildFallbackTrend(data);
-    const modeTitles = { hourly: '分时消耗趋势', daily: '每日消耗趋势', heatmap: '活跃热力日历' };
-    if (els.adaptiveTrendTitle) els.adaptiveTrendTitle.textContent = modeTitles[trend.mode] || '趋势概览';
-    if (els.adaptiveTrendSub) els.adaptiveTrendSub.textContent = trend.granularityLabel || '';
-    window.AgyCharts?.renderAdaptiveTrend?.(els.adaptiveTrendChart, trend, {
-      metric: uiState.trendMetric,
-      activeDay: uiState.day,
-      onSelectDay: (dayStr) => {
-        uiState.day = uiState.day === dayStr ? '' : dayStr;
-        loadAnalytics({ preserveScroll: true });
-      },
-    });
+    renderAdaptiveTrendCard(data);
 
     // Row 2: M2 Token Donut + M3 Timing Donut
     renderTokenAndTimingDonuts(data);
 
     // Row 3 Left: Tightened 12-Month Model-Stacked Bars (interactive legend!)
-    window.AgyCharts?.renderMonthlyStackedBars?.(els.monthlyStackedChart, data?.monthlyModelSeries || [], {
-      metric: uiState.monthlyMetric,
-      activeMonth: uiState.activeMonth,
-      activeModel: uiState.monthlyModelFilter,
-      onSelectModel: (modelKey, label) => {
-        uiState.monthlyModelFilter = modelKey || '';
-        uiState.monthlyModelLabel = label || modelKey || '';
-        renderAnalyticsTab(data);
-      },
-      onSelectMonth: (monthStr) => {
-        if (uiState.activeMonth === monthStr) {
-          uiState.activeMonth = '';
-          uiState.range = '30d';
-          uiState.from = '';
-          uiState.to = '';
-        } else {
-          const bounds = getMonthDateBounds(monthStr);
-          if (bounds) {
-            uiState.activeMonth = monthStr;
-            uiState.range = 'custom';
-            uiState.day = '';
-            uiState.from = bounds.from;
-            uiState.to = bounds.to;
-          }
-        }
-        loadAnalytics();
-      },
-    });
+    renderMonthlyStackedCard(data);
 
-    // Row 3 Right: M4 8-Week Activity Heatmap (Always visible!)
+    // Row 3 Right: M4 8-Week Activity Heatmap (Always visible, skipped when range-invariant data unchanged!)
     if (els.heatmap8wSub) {
       els.heatmap8wSub.textContent = uiState.day ? `已筛选 ${uiState.day}` : '点击日期筛选';
     }
-    window.AgyCharts?.renderHeatmap8w?.(els.heatmap8wChart, ins.heatmap8w || [], uiState.day, (dayStr) => {
-      uiState.day = uiState.day === dayStr ? '' : dayStr;
-      loadAnalytics({ preserveScroll: true });
-    });
+    const hmSig = buildHeatmap8wSig(data);
+    if (hmSig !== lastHeatmap8wSig || !els.heatmap8wChart?.childElementCount) {
+      lastHeatmap8wSig = hmSig;
+      window.AgyCharts?.renderHeatmap8w?.(els.heatmap8wChart, ins.heatmap8w || [], uiState.day, (dayStr) => {
+        uiState.day = uiState.day === dayStr ? '' : dayStr;
+        loadAnalytics({ preserveScroll: true });
+      });
+    }
 
     // Row 4 Left: Unified 3-in-1 Ranking Card
     renderUnifiedRanking(data);
@@ -3154,11 +3387,16 @@
 
   function renderAllViews(data) {
     renderTopStatusPill(data);
-    if (uiState.activeTab === 'live') renderLiveTab(data);
-    else if (uiState.activeTab === 'analytics') renderAnalyticsTab(data);
-    else if (uiState.activeTab === 'steps') {
+    if (uiState.activeTab === 'live') {
+      renderLiveTab(data);
+      lastTabRenderSig.live = buildTabRenderSig(data, 'live');
+    } else if (uiState.activeTab === 'analytics') {
+      renderAnalyticsTab(data);
+      lastTabRenderSig.analytics = buildTabRenderSig(data, 'analytics');
+    } else if (uiState.activeTab === 'steps') {
       if (uiState.stepsSub === 'loess') renderLoessView(data);
       else renderStepsTable(data);
+      lastTabRenderSig.steps = buildTabRenderSig(data, 'steps');
     } else if (uiState.activeTab === 'settings') {
       if (uiState.settingsSub === 'calibration') syncManualCalFields(data, { fromAutoRefresh: true });
       else if (uiState.settingsSub === 'appearance' && data?.doctor && !lastDoctorData) renderDoctorCard(data.doctor);
@@ -3424,7 +3662,10 @@
   function connectEvents() {
     if (isSidecarHost) {
       setInterval(() => {
-        if (!document.hidden) loadAnalytics({ preserveScroll: true });
+        if (document.hidden || uiState.activeTab === 'settings') return;
+        const el = document.activeElement;
+        if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT')) return;
+        loadAnalytics({ preserveScroll: true, silent: true });
       }, 5000);
       return;
     }
@@ -3435,7 +3676,7 @@
       source = new EventSource('/api/events');
       source.addEventListener('state', () => {
         clearTimeout(sseDebounce);
-        sseDebounce = setTimeout(() => loadAnalytics({ preserveScroll: true }), 260);
+        sseDebounce = setTimeout(() => loadAnalytics({ preserveScroll: true, silent: true }), 260);
       });
       source.addEventListener('pet-settings', () => syncSettingsFromServer());
       source.onerror = () => {
@@ -3502,6 +3743,9 @@
   for (const pill of els.rangePills) {
     pill.addEventListener('click', () => {
       const next = pill.dataset.range;
+      if (next === uiState.range && !uiState.day && !uiState.activeMonth && next !== 'custom') {
+        return;
+      }
       uiState.range = next;
       uiState.day = '';
       uiState.activeMonth = '';
@@ -3556,9 +3800,14 @@
   if (els.trendMetricSeg) {
     for (const btn of els.trendMetricSeg.querySelectorAll('button')) {
       btn.addEventListener('click', () => {
-        uiState.trendMetric = btn.dataset.metric === 'cost' ? 'cost' : 'tokens';
+        const nextMetric = btn.dataset.metric === 'cost' ? 'cost' : 'tokens';
+        if (uiState.trendMetric === nextMetric) return;
+        uiState.trendMetric = nextMetric;
         for (const b of els.trendMetricSeg.querySelectorAll('button')) b.classList.toggle('active', b === btn);
-        if (lastData) renderAnalyticsTab(lastData);
+        if (lastData) {
+          renderAdaptiveTrendCard(lastData);
+          lastTabRenderSig.analytics = buildTabRenderSig(lastData, 'analytics');
+        }
       });
     }
   }
@@ -3566,9 +3815,14 @@
   if (els.monthlyMetricSeg) {
     for (const btn of els.monthlyMetricSeg.querySelectorAll('button')) {
       btn.addEventListener('click', () => {
-        uiState.monthlyMetric = btn.dataset.metric === 'cost' ? 'cost' : 'tokens';
+        const nextMetric = btn.dataset.metric === 'cost' ? 'cost' : 'tokens';
+        if (uiState.monthlyMetric === nextMetric) return;
+        uiState.monthlyMetric = nextMetric;
         for (const b of els.monthlyMetricSeg.querySelectorAll('button')) b.classList.toggle('active', b === btn);
-        if (lastData) renderAnalyticsTab(lastData);
+        if (lastData) {
+          renderMonthlyStackedCard(lastData);
+          lastTabRenderSig.analytics = buildTabRenderSig(lastData, 'analytics');
+        }
       });
     }
   }

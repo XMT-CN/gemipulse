@@ -40,6 +40,7 @@ const QUERY_PROPS = {
   q: { type: "string", description: "会话关键字搜索" },
   sort: { type: "string", enum: ["recent", "tokens", "context"], description: "会话排序方式" },
   tab: { type: "string", enum: ["models", "sessions", "calls"], description: "明细标签页" },
+  tabScope: { type: "string", enum: ["live", "analytics", "steps", "loess", "settings"], description: "可选面板作用域，按需裁剪非当前标签页的重型载荷" },
   page: { type: "integer", minimum: 1, description: "页码，默认 1" },
   pageSize: { type: "integer", minimum: 1, maximum: 100, description: "每页条数，默认 10" },
   tool: { type: "string", description: "按工具名筛选调用明细" },

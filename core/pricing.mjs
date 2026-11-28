@@ -68,11 +68,67 @@ function sanitizeRates(raw, fallback = null) {
   return res;
 }
 
+const pricingFileCache = new Map();
+const pricingIndexCache = new WeakMap();
+
+function getPricingIndex(pricingTable) {
+  let index = pricingIndexCache.get(pricingTable);
+  if (index) return index;
+  const entries = [];
+  for (const [rawPrefix, rates] of Object.entries(pricingTable)) {
+    const prefix = rawPrefix.toLowerCase();
+    if (!prefix || !rates) continue;
+    entries.push([prefix, rates]);
+  }
+  // Longest prefix first so the first match wins immediately.
+  entries.sort((a, b) => b[0].length - a[0].length);
+  index = { entries, byModel: new Map() };
+  pricingIndexCache.set(pricingTable, index);
+  return index;
+}
+
+function resolveModelRates(normalizedModel, pricingTable) {
+  const index = getPricingIndex(pricingTable);
+  if (index.byModel.has(normalizedModel)) {
+    return index.byModel.get(normalizedModel);
+  }
+  let matched = null;
+  for (let i = 0; i < index.entries.length; i++) {
+    const entry = index.entries[i];
+    if (normalizedModel.startsWith(entry[0])) {
+      matched = { prefix: entry[0], rates: entry[1] };
+      break;
+    }
+  }
+  if (index.byModel.size < 2048) {
+    index.byModel.set(normalizedModel, matched);
+  }
+  return matched;
+}
+
 /**
  * Load pricing table from <configDir>/pricing.json merged over DEFAULT_PRICING_TABLE.
  */
 export function loadPricingTable(configDir = DEFAULT_CONFIG_DIR) {
   ensureMigratedConfigDir(configDir);
+  const cacheKey = typeof configDir === "string" ? configDir : "";
+  const pricingPath = cacheKey ? path.join(cacheKey, "pricing.json") : "";
+  let fileSig = "missing";
+  if (pricingPath) {
+    try {
+      const st = fs.statSync(pricingPath);
+      if (st.isFile()) {
+        fileSig = `${st.mtimeMs}:${st.size}`;
+      }
+    } catch {
+      fileSig = "missing";
+    }
+  }
+  const cached = pricingFileCache.get(cacheKey);
+  if (cached && cached.sig === fileSig) {
+    return cached.table;
+  }
+
   const table = {};
   for (const [key, rates] of Object.entries(DEFAULT_PRICING_TABLE)) {
     table[key.toLowerCase()] = rates.longContext
@@ -80,12 +136,8 @@ export function loadPricingTable(configDir = DEFAULT_CONFIG_DIR) {
       : { ...rates };
   }
 
-  if (!configDir || typeof configDir !== "string") {
-    return table;
-  }
-
-  const pricingPath = path.join(configDir, "pricing.json");
-  if (!fs.existsSync(pricingPath)) {
+  if (!cacheKey || fileSig === "missing") {
+    pricingFileCache.set(cacheKey, { sig: fileSig, table });
     return table;
   }
 
@@ -93,9 +145,11 @@ export function loadPricingTable(configDir = DEFAULT_CONFIG_DIR) {
   try {
     parsed = JSON.parse(fs.readFileSync(pricingPath, "utf8"));
   } catch {
+    pricingFileCache.set(cacheKey, { sig: fileSig, table });
     return table;
   }
   if (!parsed || typeof parsed !== "object") {
+    pricingFileCache.set(cacheKey, { sig: fileSig, table });
     return table;
   }
 
@@ -114,6 +168,7 @@ export function loadPricingTable(configDir = DEFAULT_CONFIG_DIR) {
     }
   }
 
+  pricingFileCache.set(cacheKey, { sig: fileSig, table });
   return table;
 }
 
@@ -129,21 +184,13 @@ export function estimateCallCost(
     return { costUsd: 0, priced: false };
   }
 
-  let bestPrefix = "";
-  let bestRates = null;
-  for (const [rawPrefix, rates] of Object.entries(pricingTable)) {
-    const prefix = rawPrefix.toLowerCase();
-    if (!prefix) continue;
-    if (normalized.startsWith(prefix) && prefix.length > bestPrefix.length) {
-      bestPrefix = prefix;
-      bestRates = rates;
-    }
-  }
-
-  if (!bestRates) {
+  const matched = resolveModelRates(normalized, pricingTable);
+  if (!matched) {
     return { costUsd: 0, priced: false };
   }
 
+  const bestPrefix = matched.prefix;
+  const bestRates = matched.rates;
   const inp = Math.max(0, Number(inputTokens) || 0);
   const out = Math.max(0, Number(outputTokens) || 0);
   const cr = Math.max(0, Number(cacheReadTokens) || 0);
@@ -162,6 +209,47 @@ export function estimateCallCost(
     cacheSavedUsd: Number.isFinite(cacheSavedUsd) ? cacheSavedUsd : 0,
     priced: true,
     matchedPrefix: bestPrefix,
+  };
+}
+
+/**
+ * Fast combined estimate returning costUsd, costWithoutCacheUsd, and cacheSavedUsd in a single lookup.
+ */
+export function estimateCallCostBundle(
+  { model, inputTokens = 0, outputTokens = 0, cacheReadTokens = 0 } = {},
+  pricingTable = DEFAULT_PRICING_TABLE
+) {
+  const normalized = typeof model === "string" ? model.trim().toLowerCase() : "";
+  if (!normalized || normalized === "unknown" || !pricingTable || typeof pricingTable !== "object") {
+    return { costUsd: 0, costWithoutCacheUsd: 0, cacheSavedUsd: 0, priced: false };
+  }
+  const matched = resolveModelRates(normalized, pricingTable);
+  if (!matched) {
+    return { costUsd: 0, costWithoutCacheUsd: 0, cacheSavedUsd: 0, priced: false };
+  }
+  const bestRates = matched.rates;
+  const inp = Math.max(0, Number(inputTokens) || 0);
+  const out = Math.max(0, Number(outputTokens) || 0);
+  const cr = Math.max(0, Number(cacheReadTokens) || 0);
+  const promptTokens = inp + cr;
+  const activeRates =
+    promptTokens > LONG_CONTEXT_THRESHOLD_TOKENS && bestRates.longContext
+      ? bestRates.longContext
+      : bestRates;
+  const costUsd =
+    (inp * activeRates.input + out * activeRates.output + cr * activeRates.cacheRead) / 1_000_000;
+  const costWithoutCacheUsd =
+    cr > 0
+      ? ((inp + cr) * activeRates.input + out * activeRates.output) / 1_000_000
+      : costUsd;
+  const cacheSavedUsd =
+    (cr * Math.max(0, activeRates.input - activeRates.cacheRead)) / 1_000_000;
+  return {
+    costUsd: Number.isFinite(costUsd) ? costUsd : 0,
+    costWithoutCacheUsd: Number.isFinite(costWithoutCacheUsd) ? costWithoutCacheUsd : 0,
+    cacheSavedUsd: Number.isFinite(cacheSavedUsd) ? cacheSavedUsd : 0,
+    priced: true,
+    matchedPrefix: matched.prefix,
   };
 }
 

@@ -97,6 +97,21 @@ function createMcpBridgeShim(embeddedPetsData) {
   const EMBEDDED_ASSETS = ${JSON.stringify(embeddedPetsData.assetDataUris)};
   let nextRpcId = 1, activeTools = 0, ready = false, initialConsumed = false, refreshNext = false;
   let cachedResult = null;
+  const analyticsCache = new Map();
+  const ANALYTICS_CACHE_TTL_MS = 8000;
+  const ANALYTICS_CACHE_MAX = 16;
+  let analyticsInFlight = false;
+  let pendingAnalyticsSlot = null;
+  const clearAnalyticsCache = () => { cachedResult = null; analyticsCache.clear(); };
+  const putAnalyticsCache = (key, data) => {
+    if (!key || !data || typeof data !== 'object') return;
+    if (analyticsCache.has(key)) analyticsCache.delete(key);
+    analyticsCache.set(key, { ts: Date.now(), data });
+    if (analyticsCache.size > ANALYTICS_CACHE_MAX) {
+      const oldest = analyticsCache.keys().next().value;
+      analyticsCache.delete(oldest);
+    }
+  };
   const pendingRpc = new Map(), toolQueue = [], resultWaiters = [];
   let resolveReady;
   const readyPromise = new Promise((r) => { resolveReady = r; });
@@ -121,6 +136,41 @@ function createMcpBridgeShim(embeddedPetsData) {
         .finally(() => { activeTools--; if (toolQueue.length) toolQueue.shift()(); });
     };
     if (activeTools < 4) run(); else toolQueue.push(run);
+  });
+  // Coalesce rapid analytics switches: keep at most 1 in-flight + 1 latest queued call so stale clicks never pile up in MCP RPC.
+  const callAnalyticsCoalesced = (args, cacheKey) => new Promise((resolve, reject) => {
+    const execute = (slot) => {
+      analyticsInFlight = true;
+      callTool('get_usage_analytics', slot.args)
+        .then((data) => {
+          if (slot.cacheKey && !slot.args.refresh) putAnalyticsCache(slot.cacheKey, data);
+          else if (slot.cacheKey) putAnalyticsCache(slot.cacheKey, data);
+          slot.resolve(data);
+        })
+        .catch(slot.reject)
+        .finally(() => {
+          analyticsInFlight = false;
+          if (pendingAnalyticsSlot) {
+            const nextSlot = pendingAnalyticsSlot;
+            pendingAnalyticsSlot = null;
+            execute(nextSlot);
+          }
+        });
+    };
+    const slot = { args, cacheKey, resolve, reject };
+    if (!analyticsInFlight) {
+      execute(slot);
+      return;
+    }
+    if (pendingAnalyticsSlot) {
+      const superseded = pendingAnalyticsSlot;
+      pendingAnalyticsSlot = slot;
+      const abortErr = new Error('Superseded analytics request');
+      abortErr.name = 'AbortError';
+      superseded.reject(abortErr);
+      return;
+    }
+    pendingAnalyticsSlot = slot;
   });
 
   function getStoredThemeMode() {
@@ -176,7 +226,7 @@ function createMcpBridgeShim(embeddedPetsData) {
     const isSpecificTarget =
       (sc.view === 'model' && sc.model) ||
       (sc.view === 'session' && sc.session?.conversationId);
-    const activeTabBtn = document.querySelector('.tab-btn.active')?.dataset?.tab || 'live';
+    const activeTabBtn = document.querySelector('.main-tab-btn.active')?.dataset?.tab || 'live';
     const isSessionView = Boolean(
       document.getElementById('sessionView') &&
       !document.getElementById('sessionView').classList.contains('hidden')
@@ -271,7 +321,7 @@ function createMcpBridgeShim(embeddedPetsData) {
   window.fetch = async (input, init) => {
     const url = new URL(String(input), 'http://local');
     if (url.pathname === '/api/refresh') {
-      cachedResult = null;
+      clearAnalyticsCache();
       refreshNext = true;
       return jsonRes({ ok: true });
     }
@@ -286,7 +336,7 @@ function createMcpBridgeShim(embeddedPetsData) {
     if (url.pathname === '/api/quota/calibrate' && init?.method?.toUpperCase() === 'POST') {
       try {
         const body = init?.body ? JSON.parse(String(init.body)) : {};
-        cachedResult = null;
+        clearAnalyticsCache();
         return jsonRes(await callTool('calibrate_quota', body));
       } catch (err) {
         return jsonRes({ ok: false, error: err?.message || 'Calibration failed' }, 400);
@@ -343,7 +393,7 @@ function createMcpBridgeShim(embeddedPetsData) {
       try {
         const body = init?.body ? JSON.parse(String(init.body)) : {};
         clearStudioCache();
-        cachedResult = null;
+        clearAnalyticsCache();
         return jsonRes(await callTool('import_settings', body));
       } catch (err) {
         return jsonRes({ ok: false, error: err?.message || 'Import failed' }, 400);
@@ -352,15 +402,26 @@ function createMcpBridgeShim(embeddedPetsData) {
     if (url.pathname === '/api/analytics') {
       await Promise.race([readyPromise, new Promise((r) => setTimeout(r, 1500))]);
       const p = url.searchParams;
+      const isBgSync = p.get('_bg') === '1';
       const reqView = p.get('view') || 'overview';
       const reqModel = p.get('model') || '';
       const reqRange = p.get('range') || 'today';
+      const cacheParams = new URLSearchParams(p);
+      cacheParams.delete('_bg');
+      cacheParams.sort();
+      const cacheKey = cacheParams.toString();
       if (!initialConsumed) {
         initialConsumed = true;
         if (!cachedResult) await new Promise((r) => {
           const timer = setTimeout(r, 400);
           resultWaiters.push(() => { clearTimeout(timer); r(); });
         });
+      }
+      if (!refreshNext && !isBgSync) {
+        const hit = analyticsCache.get(cacheKey);
+        if (hit && Date.now() - hit.ts < ANALYTICS_CACHE_TTL_MS) {
+          return jsonRes(hit.data);
+        }
       }
       if (!refreshNext && cachedResult && Date.now() - cachedResult.ts < 3000) {
         const d = cachedResult.data;
@@ -391,18 +452,19 @@ function createMcpBridgeShim(embeddedPetsData) {
           (reqView !== 'session' || d.session?.conversationId === (p.get('session') || ''));
         if (match && !p.get('tool') && !p.get('workspace') && !p.get('skill') && !p.get('command') && !p.get('stepModel') && !p.get('q') && (Number(p.get('page') || 1) === 1)) {
           cachedResult = null;
+          putAnalyticsCache(cacheKey, d);
           return jsonRes(d);
         }
       }
       const args = { view: reqView, range: reqRange };
-      for (const k of ['model', 'session', 'from', 'to', 'day', 'workspace', 'skill', 'command', 'pool', 'stepModel', 'clientSource', 'q', 'sort', 'tab', 'tool']) {
+      for (const k of ['model', 'session', 'from', 'to', 'day', 'workspace', 'skill', 'command', 'pool', 'stepModel', 'clientSource', 'q', 'sort', 'tab', 'tabScope', 'tool']) {
         const v = p.get(k);
         if (v) args[k] = v;
       }
       args.page = Number(p.get('page') || 1) || 1;
       args.pageSize = Number(p.get('pageSize') || 10) || 10;
       if (refreshNext) { args.refresh = true; refreshNext = false; }
-      return jsonRes(await callTool('get_usage_analytics', args));
+      return jsonRes(await callAnalyticsCoalesced(args, cacheKey));
     }
     if (url.pathname === '/api/pets' && (!init?.method || init.method.toUpperCase() === 'GET')) {
       try {
@@ -503,24 +565,31 @@ function createMcpBridgeShim(embeddedPetsData) {
       if (!ready) { ready = true; resolveReady(); }
     }
     setInterval(() => {
-      if (!ready || document.hidden || activeTools > 0) return;
+      if (!ready || document.hidden || activeTools > 0 || analyticsInFlight) return;
       const el = document.activeElement;
       if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable)) return;
-      const activeTab = document.querySelector('.tab-btn.active')?.dataset?.tab || 'live';
+      const activeTab = document.querySelector('.main-tab-btn.active')?.dataset?.tab || 'live';
       if (activeTab === 'settings') return;
-      const refreshBtn = document.getElementById('refreshBtn');
-      if (refreshBtn && !refreshBtn.disabled) refreshBtn.click();
+      if (typeof window.__agySoftRefresh === 'function') {
+        window.__agySoftRefresh();
+      }
     }, 30000);
-    let lastW = 0, lastH = 0;
+    let lastW = 0, lastH = 0, resizeRaf = 0;
     const target = document.querySelector('.modal-shell') || document.documentElement;
     if (typeof ResizeObserver === 'function' && target) {
       new ResizeObserver(() => {
-        const r = target.getBoundingClientRect();
-        const w = Math.ceil(r.width), h = Math.ceil(r.height);
-        if (w > 0 && h > 0 && (w !== lastW || h !== lastH)) {
-          lastW = w; lastH = h;
-          sendRpc({ jsonrpc: '2.0', method: 'ui/notifications/size-changed', params: { width: w, height: h } });
-        }
+        if (resizeRaf) return;
+        const flush = () => {
+          resizeRaf = 0;
+          const r = target.getBoundingClientRect();
+          const w = Math.ceil(r.width), h = Math.ceil(r.height);
+          if (w > 0 && h > 0 && (w !== lastW || h !== lastH)) {
+            lastW = w; lastH = h;
+            sendRpc({ jsonrpc: '2.0', method: 'ui/notifications/size-changed', params: { width: w, height: h } });
+          }
+        };
+        if (typeof requestAnimationFrame === 'function') resizeRaf = requestAnimationFrame(flush);
+        else flush();
       }).observe(target);
     }
   })();

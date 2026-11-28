@@ -194,14 +194,15 @@ export function createAppServer(options = {}) {
   let sharedHeartbeatTimer = null;
   let boundPort = 0;
   let snapshotMemo = null;
+  let poolsMemo = null;
 
   function getSnapshot(nowMs, force = false) {
     const wallNow = Date.now();
     if (
       !force &&
       snapshotMemo &&
-      snapshotMemo.nowMs === nowMs &&
-      wallNow - snapshotMemo.wallMs < 350
+      Math.abs(nowMs - snapshotMemo.nowMs) < 1200 &&
+      wallNow - snapshotMemo.wallMs < 1200
     ) {
       return snapshotMemo.snapshot;
     }
@@ -217,17 +218,34 @@ export function createAppServer(options = {}) {
     return snapshot;
   }
 
+  function getPools(snapshot, nowMs, force = false) {
+    const wallNow = Date.now();
+    if (
+      !force &&
+      poolsMemo &&
+      poolsMemo.snapshotRev === snapshot._rev &&
+      Math.abs(nowMs - poolsMemo.nowMs) < 1200 &&
+      wallNow - poolsMemo.wallMs < 1200
+    ) {
+      return poolsMemo.pools;
+    }
+    const pools = computeQuotaPools(snapshot.allTurns, {
+      configDir,
+      nowMs,
+    });
+    poolsMemo = { snapshotRev: snapshot._rev, wallMs: wallNow, nowMs, pools };
+    return pools;
+  }
+
   function invalidateMemo() {
     snapshotMemo = null;
+    poolsMemo = null;
   }
 
   function buildState(force = false) {
     const nowMs = getNowMs();
     const snapshot = getSnapshot(nowMs, force);
-    const pools = computeQuotaPools(snapshot.allTurns, {
-      configDir,
-      nowMs,
-    });
+    const pools = getPools(snapshot, nowMs, force);
     const petSettings = loadPetSettings(configDir);
     const petState = computePetState(snapshot, pools, {
       nowMs,
@@ -244,10 +262,7 @@ export function createAppServer(options = {}) {
   function buildAnalytics(searchParams) {
     const nowMs = getNowMs();
     const snapshot = getSnapshot(nowMs, false);
-    const pools = computeQuotaPools(snapshot.allTurns, {
-      configDir,
-      nowMs,
-    });
+    const pools = getPools(snapshot, nowMs, false);
 
     return computeAnalytics(
       {
@@ -267,6 +282,7 @@ export function createAppServer(options = {}) {
         q: searchParams.get("q") || undefined,
         sort: searchParams.get("sort") || undefined,
         tab: searchParams.get("tab") || undefined,
+        tabScope: searchParams.get("tabScope") || undefined,
         page: searchParams.get("page") || undefined,
         pageSize: searchParams.get("pageSize") || undefined,
         tool: searchParams.get("tool") || undefined,
@@ -301,7 +317,7 @@ export function createAppServer(options = {}) {
           return;
         }
         try {
-          const nextState = buildState(true);
+          const nextState = buildState(false);
           const sig = stateSignature(nextState);
           let frames = null;
           for (const client of sseClients) {

@@ -1218,6 +1218,11 @@ body.modal-body {
   display: flex;
   flex-direction: column;
   gap: 9px;
+  transition: opacity 120ms ease;
+}
+
+.tab-pane.is-fetching {
+  opacity: 0.72;
 }
 
 .tab-pane::-webkit-scrollbar {
