@@ -81,8 +81,10 @@ import {
   buildDoctorInfo,
   buildExportReportPayload,
   buildUsageChartSeries,
+  classifyHeatmapLevel,
   clearTelemetryCache,
   computeAnalytics,
+  computeHeatmapScale,
   computePetState,
   flushTelemetryParseCache,
   formatDisplayTime,
@@ -5469,4 +5471,103 @@ test("v3.4.3: performance optimizations — LOESS scatter compaction, snapshot f
   assert.ok(bundleSrc.includes("callAnalyticsCoalesced"), "MCP bridge should coalesce rapid analytics switches");
   assert.ok(bundleSrc.includes("__agySoftRefresh"), "MCP bridge 30s timer should soft-refresh without nuking caches");
   assert.ok(!bundleSrc.includes("refreshBtn.click()"), "MCP bridge must not click #refreshBtn every 30s");
+});
+
+test("heatmap quantile scaling resists extreme outlier spikes and preserves small-sample fallbacks + interactive legend", () => {
+  // 1. Empty, 1-day, <4-day, and all-equal fallbacks
+  const emptyScale = computeHeatmapScale([]);
+  assert.equal(emptyScale.mode, "empty");
+  assert.equal(classifyHeatmapLevel(0, emptyScale), 0);
+
+  const singleScale = computeHeatmapScale([50_000]);
+  assert.equal(singleScale.mode, "linear");
+  assert.equal(classifyHeatmapLevel(50_000, singleScale), 4, "single active day should render at level 4");
+
+  const equalScale = computeHeatmapScale([100, 100, 100, 100, 100]);
+  assert.equal(equalScale.mode, "linear");
+  assert.equal(classifyHeatmapLevel(100, equalScale), 4, "identical active days should not collapse to level 1");
+
+  const threeScale = computeHeatmapScale([10, 60, 100]);
+  assert.equal(threeScale.mode, "linear");
+  assert.deepEqual(
+    [10, 60, 100].map((v) => classifyHeatmapLevel(v, threeScale)),
+    [1, 3, 4]
+  );
+
+  // 2. Heavy-tailed distribution with an extreme peak day (like 854.7M vs 0.01M..32.9M)
+  const heavyTail = [
+    10_000, 20_000, 30_000, 200_000, 840_000, 890_000,
+    2_220_000, 2_870_000, 5_400_000, 6_070_000, 7_160_000, 8_570_000,
+    12_820_000, 15_910_000, 19_990_000, 32_870_000,
+    193_190_000, 213_170_000, 349_970_000, 356_520_000, 403_050_000, 459_240_000, 854_740_000,
+  ];
+  const qScale = computeHeatmapScale(heavyTail);
+  assert.equal(qScale.mode, "quantile");
+  const buckets = [0, 0, 0, 0, 0];
+  for (const v of heavyTail) buckets[classifyHeatmapLevel(v, qScale)]++;
+  assert.equal(buckets[0], 0);
+  // Every non-zero level (1..4) must be meaningfully populated instead of collapsing into level 1
+  for (const lvl of [1, 2, 3, 4]) {
+    assert.ok(buckets[lvl] >= 4 && buckets[lvl] <= 8, `level ${lvl} should be balanced (got ${buckets[lvl]})`);
+  }
+  assert.equal(classifyHeatmapLevel(0, qScale), 0);
+  assert.equal(classifyHeatmapLevel(32_870_000, qScale), 3);
+  assert.equal(classifyHeatmapLevel(854_740_000, qScale), 4);
+
+  // 3. End-to-end buildHeatmap8w integration with outlier day
+  const fx = createTempFixture();
+  try {
+    const tz = "Asia/Shanghai";
+    const nowMs = Date.parse("2026-11-28T10:00:00+08:00");
+    const samples = [
+      ["2026-11-10T10:00:00+08:00", 1_000],
+      ["2026-11-12T10:00:00+08:00", 2_000],
+      ["2026-11-14T10:00:00+08:00", 5_000],
+      ["2026-11-16T10:00:00+08:00", 10_000],
+      ["2026-11-18T10:00:00+08:00", 20_000],
+      ["2026-11-20T10:00:00+08:00", 40_000],
+      ["2026-11-22T10:00:00+08:00", 80_000],
+      ["2026-11-26T10:00:00+08:00", 10_000_000],
+    ];
+    const logDir = path.join(fx.brainDir, "88888888-8888-4888-8888-888888888881", ".system_generated", "logs");
+    fs.mkdirSync(logDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(logDir, "transcript.jsonl"),
+      samples
+        .map(([ts, tok], idx) =>
+          JSON.stringify({
+            type: "PLANNER_RESPONSE",
+            step_index: idx + 1,
+            created_at: ts,
+            model: "gemini-4-hydrogen-high",
+            input_tokens: tok,
+            output_tokens: 0,
+          })
+        )
+        .join("\n") + "\n",
+      "utf8"
+    );
+    clearTelemetryCache();
+    const snap = loadTelemetrySnapshot({ antigravityDir: fx.antigravityDir, configDir: fx.configDir, timeZone: tz, nowMs });
+    const an = computeAnalytics({ range: "30d", tabScope: "analytics" }, { snapshot: snap, timeZone: tz, nowMs, pools: [] });
+    const activeCells = an.insights.heatmap8w.filter((c) => !c.isFuture && c.totalTokens > 0);
+    assert.equal(activeCells.length, 8);
+    const byDate = new Map(activeCells.map((c) => [c.date, c.level]));
+    assert.equal(byDate.get("2026-11-10"), 1);
+    assert.equal(byDate.get("2026-11-16"), 2);
+    assert.equal(byDate.get("2026-11-20"), 3);
+    assert.equal(byDate.get("2026-11-26"), 4);
+  } finally {
+    clearTelemetryCache();
+    fx.cleanup();
+  }
+
+  // 4. UI legend hover tooltip + highlight wiring guard
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const chartsSrc = fs.readFileSync(path.join(repoRoot, "ui", "insights-charts.js"), "utf8");
+  assert.ok(chartsSrc.includes("attachHeatmapScaleLegend"), "charts should wire interactive heatmap scale legend");
+  assert.ok(chartsSrc.includes("buildHeatmapLegendMeta"), "charts should compute legend range tooltips");
+  assert.ok(chartsSrc.includes("dataset.highlightLevel"), "legend hover should cross-highlight matching cells");
+  const cssSrc = fs.readFileSync(path.join(repoRoot, "ui", "styles.css"), "utf8");
+  assert.ok(cssSrc.includes('[data-highlight-level="4"]'), "styles should support legend hover cell highlighting");
 });

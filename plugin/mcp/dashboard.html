@@ -2230,10 +2230,42 @@ html[data-theme="light"] .tree-sub-tag {
 }
 
 .scale-sq {
-  width: 9px;
-  height: 9px;
+  width: 10px;
+  height: 10px;
   border-radius: 2px;
   display: inline-block;
+  cursor: help;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  transition: transform 110ms ease, box-shadow 110ms ease;
+}
+
+html[data-theme="light"] .scale-sq {
+  border-color: rgba(15, 23, 42, 0.1);
+}
+
+.scale-sq:hover {
+  transform: scale(1.26);
+  box-shadow: 0 0 0 1.5px var(--blue);
+}
+
+/* Legend hover cross-highlighting for both 8w & emerald heatmaps */
+.heatmap-grid[data-highlight-level] .heatmap-cell:not(.future),
+.em-hm-cols[data-highlight-level] .em-hm-cell:not(.is-pad) {
+  opacity: 0.24;
+}
+
+.heatmap-grid[data-highlight-level="0"] .heatmap-cell[data-level="0"]:not(.future),
+.heatmap-grid[data-highlight-level="1"] .heatmap-cell[data-level="1"]:not(.future),
+.heatmap-grid[data-highlight-level="2"] .heatmap-cell[data-level="2"]:not(.future),
+.heatmap-grid[data-highlight-level="3"] .heatmap-cell[data-level="3"]:not(.future),
+.heatmap-grid[data-highlight-level="4"] .heatmap-cell[data-level="4"]:not(.future),
+.em-hm-cols[data-highlight-level="0"] .em-hm-cell[data-level="0"]:not(.is-pad),
+.em-hm-cols[data-highlight-level="1"] .em-hm-cell[data-level="1"]:not(.is-pad),
+.em-hm-cols[data-highlight-level="2"] .em-hm-cell[data-level="2"]:not(.is-pad),
+.em-hm-cols[data-highlight-level="3"] .em-hm-cell[data-level="3"]:not(.is-pad),
+.em-hm-cols[data-highlight-level="4"] .em-hm-cell[data-level="4"]:not(.is-pad) {
+  opacity: 1;
+  box-shadow: 0 0 0 1.2px var(--blue);
 }
 
 /* 12-Month Stacked Legend */
@@ -7591,12 +7623,156 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     el.appendChild(wrap);
   }
 
+  // Shared quantile-first heatmap scaling (matches core/telemetry.mjs computeHeatmapScale)
+  function computeHeatmapScale(positiveValues = []) {
+    const sorted = [];
+    for (const raw of positiveValues) {
+      const v = Number(raw);
+      if (Number.isFinite(v) && v > 0) sorted.push(v);
+    }
+    const activeDays = sorted.length;
+    if (activeDays === 0) {
+      return { mode: 'empty', thresholds: [0, 0, 0], min: 0, max: 0, activeDays: 0 };
+    }
+    sorted.sort((a, b) => a - b);
+    const min = sorted[0];
+    const max = sorted[activeDays - 1];
+
+    if (activeDays >= 4 && min < max) {
+      const quantile = (p) => {
+        const pos = (activeDays - 1) * p;
+        const lo = Math.floor(pos);
+        const hi = Math.ceil(pos);
+        return sorted[lo] + (sorted[hi] - sorted[lo]) * (pos - lo);
+      };
+      const t1 = quantile(0.25);
+      const t2 = quantile(0.5);
+      const t3 = quantile(0.75);
+      if (t3 > t1) {
+        return { mode: 'quantile', thresholds: [t1, t2, t3], min, max, activeDays };
+      }
+    }
+    return {
+      mode: 'linear',
+      thresholds: [max * 0.25, max * 0.5, max * 0.75],
+      min,
+      max,
+      activeDays,
+    };
+  }
+
+  function classifyHeatmapLevel(value, scale) {
+    const v = Number(value || 0);
+    if (!Number.isFinite(v) || v <= 0 || !scale || !(scale.max > 0)) return 0;
+    if (scale.mode === 'quantile' && Array.isArray(scale.thresholds) && scale.thresholds.length === 3) {
+      const [t1, t2, t3] = scale.thresholds;
+      if (v <= t1) return 1;
+      if (v <= t2) return 2;
+      if (v <= t3) return 3;
+      return 4;
+    }
+    return Math.min(4, Math.max(1, Math.ceil((v / scale.max) * 4)));
+  }
+
+  function buildHeatmapLegendMeta(scale, countsByLevel, { isCost = false } = {}) {
+    const fmt = (v) => (isCost ? formatUsd(v) : formatTokensCompact(v));
+    const metricLabel = isCost ? '费用区间' : 'Token 区间';
+    const isQuantile = scale?.mode === 'quantile';
+    const hasData = (scale?.activeDays || 0) > 0 && (scale?.max || 0) > 0;
+    const [t1, t2, t3] = Array.isArray(scale?.thresholds) ? scale.thresholds : [0, 0, 0];
+    const maxVal = Number(scale?.max || 0);
+    const minVal = Number(scale?.min || 0);
+    const zeroFloor = isCost ? '> $0' : '1';
+    const scaleTag = isQuantile ? '非零日分位数' : (hasData ? '峰值线性分档' : '暂无记录');
+
+    const levels = [
+      {
+        level: 0,
+        title: '档位 0 · 无活跃',
+        badge: scaleTag,
+        rangeText: isCost ? '$0.00' : '0',
+      },
+      {
+        level: 1,
+        title: '档位 1 · 轻度',
+        badge: isQuantile ? '≤ P25' : '≤ 25% 峰值',
+        rangeText: hasData ? `${zeroFloor} ~ ${fmt(t1)}` : '—',
+      },
+      {
+        level: 2,
+        title: '档位 2 · 中低',
+        badge: isQuantile ? 'P25 ~ P50' : '25% ~ 50% 峰值',
+        rangeText: hasData ? `${fmt(t1)} ~ ${fmt(t2)}` : '—',
+      },
+      {
+        level: 3,
+        title: '档位 3 · 中高',
+        badge: isQuantile ? 'P50 ~ P75' : '50% ~ 75% 峰值',
+        rangeText: hasData ? `${fmt(t2)} ~ ${fmt(t3)}` : '—',
+      },
+      {
+        level: 4,
+        title: '档位 4 · 高峰',
+        badge: isQuantile ? '> P75 (Top 25%)' : '> 75% 峰值',
+        rangeText: !hasData
+          ? '—'
+          : (minVal === maxVal ? `${fmt(maxVal)} (峰值)` : `${fmt(t3)} ~ ${fmt(maxVal)}`),
+      },
+    ];
+
+    return levels.map((item) => ({
+      ...item,
+      metricLabel,
+      days: Number(countsByLevel?.[item.level] || 0),
+    }));
+  }
+
+  function attachHeatmapScaleLegend(scaleEl, levelColors, legendMeta, highlightTargetEl) {
+    scaleEl.appendChild(document.createTextNode('少 '));
+    levelColors.forEach((col, lvl) => {
+      const sq = document.createElement('span');
+      sq.className = 'scale-sq';
+      sq.style.background = col;
+      sq.dataset.scaleLevel = String(lvl);
+      const meta = legendMeta[lvl];
+      if (meta) {
+        sq.setAttribute('aria-label', `${meta.title} ${meta.rangeText}`);
+      }
+      scaleEl.appendChild(sq);
+    });
+    scaleEl.appendChild(document.createTextNode(' 多'));
+
+    const handleLegendHover = (ev) => {
+      const sq = ev.target?.closest?.('.scale-sq[data-scale-level]');
+      if (!sq) return;
+      const lvl = Number(sq.dataset.scaleLevel);
+      const meta = legendMeta[lvl];
+      if (!meta) return;
+      if (highlightTargetEl) {
+        highlightTargetEl.dataset.highlightLevel = String(lvl);
+      }
+      const rows = [
+        { color: levelColors[lvl], label: meta.metricLabel, value: meta.rangeText, sensitive: lvl > 0 },
+        { color: '#64748b', label: '命中天数', value: `${meta.days} 天` },
+      ];
+      showGlobalTooltip(meta.title, meta.badge, rows, ev);
+    };
+    scaleEl.addEventListener('mouseover', handleLegendHover);
+    scaleEl.addEventListener('mousemove', handleLegendHover);
+    scaleEl.addEventListener('mouseleave', () => {
+      if (highlightTargetEl) {
+        delete highlightTargetEl.dataset.highlightLevel;
+      }
+      hideGlobalTooltip();
+    });
+  }
+
   // Emerald Calendar Heatmap (>90d)
   function renderEmeraldHeatmap(el, adaptiveTrend, { metric, activeDay, onSelectDay }) {
     const buckets = Array.isArray(adaptiveTrend?.buckets) ? adaptiveTrend.buckets : [];
     const isCost = metric === 'cost';
     const getVal = (b) => (isCost ? Number(b.costUsd || 0) : Number(b.totalTokens || 0));
-    const maxVal = Math.max(1e-6, ...buckets.map(getVal));
+    const scale = computeHeatmapScale(buckets.map(getVal));
 
     // Find peak bucket
     let peakBucket = null;
@@ -7678,6 +7854,7 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
 
     const levels = ['var(--em-hm-0)', 'var(--em-hm-1)', 'var(--em-hm-2)', 'var(--em-hm-3)', 'var(--em-hm-4)'];
     const bucketByDate = new Map();
+    const countsByLevel = [0, 0, 0, 0, 0];
     const frag = document.createDocumentFragment();
 
     weeks.forEach((wk) => {
@@ -7693,12 +7870,10 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
           cell.disabled = true;
         } else {
           const val = getVal(b);
-          let lvl = 0;
-          if (val > 0) {
-            const ratio = val / maxVal;
-            lvl = ratio >= 0.75 ? 4 : ratio >= 0.5 ? 3 : ratio >= 0.25 ? 2 : 1;
-          }
+          const lvl = classifyHeatmapLevel(val, scale);
+          countsByLevel[lvl] = (countsByLevel[lvl] || 0) + 1;
           cell.style.background = levels[lvl];
+          cell.dataset.level = String(lvl);
           if (b.date) {
             cell.dataset.date = b.date;
             bucketByDate.set(b.date, b);
@@ -7741,23 +7916,17 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     scrollArea.appendChild(matrix);
     wrap.appendChild(scrollArea);
 
-    // Legend
+    // Legend (interactive hover shows exact range & highlights matching cells)
     const foot = document.createElement('div');
     foot.className = 'em-hm-foot';
     const hint = document.createElement('span');
     hint.className = 'em-hm-hint';
-    hint.textContent = '点击任意日期筛选';
-    const scale = document.createElement('div');
-    scale.className = 'heatmap-scale';
-    scale.appendChild(document.createTextNode('少 '));
-    for (const c of levels) {
-      const sq = document.createElement('span');
-      sq.className = 'scale-sq';
-      sq.style.background = c;
-      scale.appendChild(sq);
-    }
-    scale.appendChild(document.createTextNode(' 多'));
-    foot.append(hint, scale);
+    hint.textContent = scale.mode === 'quantile' ? '点击日期筛选 · 分位数着色' : '点击任意日期筛选';
+    const scaleEl = document.createElement('div');
+    scaleEl.className = 'heatmap-scale';
+    const legendMeta = buildHeatmapLegendMeta(scale, countsByLevel, { isCost });
+    attachHeatmapScaleLegend(scaleEl, levels, legendMeta, colsWrap);
+    foot.append(hint, scaleEl);
     wrap.appendChild(foot);
     el.appendChild(wrap);
 
@@ -8493,6 +8662,8 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
       'var(--hm-4, #3b82f6)',
     ];
 
+    const hmScale = computeHeatmapScale(cells.filter((c) => !c.isFuture).map((c) => c.totalTokens));
+    const countsByLevel = [0, 0, 0, 0, 0];
     const cellByDate = new Map();
     const frag = document.createDocumentFragment();
     for (const c of cells) {
@@ -8501,9 +8672,12 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
       btn.className = 'heatmap-cell';
       if (c.isFuture) btn.classList.add('future');
       if (activeDay && c.date === activeDay) btn.classList.add('active');
-      btn.style.background = c.isFuture ? 'var(--hm-future, rgba(255,255,255,0.025))' : (levelColors[c.level] || levelColors[0]);
+      const lvl = c.isFuture ? 0 : classifyHeatmapLevel(c.totalTokens, hmScale);
+      btn.style.background = c.isFuture ? 'var(--hm-future, rgba(255,255,255,0.025))' : (levelColors[lvl] || levelColors[0]);
       if (!c.isFuture && c.date) {
+        countsByLevel[lvl] = (countsByLevel[lvl] || 0) + 1;
         btn.dataset.date = c.date;
+        btn.dataset.level = String(lvl);
         cellByDate.set(c.date, c);
       }
       frag.appendChild(btn);
@@ -8537,20 +8711,16 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     foot.className = 'heatmap-foot';
     const tipSpan = document.createElement('span');
     tipSpan.className = 'heatmap-hint';
-    tipSpan.textContent = activeDay ? `已筛选: ${activeDay} (再点取消)` : '近 8 周';
+    tipSpan.textContent = activeDay
+      ? `已筛选: ${activeDay} (再点取消)`
+      : (hmScale.mode === 'quantile' ? '近 8 周 · 分位数' : '近 8 周');
     foot.appendChild(tipSpan);
 
-    const scale = document.createElement('div');
-    scale.className = 'heatmap-scale';
-    scale.appendChild(document.createTextNode('少 '));
-    for (const col of levelColors) {
-      const sq = document.createElement('span');
-      sq.className = 'scale-sq';
-      sq.style.background = col;
-      scale.appendChild(sq);
-    }
-    scale.appendChild(document.createTextNode(' 多'));
-    foot.appendChild(scale);
+    const scaleEl = document.createElement('div');
+    scaleEl.className = 'heatmap-scale';
+    const legendMeta = buildHeatmapLegendMeta(hmScale, countsByLevel, { isCost: false });
+    attachHeatmapScaleLegend(scaleEl, levelColors, legendMeta, grid);
+    foot.appendChild(scaleEl);
     wrap.appendChild(foot);
     el.appendChild(wrap);
   }
@@ -13413,9 +13583,10 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
   function buildHeatmap8wSig(data) {
     const cells = Array.isArray(data?.insights?.heatmap8w) ? data.insights.heatmap8w : [];
     const totalTok = cells.reduce((acc, c) => acc + Number(c?.totalTokens || 0), 0);
+    const levelSig = cells.map((c) => (c?.isFuture ? 'f' : String(c?.level ?? 0))).join('');
     const lastC = cells[cells.length - 1] || null;
     const theme = document.documentElement.getAttribute('data-theme') || '';
-    return `${theme}|${cells.length}|${lastC?.date || ''}|${totalTok}|${uiState.day}`;
+    return `${theme}|${cells.length}|${lastC?.date || ''}|${totalTok}|${levelSig}|${uiState.day}`;
   }
 
   function renderMonthlyStackedCard(data, force = false) {

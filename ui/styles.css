@@ -2223,10 +2223,42 @@ html[data-theme="light"] .tree-sub-tag {
 }
 
 .scale-sq {
-  width: 9px;
-  height: 9px;
+  width: 10px;
+  height: 10px;
   border-radius: 2px;
   display: inline-block;
+  cursor: help;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  transition: transform 110ms ease, box-shadow 110ms ease;
+}
+
+html[data-theme="light"] .scale-sq {
+  border-color: rgba(15, 23, 42, 0.1);
+}
+
+.scale-sq:hover {
+  transform: scale(1.26);
+  box-shadow: 0 0 0 1.5px var(--blue);
+}
+
+/* Legend hover cross-highlighting for both 8w & emerald heatmaps */
+.heatmap-grid[data-highlight-level] .heatmap-cell:not(.future),
+.em-hm-cols[data-highlight-level] .em-hm-cell:not(.is-pad) {
+  opacity: 0.24;
+}
+
+.heatmap-grid[data-highlight-level="0"] .heatmap-cell[data-level="0"]:not(.future),
+.heatmap-grid[data-highlight-level="1"] .heatmap-cell[data-level="1"]:not(.future),
+.heatmap-grid[data-highlight-level="2"] .heatmap-cell[data-level="2"]:not(.future),
+.heatmap-grid[data-highlight-level="3"] .heatmap-cell[data-level="3"]:not(.future),
+.heatmap-grid[data-highlight-level="4"] .heatmap-cell[data-level="4"]:not(.future),
+.em-hm-cols[data-highlight-level="0"] .em-hm-cell[data-level="0"]:not(.is-pad),
+.em-hm-cols[data-highlight-level="1"] .em-hm-cell[data-level="1"]:not(.is-pad),
+.em-hm-cols[data-highlight-level="2"] .em-hm-cell[data-level="2"]:not(.is-pad),
+.em-hm-cols[data-highlight-level="3"] .em-hm-cell[data-level="3"]:not(.is-pad),
+.em-hm-cols[data-highlight-level="4"] .em-hm-cell[data-level="4"]:not(.is-pad) {
+  opacity: 1;
+  box-shadow: 0 0 0 1.2px var(--blue);
 }
 
 /* 12-Month Stacked Legend */

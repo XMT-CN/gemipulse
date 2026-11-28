@@ -1669,6 +1669,57 @@ export function buildUsageChartSeries(allTurns, dateRange, options = {}) {
   };
 }
 
+export function computeHeatmapScale(positiveValues = []) {
+  const sorted = [];
+  for (const raw of positiveValues) {
+    const v = Number(raw);
+    if (Number.isFinite(v) && v > 0) sorted.push(v);
+  }
+  const activeDays = sorted.length;
+  if (activeDays === 0) {
+    return { mode: "empty", thresholds: [0, 0, 0], min: 0, max: 0, activeDays: 0 };
+  }
+  sorted.sort((a, b) => a - b);
+  const min = sorted[0];
+  const max = sorted[activeDays - 1];
+
+  if (activeDays >= 4 && min < max) {
+    const quantile = (p) => {
+      const pos = (activeDays - 1) * p;
+      const lo = Math.floor(pos);
+      const hi = Math.ceil(pos);
+      return sorted[lo] + (sorted[hi] - sorted[lo]) * (pos - lo);
+    };
+    const t1 = quantile(0.25);
+    const t2 = quantile(0.5);
+    const t3 = quantile(0.75);
+    if (t3 > t1) {
+      return { mode: "quantile", thresholds: [t1, t2, t3], min, max, activeDays };
+    }
+  }
+
+  return {
+    mode: "linear",
+    thresholds: [max * 0.25, max * 0.5, max * 0.75],
+    min,
+    max,
+    activeDays,
+  };
+}
+
+export function classifyHeatmapLevel(value, scale) {
+  const v = Number(value || 0);
+  if (!Number.isFinite(v) || v <= 0 || !scale || !(scale.max > 0)) return 0;
+  if (scale.mode === "quantile" && Array.isArray(scale.thresholds) && scale.thresholds.length === 3) {
+    const [t1, t2, t3] = scale.thresholds;
+    if (v <= t1) return 1;
+    if (v <= t2) return 2;
+    if (v <= t3) return 3;
+    return 4;
+  }
+  return Math.min(4, Math.max(1, Math.ceil((v / scale.max) * 4)));
+}
+
 function buildHeatmap8w(allTurns, today) {
   const thisMonday = addCalendarDays(today, -weekdayMon0(today));
   const startDay = addCalendarDays(thisMonday, -49);
@@ -1686,10 +1737,11 @@ function buildHeatmap8w(allTurns, today) {
     d.sessionSet.add(t.rootConversationId);
   }
 
-  let maxTokens = 0;
+  const positiveTokens = [];
   for (const d of byDay.values()) {
-    if (d.totalTokens > maxTokens) maxTokens = d.totalTokens;
+    if (d.totalTokens > 0) positiveTokens.push(d.totalTokens);
   }
+  const scale = computeHeatmapScale(positiveTokens);
 
   const cells = [];
   for (let i = 0; i < 56; i++) {
@@ -1701,10 +1753,7 @@ function buildHeatmap8w(allTurns, today) {
     const totalTokens = rec ? rec.totalTokens : 0;
     const costUsd = rec ? rec.costUsd : 0;
     const sessions = rec ? rec.sessionSet.size : 0;
-    const level =
-      totalTokens <= 0 || maxTokens <= 0
-        ? 0
-        : Math.min(4, Math.max(1, Math.ceil((totalTokens / maxTokens) * 4)));
+    const level = isFuture ? 0 : classifyHeatmapLevel(totalTokens, scale);
     let monthLabel = "";
     if (i === 0 || date.endsWith("-01")) {
       monthLabel = `${Number.parseInt(date.slice(5, 7), 10)}月`;

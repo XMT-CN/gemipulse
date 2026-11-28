@@ -2065,9 +2065,10 @@
   function buildHeatmap8wSig(data) {
     const cells = Array.isArray(data?.insights?.heatmap8w) ? data.insights.heatmap8w : [];
     const totalTok = cells.reduce((acc, c) => acc + Number(c?.totalTokens || 0), 0);
+    const levelSig = cells.map((c) => (c?.isFuture ? 'f' : String(c?.level ?? 0))).join('');
     const lastC = cells[cells.length - 1] || null;
     const theme = document.documentElement.getAttribute('data-theme') || '';
-    return `${theme}|${cells.length}|${lastC?.date || ''}|${totalTok}|${uiState.day}`;
+    return `${theme}|${cells.length}|${lastC?.date || ''}|${totalTok}|${levelSig}|${uiState.day}`;
   }
 
   function renderMonthlyStackedCard(data, force = false) {
