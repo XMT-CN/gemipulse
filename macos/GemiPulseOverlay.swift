@@ -244,6 +244,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private var lastPasteboardChangeCount: Int = -1
     private var clipboardOcrInFlight = false
     private var lastAutoSyncedSignature: String = ""
+    private var lastAutoSyncedChangeCount: Int = -1
+    private var lastAutoSyncedAt: Date?
     private var clipboardAutoSyncEnabled: Bool = {
         if UserDefaults.standard.object(forKey: DefaultsKey.clipboardAutoSync) == nil {
             return true
@@ -785,12 +787,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
           if (typeof window.__agyReadClipboard === 'function') return;
           const pending = new Map();
           let seq = 0;
-          window.__agyResolveClipboard = function(reqId, text) {
+          window.__agyResolveClipboard = function(reqId, text, alreadyAutoSynced) {
             const entry = pending.get(reqId);
             if (!entry) return;
             pending.delete(reqId);
             clearTimeout(entry.timer);
-            entry.resolve(typeof text === 'string' ? text : '');
+            if (alreadyAutoSynced) {
+              entry.resolve({ text: typeof text === 'string' ? text : '', alreadyAutoSynced: true });
+            } else {
+              entry.resolve(typeof text === 'string' ? text : '');
+            }
           };
           window.__agyReadClipboard = function() {
             return new Promise((resolve) => {
@@ -961,18 +967,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         return cg
     }
 
-    private func resolveClipboardScript(in webView: WKWebView?, reqId: String, text: String) {
+    private func resolveClipboardScript(in webView: WKWebView?, reqId: String, text: String, alreadyAutoSynced: Bool = false) {
         guard let webView,
-              let argsData = try? JSONSerialization.data(withJSONObject: [reqId, text]),
+              let argsData = try? JSONSerialization.data(withJSONObject: [reqId, text, alreadyAutoSynced]),
               let argsJSON = String(data: argsData, encoding: .utf8) else {
             return
         }
-        let script = "(function(){ const a = \(argsJSON); window.__agyResolveClipboard?.(a[0], a[1]); })()"
+        let script = "(function(){ const a = \(argsJSON); window.__agyResolveClipboard?.(a[0], a[1], a[2]); })()"
         webView.evaluateJavaScript(script, completionHandler: nil)
     }
 
     private func handleReadClipboard(in webView: WKWebView?, payload: [String: Any]) {
         guard let reqId = payload["requestId"] as? String, !reqId.isEmpty, let webView else {
+            return
+        }
+        let currentCount = NSPasteboard.general.changeCount
+        if lastAutoSyncedChangeCount >= 0,
+           currentCount == lastAutoSyncedChangeCount,
+           let syncedAt = lastAutoSyncedAt,
+           Date().timeIntervalSince(syncedAt) <= 15.0 {
+            resolveClipboardScript(in: webView, reqId: reqId, text: "", alreadyAutoSynced: true)
             return
         }
         let plainText = NSPasteboard.general.string(forType: .string) ?? ""
@@ -1017,14 +1031,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         let currentCount = NSPasteboard.general.changeCount
         guard currentCount != lastPasteboardChangeCount else { return }
         lastPasteboardChangeCount = currentCount
-        runClipboardQuotaSync(manual: false)
+        runClipboardQuotaSync(manual: false, changeCount: currentCount)
     }
 
-    private func runClipboardQuotaSync(manual: Bool) {
+    private func runClipboardQuotaSync(manual: Bool, changeCount: Int? = nil) {
         guard let baseURL = serverBaseURL else { return }
+        let effectiveChangeCount = changeCount ?? NSPasteboard.general.changeCount
         let plainText = (NSPasteboard.general.string(forType: .string) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if !plainText.isEmpty && Self.looksLikeViewUsageText(plainText) {
-            submitAutoCalibrateRawText(plainText, source: "clipboard_text", baseURL: baseURL, manual: manual)
+            submitAutoCalibrateRawText(plainText, source: "clipboard_text", baseURL: baseURL, manual: manual, changeCount: effectiveChangeCount)
             return
         }
         guard let cgImage = extractClipboardCGImage() else {
@@ -1040,7 +1055,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 guard let self else { return }
                 self.clipboardOcrInFlight = false
                 if let text = ocrText, Self.looksLikeViewUsageText(text) {
-                    self.submitAutoCalibrateRawText(text, source: "clipboard_ocr", baseURL: baseURL, manual: manual)
+                    self.submitAutoCalibrateRawText(text, source: "clipboard_ocr", baseURL: baseURL, manual: manual, changeCount: effectiveChangeCount)
                 } else if manual {
                     self.notifyPetAutoSyncToast("剪贴板图片未识别出官方 View Usage 额度", isError: true)
                 }
@@ -1048,9 +1063,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         }
     }
 
-    private func submitAutoCalibrateRawText(_ rawText: String, source: String, baseURL: URL, manual: Bool) {
+    private func submitAutoCalibrateRawText(_ rawText: String, source: String, baseURL: URL, manual: Bool, changeCount: Int) {
         let sig = "\(source)|\(rawText.prefix(240))"
         if !manual && sig == lastAutoSyncedSignature {
+            lastAutoSyncedChangeCount = changeCount
+            lastAutoSyncedAt = Date()
             return
         }
         let url = baseURL.appendingPathComponent("api/quota/calibrate")
@@ -1071,6 +1088,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 }
                 return
             }
+            let isDeduplicated = (json["deduplicated"] as? Bool) == true
             var summaryParts: [String] = []
             if let pools = json["pools"] as? [[String: Any]] {
                 for p in pools {
@@ -1084,12 +1102,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 }
             }
             let tag = source == "clipboard_ocr" ? "识图对齐" : "同步对齐"
-            let msg = summaryParts.isEmpty
-                ? "已自动\(tag)官方额度 ✨"
-                : "已自动\(tag) · \(summaryParts.joined(separator: " / ")) ✨"
+            let msg: String
+            if isDeduplicated {
+                msg = "刚刚已自动对齐，无需重复校准"
+            } else if summaryParts.isEmpty {
+                msg = "已自动\(tag)官方额度 ✨"
+            } else {
+                msg = "已自动\(tag) · \(summaryParts.joined(separator: " / ")) ✨"
+            }
             Task { @MainActor [weak self] in
                 self?.lastAutoSyncedSignature = sig
-                self?.notifyPetAutoSyncToast(msg, isError: false)
+                self?.lastAutoSyncedChangeCount = changeCount
+                self?.lastAutoSyncedAt = Date()
+                if !isDeduplicated || manual {
+                    self?.notifyPetAutoSyncToast(msg, isError: false)
+                }
             }
         }.resume()
     }

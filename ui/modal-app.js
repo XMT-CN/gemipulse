@@ -23,17 +23,17 @@
   const PLAN_TIER_USD_HINTS = {
     ultra: {
       label: 'Ultra 20x',
-      gemini: { fiveHour: 600, weekly: 2000 },
+      gemini: { fiveHour: 400, weekly: 1350 },
       claudeGpt: { fiveHour: 50, weekly: 100 },
     },
     ultra5x: {
       label: 'Ultra 5x',
-      gemini: { fiveHour: 130, weekly: 640 },
+      gemini: { fiveHour: 205, weekly: 950 },
       claudeGpt: { fiveHour: 17, weekly: 35 },
     },
     pro: {
       label: 'Pro',
-      gemini: { fiveHour: 40, weekly: 160 },
+      gemini: { fiveHour: 62, weekly: 240 },
       claudeGpt: { fiveHour: 4, weekly: 8 },
     },
   };
@@ -259,9 +259,11 @@
     return false;
   }
 
-  // 1% anti-jitter display hysteresis map
+  // 0.4% anti-jitter display hysteresis map
   const hysteresisCache = new Map();
-  function applyDisplayHysteresis(key, nextPct, deadband = 1) {
+  let lastModalAccountKey = null;
+
+  function applyDisplayHysteresis(key, nextPct, deadband = 0.4) {
     const n = Number(nextPct);
     if (!Number.isFinite(n)) return null;
     const clamped = Math.max(0, Math.min(100, n));
@@ -271,6 +273,90 @@
     }
     hysteresisCache.set(key, clamped);
     return clamped;
+  }
+
+  function resolveAccountMeta(data) {
+    if (!data || typeof data !== 'object') return null;
+    if (data.account && typeof data.account === 'object') return data.account;
+    if (data.quota?.account && typeof data.quota.account === 'object') return data.quota.account;
+    const pools = getKnownPools(data);
+    if (pools.account && typeof pools.account === 'object') return pools.account;
+    for (const p of pools) {
+      if (p?.account && typeof p.account === 'object') return p.account;
+    }
+    return null;
+  }
+
+  function ensureInlineAccountBadge(id, titleEl) {
+    if (!titleEl) return null;
+    let badge = document.getElementById(id);
+    if (!badge) {
+      badge = document.createElement('span');
+      badge.id = id;
+      badge.className = 'account-pill hidden gp-sensitive';
+      titleEl.appendChild(badge);
+    }
+    return badge;
+  }
+
+  function syncModalAccountBadges(data) {
+    const account = resolveAccountMeta(data);
+    const nextKey = account?.key || null;
+    if (lastModalAccountKey !== null && nextKey !== lastModalAccountKey) {
+      hysteresisCache.clear();
+    }
+    lastModalAccountKey = nextKey;
+
+    const label = typeof account?.label === 'string' ? account.label.trim() : '';
+    const tooltip = label
+      ? (account?.switchedAt ? `当前账号：${label}（切换于 ${account.switchedAt}）` : `当前账号：${label}`)
+      : '';
+
+    const liveTitle = document.querySelector('#liveQuotaCard .dsh-card-title');
+    const calTitle = document.querySelector('#settingsCalPane .switch-acct-card .dsh-card-title');
+    for (const [id, hostEl] of [['modalQuotaAccountBadge', liveTitle], ['calAccountBadge', calTitle]]) {
+      const badge = ensureInlineAccountBadge(id, hostEl);
+      if (!badge) continue;
+      if (label) {
+        badge.textContent = label;
+        badge.title = tooltip;
+        badge.classList.remove('hidden');
+      } else {
+        badge.textContent = '';
+        badge.classList.add('hidden');
+      }
+    }
+
+    const pools = getKnownPools(data);
+    const poolDriftSync = pools.find((p) => p?.driftSync && typeof p.driftSync === 'object')?.driftSync || null;
+    const needsCal = Boolean(
+      account?.needsCalibration ||
+      data?.driftSync?.needsCalibration ||
+      data?.quota?.driftSync?.needsCalibration ||
+      poolDriftSync?.needsCalibration
+    );
+    if (els.settingsCalPane) {
+      let calBanner = document.getElementById('calAutoSwitchBanner');
+      if (!calBanner && needsCal) {
+        calBanner = document.createElement('div');
+        calBanner.id = 'calAutoSwitchBanner';
+        calBanner.className = 'acct-switch-banner is-needs-cal';
+        const txt = document.createElement('span');
+        txt.className = 'acct-switch-text';
+        calBanner.appendChild(txt);
+        els.settingsCalPane.insertBefore(calBanner, els.settingsCalPane.firstChild);
+      }
+      if (calBanner) {
+        calBanner.classList.toggle('hidden', !needsCal);
+        const txtEl = calBanner.querySelector('.acct-switch-text');
+        if (txtEl && needsCal) {
+          txtEl.textContent = label
+            ? `检测到账号切换（${label}），请确认上方套餐档位并粘贴 / 截屏 View Usage 对齐`
+            : '检测到账号切换，请确认上方套餐档位并粘贴 / 截屏 View Usage 对齐';
+        }
+      }
+    }
+    return { account, needsCal };
   }
 
   // =========================================================
@@ -1225,7 +1311,7 @@
 
     if (activeMinRem != null && activePool) {
       const isCal = activePool.sourceMode === 'calibrated' || activePool.sourceMode === 'snapshot';
-      const stable = applyDisplayHysteresis(`topPill:${activePool.id}`, activeMinRem, 1);
+      const stable = applyDisplayHysteresis(`topPill:${activePool.id}`, activeMinRem, 0.4);
       const rounded = Math.round(stable ?? activeMinRem);
       const prefix = isCal ? '' : '~';
       if (els.liveStatusText) els.liveStatusText.textContent = `${prefix}${rounded}%`;
@@ -1322,13 +1408,29 @@
     host.textContent = '';
 
     const pools = getKnownPools(data);
+    const { account, needsCal } = syncModalAccountBadges(data);
 
     // Non-alarming Account-Switch / Reset Hint Banner
-    const showSwitchHint = Boolean(
+    const possibleSwitch = Boolean(
       data?.possibleAccountSwitchOrReset ||
       pools.some((p) => Boolean(p?.possibleAccountSwitchOrReset))
     );
-    els.quotaSwitchBanner?.classList.toggle('hidden', !showSwitchHint);
+    const showSwitchHint = needsCal || possibleSwitch;
+    if (els.quotaSwitchBanner) {
+      els.quotaSwitchBanner.classList.toggle('hidden', !showSwitchHint);
+      els.quotaSwitchBanner.classList.toggle('is-needs-cal', needsCal);
+      const txtEl = els.quotaSwitchBanner.querySelector('.acct-switch-text');
+      if (txtEl) {
+        if (needsCal) {
+          const acctLabel = typeof account?.label === 'string' ? account.label.trim() : '';
+          txtEl.textContent = acctLabel
+            ? `检测到账号切换（${acctLabel}），请确认档位并粘贴 / 截屏 View Usage 对齐`
+            : '检测到账号切换，请确认档位并粘贴 / 截屏 View Usage 对齐';
+        } else {
+          txtEl.textContent = '检测到额度触底后仍有新调用，疑似已切换账号或官方已重置';
+        }
+      }
+    }
 
     if (!pools.length) {
       const empty = document.createElement('div');
@@ -1393,7 +1495,7 @@
         const hasPct = rawRem != null && Number.isFinite(Number(rawRem));
 
         if (hasPct) {
-          const stableRem = applyDisplayHysteresis(`${pool.id}:${item.key}`, Number(rawRem), 1) ?? Number(rawRem);
+          const stableRem = applyDisplayHysteresis(`${pool.id}:${item.key}`, Number(rawRem), 0.4) ?? Number(rawRem);
           const track = document.createElement('div');
           track.className = 'qwin-track';
           const fill = document.createElement('div');
@@ -2842,7 +2944,7 @@
     }
     if (els.mCalTierHint) {
       const p = PLAN_TIER_USD_HINTS[tier] || PLAN_TIER_USD_HINTS.ultra;
-      els.mCalTierHint.textContent = `套餐参考 (${p.label})：Gemini $${p.gemini.fiveHour}/$${p.gemini.weekly} · Claude/GPT $${p.claudeGpt.fiveHour}/$${p.claudeGpt.weekly}（保留两点 EMA 自学习预算）`;
+      els.mCalTierHint.textContent = `套餐参考 (${p.label} · effort_v2)：Gemini $${p.gemini.fiveHour}/$${p.gemini.weekly} · Claude/GPT $${p.claudeGpt.fiveHour}/$${p.claudeGpt.weekly}（保留贝叶斯 WLS 自学习预算）`;
     }
     const poolId = els.mCalPool?.value || 'gemini';
     const defaults = getTierPoolDefaults(tier, poolId);
@@ -2864,8 +2966,62 @@
     els.mCalCalibratedFields?.classList.toggle('hidden', els.mCalMode?.value !== 'calibrated');
   }
 
+  function renderBudgetSourceBadge(pool) {
+    const toggleLabel = els.mCalCustomBudgetToggle?.closest('.cal-custom-toggle');
+    if (!toggleLabel) return;
+    const textSpan = toggleLabel.querySelector('span:not(.budget-source-badge)');
+    if (textSpan && !textSpan.dataset.v2LabelApplied) {
+      textSpan.textContent = '手动覆盖自定义预算 ($)（不勾选则保留贝叶斯 WLS 自学习）';
+      textSpan.dataset.v2LabelApplied = '1';
+    }
+    let badge = document.getElementById('mCalBudgetSourceBadge');
+    if (!badge) {
+      badge = document.createElement('span');
+      badge.id = 'mCalBudgetSourceBadge';
+      badge.className = 'budget-source-badge hidden';
+      toggleLabel.appendChild(badge);
+    }
+
+    const fiveSrc = pool.fiveHour?.budgetSource || (pool.fiveHour?.customBudgetUsd ? 'manual' : 'preset');
+    const weekSrc = pool.weekly?.budgetSource || (pool.weekly?.customBudgetUsd ? 'manual' : 'preset');
+    const isManual = fiveSrc === 'manual' || weekSrc === 'manual';
+    const isLearned = !isManual && (fiveSrc === 'learned' || weekSrc === 'learned');
+
+    badge.classList.remove('hidden', 'is-learned', 'is-manual', 'is-preset');
+    if (isManual) {
+      badge.classList.add('is-manual');
+      badge.textContent = '手动覆盖';
+      badge.title = '当前已手动锁定预算，取消勾选并恢复估算可重新启用 WLS 自学习';
+    } else if (isLearned) {
+      const learnedWin = fiveSrc === 'learned' ? pool.fiveHour : pool.weekly;
+      const samples = Number(learnedWin?.wlsSamples ?? 0);
+      const rmse = learnedWin?.wlsRmsePct != null && Number.isFinite(Number(learnedWin.wlsRmsePct))
+        ? Number(learnedWin.wlsRmsePct)
+        : null;
+      const cumDp = learnedWin?.wlsCumDeltaPct != null && Number.isFinite(Number(learnedWin.wlsCumDeltaPct))
+        ? Number(learnedWin.wlsCumDeltaPct)
+        : null;
+      const parts = ['WLS 自学习'];
+      if (samples > 0) parts.push(`${samples}样本`);
+      if (rmse !== null) parts.push(`RMSE ${rmse.toFixed(1)}%`);
+      badge.classList.add('is-learned');
+      badge.textContent = parts.join(' · ');
+      const b5 = Number(pool.fiveHour?.budgetUsd || 0);
+      const b7 = Number(pool.weekly?.budgetUsd || 0);
+      const tipParts = [`贝叶斯 WLS 自学习预算（非手动锁定）`];
+      if (b5 > 0 || b7 > 0) tipParts.push(`当前有效预算：5h $${Math.round(b5)} / 周 $${Math.round(b7)}`);
+      if (cumDp !== null) tipParts.push(`累计观测降幅：${cumDp.toFixed(1)}%`);
+      badge.title = tipParts.join(' · ');
+    } else {
+      badge.classList.add('is-preset');
+      badge.textContent = '档位预设';
+      badge.title = '使用当前套餐档位的 effort_v2 默认预算，累积观测 >= 10% 后自动启用 WLS 自学习';
+    }
+  }
+
   // Preserves dataset.origResetAt & dataset.origResetText fix from v3.2.4!
   function syncManualCalFields(data, { resetCustomToggle = false, fromAutoRefresh = false } = {}) {
+    syncModalAccountBadges(data || lastData);
     const pools = getKnownPools(data || lastData);
     if (!pools.length || !els.mCalPool) return;
     const targetId = els.mCalPool.value || pools[0].id;
@@ -2876,11 +3032,21 @@
     if (!isPersistingPlanTier) {
       selectedPlanTier = normalizeTierUi(pool.planTier || data?.planTier || selectedPlanTier || 'ultra');
     }
+
+    const fiveSrc = pool.fiveHour?.budgetSource || (pool.fiveHour?.customBudgetUsd ? 'manual' : 'preset');
+    const weekSrc = pool.weekly?.budgetSource || (pool.weekly?.customBudgetUsd ? 'manual' : 'preset');
+    const isManualBudget = fiveSrc === 'manual' || weekSrc === 'manual';
+
     if (resetCustomToggle) {
       customBudgetEdited = false;
-      if (els.mCalCustomBudgetToggle) els.mCalCustomBudgetToggle.checked = false;
+      if (els.mCalCustomBudgetToggle) els.mCalCustomBudgetToggle.checked = isManualBudget;
+      toggleCustomBudgetInputs();
+    } else if (!customBudgetEdited) {
+      if (els.mCalCustomBudgetToggle) els.mCalCustomBudgetToggle.checked = isManualBudget;
       toggleCustomBudgetInputs();
     }
+
+    renderBudgetSourceBadge(pool);
 
     const defaults = getTierPoolDefaults(selectedPlanTier, pool.id);
     updatePlanTierUi();
@@ -2924,13 +3090,15 @@
       const out = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(out.error || `HTTP ${res.status}`);
       hysteresisCache.clear();
+      const deduplicated = Boolean(out?.deduplicated);
+      const finalMsg = deduplicated ? '刚刚已自动对齐，无需重复校准' : successMsg;
       if (statusEl) {
-        statusEl.textContent = successMsg;
-        setTimeout(() => { if (statusEl.textContent === successMsg) statusEl.textContent = ''; }, 2000);
+        statusEl.textContent = finalMsg;
+        setTimeout(() => { if (statusEl.textContent === finalMsg) statusEl.textContent = ''; }, deduplicated ? 2600 : 2000);
       }
       await loadAnalytics({ preserveScroll: true });
       syncManualCalFields(lastData);
-      return true;
+      return deduplicated ? 'deduplicated' : true;
     } catch (err) {
       if (statusEl) {
         statusEl.classList.add('error');
@@ -3986,20 +4154,34 @@
   async function readClipboardUniversal() {
     if (typeof window.__agyReadClipboard === 'function') {
       try {
-        const nativeTxt = await window.__agyReadClipboard();
-        if (typeof nativeTxt === 'string' && nativeTxt.trim()) return nativeTxt;
+        const nativeRes = await window.__agyReadClipboard();
+        if (nativeRes && typeof nativeRes === 'object' && nativeRes.alreadyAutoSynced) {
+          return { text: typeof nativeRes.text === 'string' ? nativeRes.text : '', alreadyAutoSynced: true };
+        }
+        if (typeof nativeRes === 'string' && nativeRes.trim()) {
+          return { text: nativeRes, alreadyAutoSynced: false };
+        }
       } catch {}
     }
     if (navigator.clipboard?.readText) {
       const txt = await navigator.clipboard.readText();
-      if (typeof txt === 'string' && txt.trim()) return txt;
+      if (typeof txt === 'string' && txt.trim()) return { text: txt, alreadyAutoSynced: false };
     }
-    return '';
+    return { text: '', alreadyAutoSynced: false };
   }
 
   els.pasteClipboardBtn?.addEventListener('click', async () => {
     try {
-      const txt = await readClipboardUniversal();
+      const clipRes = await readClipboardUniversal();
+      if (clipRes.alreadyAutoSynced) {
+        if (els.pasteCalStatus) {
+          els.pasteCalStatus.classList.remove('error');
+          els.pasteCalStatus.textContent = '刚刚已自动对齐，无需重复校准';
+        }
+        showToast('刚刚已自动对齐，无需重复校准');
+        return;
+      }
+      const txt = clipRes.text;
       if (txt) {
         els.pasteUsageInput.value = txt;
         runPasteParsePreview(txt);
@@ -4027,7 +4209,7 @@
     if (ok) {
       if (els.pasteUsageInput) els.pasteUsageInput.value = '';
       els.pastePreviewBox?.classList.add('hidden');
-      showToast('已应用官方 View Usage 全部校准');
+      showToast(ok === 'deduplicated' ? '刚刚已自动对齐，无需重复校准' : '已应用官方 View Usage 全部校准');
     } else {
       els.pasteApplyBtn.disabled = false;
     }

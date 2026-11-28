@@ -4537,3 +4537,101 @@ html[data-theme="light"] .heatmap-cell {
   border: 1px solid var(--tooltip-border);
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
 }
+
+/* Multi-Account Pill, Auto-Switch Banner & WLS Budget Source Badge (effort_v2) */
+.account-pill {
+  display: inline-flex;
+  align-items: center;
+  max-width: 140px;
+  height: 18px;
+  padding: 0 7px;
+  margin-left: 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0;
+  color: var(--text-secondary);
+  background: var(--surface-pill);
+  border: 1px solid var(--border-subtle);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+.popover-header .account-pill {
+  margin-left: 0;
+  margin-right: auto;
+  max-width: 112px;
+}
+
+html[data-theme="light"] .account-pill {
+  color: #475569;
+  background: rgba(15, 23, 42, 0.05);
+  border-color: rgba(15, 23, 42, 0.12);
+}
+
+.account-switch-banner.is-needs-cal,
+.acct-switch-banner.is-needs-cal {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(245, 158, 11, 0.42);
+}
+
+.account-switch-banner.is-needs-cal .account-switch-text,
+.acct-switch-banner.is-needs-cal .acct-switch-text {
+  color: #fde68a;
+  font-weight: 500;
+}
+
+html[data-theme="light"] .account-switch-banner.is-needs-cal,
+html[data-theme="light"] .acct-switch-banner.is-needs-cal {
+  background: rgba(245, 158, 11, 0.12);
+  border-color: rgba(217, 119, 6, 0.36);
+}
+
+html[data-theme="light"] .account-switch-banner.is-needs-cal .account-switch-text,
+html[data-theme="light"] .acct-switch-banner.is-needs-cal .acct-switch-text {
+  color: #92400e;
+}
+
+.cal-custom-toggle {
+  flex-wrap: wrap;
+}
+
+.budget-source-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-pill);
+  color: var(--text-secondary);
+}
+
+.budget-source-badge.is-learned {
+  color: #a7f3d0;
+  background: rgba(16, 185, 129, 0.14);
+  border-color: rgba(16, 185, 129, 0.34);
+}
+
+.budget-source-badge.is-manual {
+  color: #fde68a;
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(245, 158, 11, 0.34);
+}
+
+html[data-theme="light"] .budget-source-badge.is-learned {
+  color: #047857;
+  background: rgba(16, 185, 129, 0.12);
+  border-color: rgba(16, 185, 129, 0.32);
+}
+
+html[data-theme="light"] .budget-source-badge.is-manual {
+  color: #b45309;
+  background: rgba(245, 158, 11, 0.12);
+  border-color: rgba(217, 119, 6, 0.32);
+}

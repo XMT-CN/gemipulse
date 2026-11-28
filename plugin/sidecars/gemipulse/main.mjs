@@ -114,7 +114,7 @@ function buildState(force = false) {
   const nowMs = Date.now();
   const snapshot = getSnapshot(nowMs, force);
   const pools = getPools(snapshot, nowMs, force);
-  const petState = computePetState(snapshot, pools, { nowMs, timeZone });
+  const petState = computePetState(snapshot, pools, { nowMs, timeZone, configDir });
   return {
     ...petState,
     petSettings: loadPetSettings(configDir),
@@ -126,6 +126,8 @@ function stateSignature(state) {
     pet: state.pet,
     pill: state.pill,
     pools: state.pools,
+    account: state.account,
+    costBasis: state.costBasis,
     today: state.today,
     last30d: state.last30d,
     live: state.live,
@@ -710,11 +712,16 @@ app.api('/api/quota/calibrate', (data = {}) => {
   try {
     const nowMs = Date.now();
     const snapshot = getSnapshot(nowMs, false);
-    calibrateQuota(data, { configDir, nowMs, allTurns: snapshot.allTurns });
+    const calResult = calibrateQuota(data, { configDir, nowMs, allTurns: snapshot.allTurns });
     invalidateMemo();
     const nextState = buildState(true);
     broadcastState(nextState);
-    return { ok: true, ...nextState };
+    return {
+      ok: true,
+      deduplicated: Boolean(calResult?.deduplicated),
+      account: nextState.account ?? calResult?.account ?? null,
+      ...nextState,
+    };
   } catch (err) {
     return jsonError(err, 400);
   }

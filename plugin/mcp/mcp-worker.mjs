@@ -260,14 +260,20 @@ async function handleToolCall(name, args = {}) {
   if (name === "calibrate_quota") {
     const nowMs = Date.now();
     const snapshot = getWorkerSnapshot(nowMs, false);
-    calibrateQuota(args, { configDir, nowMs, allTurns: snapshot.allTurns });
+    const calResult = calibrateQuota(args, { configDir, nowMs, allTurns: snapshot.allTurns });
     workerPoolsMemo = null;
     const pools = getWorkerPools(snapshot, nowMs, true);
     const state = computePetState(snapshot, pools, { configDir, nowMs });
     const summary = pools.map(formatPoolSummary).join(" | ");
+    const dedupTag = calResult?.deduplicated ? " (60s 内相同快照已去重)" : "";
     return {
-      content: [{ type: "text", text: `已更新本地额度配置: ${summary}` }],
-      structuredContent: { ok: true, ...state, pools },
+      content: [{ type: "text", text: `已更新本地额度配置${dedupTag}: ${summary}` }],
+      structuredContent: {
+        ok: true,
+        deduplicated: Boolean(calResult?.deduplicated),
+        ...state,
+        pools,
+      },
     };
   }
   if (name === "get_brain_stats") {

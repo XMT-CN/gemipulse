@@ -238,6 +238,7 @@
 
   // Hysteresis & Alerting state
   const hysteresisPctCache = new Map();
+  let lastRenderedAccountKey = null;
   const lastAlertBubbleAtByKey = new Map();
   let activeAlerts = [];
 
@@ -840,7 +841,7 @@
     document.body.classList.toggle('gp-privacy-blur', Boolean(enabled));
   }
 
-  function applyDisplayHysteresisLocal(key, rawPct, deadband = 1) {
+  function applyDisplayHysteresisLocal(key, rawPct, deadband = 0.4) {
     const next = clampPct(rawPct, 100);
     const prev = hysteresisPctCache.get(key);
     if (prev !== undefined && Math.abs(next - prev) <= deadband && next > 0 && next < 100) {
@@ -848,6 +849,48 @@
     }
     hysteresisPctCache.set(key, next);
     return next;
+  }
+
+  function resolveAccountMeta(state) {
+    if (!state || typeof state !== 'object') return null;
+    if (state.account && typeof state.account === 'object') return state.account;
+    if (state.quota?.account && typeof state.quota.account === 'object') return state.quota.account;
+    const pools = Array.isArray(state.pools) ? state.pools : [];
+    if (pools.account && typeof pools.account === 'object') return pools.account;
+    for (const p of pools) {
+      if (p?.account && typeof p.account === 'object') return p.account;
+    }
+    return null;
+  }
+
+  function resolveDriftSyncMeta(state) {
+    if (!state || typeof state !== 'object') return null;
+    if (state.driftSync && typeof state.driftSync === 'object') return state.driftSync;
+    if (state.quota?.driftSync && typeof state.quota.driftSync === 'object') return state.quota.driftSync;
+    const pools = Array.isArray(state.pools) ? state.pools : [];
+    for (const p of pools) {
+      if (p?.driftSync && typeof p.driftSync === 'object') return p.driftSync;
+    }
+    return null;
+  }
+
+  function ensurePopoverAccountBadge() {
+    if (els.popoverAccountBadge) return els.popoverAccountBadge;
+    if (!els.popoverHeader) return null;
+    let badge = document.getElementById('popoverAccountBadge');
+    if (!badge) {
+      badge = document.createElement('span');
+      badge.id = 'popoverAccountBadge';
+      badge.className = 'account-pill hidden gp-sensitive';
+      const titleEl = els.popoverHeader.querySelector('.popover-title');
+      if (titleEl && titleEl.nextSibling) {
+        els.popoverHeader.insertBefore(badge, titleEl.nextSibling);
+      } else {
+        els.popoverHeader.appendChild(badge);
+      }
+    }
+    els.popoverAccountBadge = badge;
+    return badge;
   }
 
   function normalizeAlerts(rawAlerts) {
@@ -1021,8 +1064,8 @@
       ? (activePool?.weekly?.estimatedRemainingPct ?? (usePillMetrics ? pill.estimatedWeeklyRemainingPct : null) ?? 100)
       : weekRaw;
 
-    const disp5 = applyDisplayHysteresisLocal(`${poolId}:5h`, est5, 1);
-    const disp7 = applyDisplayHysteresisLocal(`${poolId}:7d`, est7, 1);
+    const disp5 = applyDisplayHysteresisLocal(`${poolId}:5h`, est5, 0.4);
+    const disp7 = applyDisplayHysteresisLocal(`${poolId}:7d`, est7, 0.4);
     const prefix = isEst ? '~' : '';
 
     els.hoverHud5h.textContent = `5h ${prefix}${Math.round(disp5)}%`;
@@ -1498,6 +1541,7 @@
     els.quotaPill.classList.toggle('open', popoverOpen);
     if (popoverOpen) {
       hideSpeechBubble();
+      if (currentState) syncPopoverAccountUi(currentState);
       syncCalibrateInputsFromState();
     } else if (calibrateOpen) {
       setCalibrateOpen(false, false);
@@ -1693,9 +1737,66 @@
     if (popoverOpen) measureAndReportLayout(false);
   }
 
+  function syncPopoverAccountUi(state) {
+    if (!state || typeof state !== 'object') {
+      return { accountMeta: null, driftSync: null, needsAccountCal: false, showSwitchBanner: false };
+    }
+    const pools = Array.isArray(state.pools) ? state.pools : [];
+    const activePool = getActivePool(state);
+    const accountMeta = resolveAccountMeta(state);
+    const driftSync = resolveDriftSyncMeta(state);
+    const nextAccountKey = accountMeta?.key || null;
+    if (lastRenderedAccountKey !== null && nextAccountKey !== lastRenderedAccountKey) {
+      hysteresisPctCache.clear();
+    }
+    lastRenderedAccountKey = nextAccountKey;
+
+    const accountBadge = ensurePopoverAccountBadge();
+    if (accountBadge) {
+      const acctLabel = typeof accountMeta?.label === 'string' ? accountMeta.label.trim() : '';
+      if (acctLabel) {
+        accountBadge.textContent = acctLabel;
+        accountBadge.title = accountMeta?.switchedAt
+          ? `当前账号：${acctLabel}（切换于 ${accountMeta.switchedAt}）`
+          : `当前账号：${acctLabel}`;
+        accountBadge.classList.remove('hidden');
+      } else {
+        accountBadge.textContent = '';
+        accountBadge.classList.add('hidden');
+      }
+    }
+
+    const needsAccountCal = Boolean(accountMeta?.needsCalibration || driftSync?.needsCalibration);
+    const possibleSwitch = Boolean(
+      state.possibleAccountSwitchOrReset ||
+      activePool?.possibleAccountSwitchOrReset ||
+      pools.some((p) => p?.possibleAccountSwitchOrReset)
+    );
+    const showSwitchBanner = needsAccountCal || possibleSwitch;
+    if (els.accountSwitchBanner) {
+      els.accountSwitchBanner.classList.toggle('hidden', !showSwitchBanner);
+      els.accountSwitchBanner.classList.toggle('is-needs-cal', needsAccountCal);
+      const textEl = els.accountSwitchBanner.querySelector('.account-switch-text') || els.accountSwitchBanner;
+      if (needsAccountCal) {
+        textEl.textContent = '检测到账号切换，请确认档位并截屏 View Usage 对齐';
+        els.accountSwitchBanner.title = accountMeta?.label
+          ? `已切换至 ${accountMeta.label}，请确认档位并截屏 View Usage 对齐`
+          : '检测到账号切换，请确认档位并截屏 View Usage 对齐';
+      } else {
+        textEl.textContent = '疑似已切换账号或已重置';
+        els.accountSwitchBanner.title = '';
+      }
+    }
+    if (els.switchAccountResetBtn) {
+      els.switchAccountResetBtn.classList.toggle('hidden', !showSwitchBanner);
+    }
+    return { accountMeta, driftSync, needsAccountCal, showSwitchBanner };
+  }
+
   function renderState(state) {
     if (!state || typeof state !== 'object') return;
     currentState = state;
+    const { driftSync, needsAccountCal } = syncPopoverAccountUi(state);
 
     // Fix M5: ONLY call applyPetSettings when JSON.stringify(state.petSettings) actually changed!
     if (state.petSettings && typeof state.petSettings === 'object') {
@@ -1780,28 +1881,30 @@
     els.pill5hDot.className = `pill-dot${statusTier(val5) ? ` ${statusTier(val5)}` : ''}`;
     els.pill7dDot.className = `pill-dot${statusTier(val7) ? ` ${statusTier(val7)}` : ''}`;
     if (els.pillSyncHint) {
-      const needsSync = Boolean(!isUsagePill && (pill.needsSync || activePool?.fiveHour?.needsSync || activePool?.weekly?.needsSync));
+      const needsSync = Boolean(
+        needsAccountCal ||
+        driftSync?.syncRecommended ||
+        (!isUsagePill && (pill.needsSync || activePool?.fiveHour?.needsSync || activePool?.weekly?.needsSync))
+      );
       els.pillSyncHint.classList.toggle('hidden', !needsSync);
       if (needsSync) {
         const hrs = pill.hoursSinceAnchor ?? activePool?.fiveHour?.hoursSinceAnchor;
-        const spent = pill.costSinceAnchorUsd ?? activePool?.fiveHour?.costSinceAnchorUsd ?? 0;
-        const reason = pill.syncHintReason === 'spend'
-          ? `自上次对齐已消耗 $${Number(spent).toFixed(1)}`
-          : (hrs != null ? `距上次对齐已 ${hrs}h` : '建议同步');
-        els.pillSyncHint.title = `${reason} · 截屏或复制官方 View Usage 可自动对齐`;
+        const spent = driftSync?.costSinceLastSyncUsd ?? pill.costSinceAnchorUsd ?? activePool?.fiveHour?.costSinceAnchorUsd ?? 0;
+        const maxDrop = driftSync?.maxEstimatedDropPct;
+        let reason = '建议同步';
+        if (needsAccountCal) {
+          reason = '检测到账号切换，请确认档位并截屏 View Usage 对齐';
+        } else if (Number.isFinite(Number(maxDrop)) && Number(maxDrop) >= 3) {
+          reason = `自上次对齐预计变动 ~${Number(maxDrop).toFixed(1)}%`;
+        } else if (pill.syncHintReason === 'spend') {
+          reason = `自上次对齐已消耗 $${Number(spent).toFixed(1)}`;
+        } else if (hrs != null) {
+          reason = `距上次对齐已 ${hrs}h`;
+        }
+        els.pillSyncHint.title = needsAccountCal
+          ? reason
+          : `${reason} · 截屏或复制官方 View Usage 可自动对齐`;
       }
-    }
-
-    const possibleSwitch = Boolean(
-      state.possibleAccountSwitchOrReset ||
-      activePool?.possibleAccountSwitchOrReset ||
-      pools.some((p) => p?.possibleAccountSwitchOrReset)
-    );
-    if (els.accountSwitchBanner) {
-      els.accountSwitchBanner.classList.toggle('hidden', !possibleSwitch);
-    }
-    if (els.switchAccountResetBtn) {
-      els.switchAccountResetBtn.classList.toggle('hidden', !possibleSwitch);
     }
 
     if (els.popoverWorkspaceLabel && els.popoverTodayLabel && els.popoverTpsLabel) {
@@ -2260,11 +2363,14 @@
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      hysteresisPctCache.clear();
       renderState(data);
       if (calibrateOpen) syncCalibrateInputsFromState();
-      els.calStatus.textContent = '已保存';
-      setTimeout(() => { if (els.calStatus.textContent === '已保存') els.calStatus.textContent = ''; }, 1800);
-      return { ok: true, data };
+      const deduplicated = Boolean(data?.deduplicated);
+      const statusMsg = deduplicated ? '刚刚已自动对齐，无需重复校准' : '已保存';
+      els.calStatus.textContent = statusMsg;
+      setTimeout(() => { if (els.calStatus.textContent === statusMsg) els.calStatus.textContent = ''; }, deduplicated ? 2600 : 1800);
+      return { ok: true, data, deduplicated };
     } catch (err) {
       els.calStatus.classList.add('error');
       els.calStatus.textContent = err.message || '保存失败';
@@ -2864,8 +2970,8 @@
     const result = await submitCalibration({ rawText: clean });
     if (result.ok) {
       if (els.calPasteInput) els.calPasteInput.value = '';
-      setQuickPasteFeedback('✓ 已校准');
-      return { ok: true };
+      setQuickPasteFeedback(result.deduplicated ? '刚刚已自动对齐，无需重复校准' : '✓ 已校准');
+      return { ok: true, deduplicated: Boolean(result.deduplicated) };
     }
     return { ok: false, error: result.error };
   }
@@ -2880,6 +2986,7 @@
       showSpeechBubble(message, isError ? 3200 : 4200, { allowWhileDragging: false });
     }
     if (!isError) {
+      hysteresisPctCache.clear();
       apiFetch('/api/state')
         .then((res) => (res && res.ok ? res.json() : null))
         .then((nextState) => {
@@ -2892,19 +2999,22 @@
   async function readClipboardTextSmart() {
     if (typeof window.__agyReadClipboard === 'function') {
       try {
-        const nativeText = await window.__agyReadClipboard();
-        if (typeof nativeText === 'string' && nativeText.trim()) {
-          return nativeText;
+        const nativeRes = await window.__agyReadClipboard();
+        if (nativeRes && typeof nativeRes === 'object' && nativeRes.alreadyAutoSynced) {
+          return { text: typeof nativeRes.text === 'string' ? nativeRes.text : '', alreadyAutoSynced: true };
+        }
+        if (typeof nativeRes === 'string' && nativeRes.trim()) {
+          return { text: nativeRes, alreadyAutoSynced: false };
         }
       } catch {}
     }
     try {
       if (navigator.clipboard && typeof navigator.clipboard.readText === 'function') {
         const webText = await navigator.clipboard.readText();
-        if (typeof webText === 'string') return webText;
+        if (typeof webText === 'string') return { text: webText, alreadyAutoSynced: false };
       }
     } catch {}
-    return '';
+    return { text: '', alreadyAutoSynced: false };
   }
 
   function buildCalibrationPayloadFromForm() {
@@ -2975,8 +3085,14 @@
     els.quickPasteCalBtn.addEventListener('click', async (e) => {
       e.stopPropagation();
       noteUserInteraction();
-      const clipText = await readClipboardTextSmart();
+      const clipRes = await readClipboardTextSmart();
 
+      if (clipRes.alreadyAutoSynced) {
+        setQuickPasteFeedback('刚刚已自动对齐，无需重复校准');
+        return;
+      }
+
+      const clipText = clipRes.text;
       if (!clipText || !clipText.trim()) {
         openInlinePasteDrawer('剪贴板为空或不可用，请在此粘贴 View Usage', false);
         return;
@@ -2993,7 +3109,7 @@
             const formRes = await submitCalibrateForm();
             if (formRes.ok) {
               if (els.calPasteInput) els.calPasteInput.value = '';
-              setQuickPasteFeedback('✓ 已识别校准');
+              setQuickPasteFeedback(formRes.deduplicated ? '刚刚已自动对齐，无需重复校准' : '✓ 已识别校准');
             } else {
               setQuickPasteFeedback(formRes.error?.message || '校准保存失败', true);
             }
@@ -3017,7 +3133,9 @@
       if (els.quickPasteCalBtn) els.quickPasteCalBtn.disabled = true;
       setQuickPasteFeedback('重置中...');
       try {
-        const res = await submitCalibration({ switchAccount: true });
+        const rawTier = els.calPlanTierSelect?.value || currentState?.planTier || 'ultra';
+        const planTier = (rawTier === 'pro' || rawTier === 'ultra5x' || rawTier === 'ultra') ? rawTier : 'ultra';
+        const res = await submitCalibration({ switchAccount: true, planTier });
         if (res.ok) {
           setQuickPasteFeedback('✓ 已重置新账号 100%');
           measureAndReportLayout(true);
@@ -3039,11 +3157,7 @@
       e.stopPropagation();
       els.calPasteInput.value = pasted.trim();
       tryApplyViewUsagePaste(pasted);
-      calibrateFromRawText(pasted).then((res) => {
-        if (res.ok) {
-          setQuickPasteFeedback('✓ 已校准');
-        }
-      });
+      calibrateFromRawText(pasted);
     });
   }
 
@@ -3100,7 +3214,7 @@
     e.preventDefault();
     const res = await submitCalibrateForm();
     if (res.ok) {
-      setQuickPasteFeedback('✓ 已校准');
+      setQuickPasteFeedback(res.deduplicated ? '刚刚已自动对齐，无需重复校准' : '✓ 已校准');
     }
   });
 

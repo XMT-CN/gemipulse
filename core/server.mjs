@@ -124,6 +124,8 @@ function stateSignature(state) {
     pet: state.pet,
     pill: state.pill,
     pools: state.pools,
+    account: state.account,
+    costBasis: state.costBasis,
     today: state.today,
     last30d: state.last30d,
     petSettings: state.petSettings,
@@ -132,6 +134,7 @@ function stateSignature(state) {
     uiScale: state.uiScale,
     alerts: state.alerts,
     live: state.live,
+    possibleAccountSwitchOrReset: state.possibleAccountSwitchOrReset,
   });
 }
 
@@ -181,6 +184,7 @@ export function createAppServer(options = {}) {
   const dbPath = options.dbPath;
   const brainDir = options.brainDir;
   const configDir = options.configDir || process.env.GEMIPULSE_CONFIG_DIR || DEFAULT_CONFIG_DIR;
+  const appStoragePath = options.appStoragePath;
   const uiDir = options.uiDir || DEFAULT_UI_DIR;
   const petsDir = options.petsDir || DEFAULT_PETS_DIR;
   const timeZone = options.timeZone;
@@ -232,6 +236,7 @@ export function createAppServer(options = {}) {
     const pools = computeQuotaPools(snapshot.allTurns, {
       configDir,
       nowMs,
+      ...(appStoragePath ? { appStoragePath } : {}),
     });
     poolsMemo = { snapshotRev: snapshot._rev, wallMs: wallNow, nowMs, pools };
     return pools;
@@ -721,7 +726,11 @@ export function createAppServer(options = {}) {
       if (method === "GET" && pathname === "/api/doctor") {
         const nowMs = getNowMs();
         const snapshot = getSnapshot(nowMs, false);
-        const pools = computeQuotaPools(snapshot.allTurns, { configDir, nowMs });
+        const pools = computeQuotaPools(snapshot.allTurns, {
+          configDir,
+          nowMs,
+          ...(appStoragePath ? { appStoragePath } : {}),
+        });
         const doctor = buildDoctorInfo(snapshot, pools, {
           nowMs,
           timeZone,
@@ -761,11 +770,21 @@ export function createAppServer(options = {}) {
         try {
           const nowMs = getNowMs();
           const snapshot = getSnapshot(nowMs, false);
-          calibrateQuota(body, { configDir, nowMs, allTurns: snapshot.allTurns });
+          const calResult = calibrateQuota(body, {
+            configDir,
+            nowMs,
+            allTurns: snapshot.allTurns,
+            ...(appStoragePath ? { appStoragePath } : {}),
+          });
           invalidateMemo();
           const nextState = buildState(true);
           broadcastState(nextState);
-          sendJson(req, res, 200, { ok: true, ...nextState });
+          sendJson(req, res, 200, {
+            ok: true,
+            deduplicated: Boolean(calResult?.deduplicated),
+            account: nextState.account ?? calResult?.account ?? null,
+            ...nextState,
+          });
         } catch (err) {
           sendJson(req, res, err?.statusCode || 400, { ok: false, error: err?.message || "Calibration failed" });
         }
@@ -790,7 +809,11 @@ export function createAppServer(options = {}) {
         try {
           const nowMs = getNowMs();
           const snapshot = getSnapshot(nowMs, false);
-          const pools = computeQuotaPools(snapshot.allTurns, { configDir, nowMs });
+          const pools = computeQuotaPools(snapshot.allTurns, {
+            configDir,
+            nowMs,
+            ...(appStoragePath ? { appStoragePath } : {}),
+          });
           const analytics = computeAnalytics(
             {
               view: "overview",
@@ -827,7 +850,10 @@ export function createAppServer(options = {}) {
           ok: true,
           version: "3.3.1",
           exportedAt: new Date(getNowMs()).toISOString(),
-          quotaConfig: loadQuotaConfig(configDir),
+          quotaConfig: loadQuotaConfig(
+            configDir,
+            appStoragePath ? { appStoragePath } : undefined
+          ),
           petSettings: loadPetSettings(configDir),
         });
         return;

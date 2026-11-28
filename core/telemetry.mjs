@@ -92,6 +92,29 @@ export function normalizeClientSource(rawSource) {
   return "unknown";
 }
 
+const EFFORT_TIER_PARENS_RE = /\(\s*(?:tiered[\s-]+)?(xhigh|high|medium|low)\s*\)/i;
+const EFFORT_TIER_SUFFIX_RE = /(?:^|[-_\s])(xhigh|high|medium|low)$/i;
+
+/**
+ * Extract reasoning effort tier ("xhigh" | "high" | "medium" | "low" | null)
+ * from modelDisplayName (e.g. "Gemini 4 Neon (XHigh)") or transcript/base model IDs.
+ */
+export function extractEffortTier(modelDisplayName, transcriptModel, baseModel) {
+  if (typeof modelDisplayName === "string" && modelDisplayName.trim()) {
+    const parenMatch = modelDisplayName.match(EFFORT_TIER_PARENS_RE);
+    if (parenMatch) return parenMatch[1].toLowerCase();
+    const dispSuffixMatch = modelDisplayName.trim().match(EFFORT_TIER_SUFFIX_RE);
+    if (dispSuffixMatch) return dispSuffixMatch[1].toLowerCase();
+  }
+  for (const candidate of [transcriptModel, baseModel]) {
+    if (typeof candidate === "string" && candidate.trim()) {
+      const m = candidate.trim().match(EFFORT_TIER_SUFFIX_RE);
+      if (m) return m[1].toLowerCase();
+    }
+  }
+  return null;
+}
+
 function statSafe(targetPath) {
   try {
     return fs.statSync(targetPath);
@@ -1118,6 +1141,7 @@ export function loadTelemetrySnapshot(options = {}) {
             : tTurn?.model && tTurn.model !== "unknown"
               ? tTurn.model
               : "unknown";
+        const effortTier = extractEffortTier(c.modelDisplayName, tTurn?.model, model);
         const denom = c.inputTokens + c.cacheReadTokens;
         const cost = estimateCallCostBundle(
           {
@@ -1136,6 +1160,7 @@ export function loadTelemetrySnapshot(options = {}) {
           timeStr: createdAtMs > 0 ? formatDisplayTime(createdAtMs, timeZone) : "01-01 00:00:00",
           _tz: timeZone,
           model,
+          effortTier,
           inputTokens: c.inputTokens,
           cacheReadTokens: c.cacheReadTokens,
           outputTokens: c.outputTokens,
@@ -1183,6 +1208,7 @@ export function loadTelemetrySnapshot(options = {}) {
         const cost = estimateCallCostBundle(turn, pricingTable);
         return {
           ...turn,
+          effortTier: extractEffortTier(null, turn.model, turn.model),
           hasThinkingSplit: false,
           userPrompt: parsed.lastUserPrompt || parsed.firstUserPrompt || "",
           costUsd: cost.costUsd,
@@ -1386,8 +1412,14 @@ function buildQuotaSummaryObject(pools) {
   const list = Array.isArray(pools) ? pools : [];
   const gemini = list.find((p) => p.id === "gemini") || null;
   const claude = list.find((p) => p.id === "claudeGpt") || null;
+  const costBasis = list.costBasis || gemini?.costBasis || claude?.costBasis || "effort_v2";
+  const account = list.account || gemini?.account || claude?.account || null;
+  const driftSync = list.driftSync || gemini?.driftSync || claude?.driftSync || null;
   return {
+    costBasis,
     planTier: gemini?.planTier || claude?.planTier || "ultra",
+    account,
+    ...(driftSync ? { driftSync } : {}),
     pools: {
       gemini,
       claude,
@@ -3205,6 +3237,8 @@ export function computeAnalytics(query = {}, options = {}) {
       dateRange: { start: dateRange.start, end: dateRange.end },
       activePoolId,
       possibleAccountSwitchOrReset,
+      costBasis: quota.costBasis,
+      account: quota.account,
       pools,
       quota,
       session: {
@@ -3478,6 +3512,8 @@ export function computeAnalytics(query = {}, options = {}) {
       dateRange: { start: dateRange.start, end: dateRange.end },
       activePoolId,
       possibleAccountSwitchOrReset,
+      costBasis: quota.costBasis,
+      account: quota.account,
       pools,
       quota,
       kpi: ovCore.kpi,
@@ -3528,6 +3564,8 @@ export function computeAnalytics(query = {}, options = {}) {
     dateRange: { start: dateRange.start, end: dateRange.end },
     activePoolId,
     possibleAccountSwitchOrReset,
+    costBasis: quota.costBasis,
+    account: quota.account,
     model: modelInfo.id,
     modelDisplay: modelInfo.displayName,
     pool: matchedPool,
@@ -3899,10 +3937,14 @@ export function computePetState(snapshot, pools = [], options = {}) {
     lastTtftSec = Number((activeDbMetrics.ttftSec / activeDbMetrics.ttftCalls).toFixed(2));
   }
 
+  const quota = buildQuotaSummaryObject(pools);
+
   return {
     updatedAt: new Date(nowMs).toISOString(),
     activePoolId,
     possibleAccountSwitchOrReset: pools.some((p) => Boolean(p?.possibleAccountSwitchOrReset)),
+    costBasis: quota.costBasis,
+    account: quota.account,
     opacity: petSettings.opacity,
     privacyBlur: petSettings.privacyBlur,
     uiScale: petSettings.uiScale,
@@ -3940,13 +3982,19 @@ export function computePetState(snapshot, pools = [], options = {}) {
       weeklyUsedTokens: pillPool.weekly?.usedTokens ?? 0,
       weeklyCostUsd: pillPool.weekly?.usedCostUsd ?? 0,
       needsSync:
-        pillSourceMode === "calibrated" &&
-        Boolean(pillPool.fiveHour?.needsSync || pillPool.weekly?.needsSync),
+        Boolean(pillPool.account?.needsCalibration || quota.account?.needsCalibration) ||
+        Boolean(quota.driftSync?.syncRecommended) ||
+        (pillSourceMode === "calibrated" &&
+          Boolean(pillPool.fiveHour?.needsSync || pillPool.weekly?.needsSync)),
       syncHintReason:
-        pillSourceMode === "calibrated" &&
-        Boolean(pillPool.fiveHour?.needsSync || pillPool.weekly?.needsSync)
-          ? pillPool.fiveHour?.syncHintReason || pillPool.weekly?.syncHintReason || "age"
-          : null,
+        pillPool.account?.needsCalibration || quota.account?.needsCalibration
+          ? "account_switch"
+          : pillSourceMode === "calibrated" &&
+              Boolean(pillPool.fiveHour?.needsSync || pillPool.weekly?.needsSync)
+            ? pillPool.fiveHour?.syncHintReason || pillPool.weekly?.syncHintReason || "age"
+            : quota.driftSync?.syncRecommended
+              ? quota.driftSync.reason || "age"
+              : null,
       hoursSinceAnchor: Number.isFinite(pillPool.fiveHour?.hoursSinceAnchor)
         ? pillPool.fiveHour.hoursSinceAnchor
         : Number.isFinite(pillPool.weekly?.hoursSinceAnchor)
@@ -3967,7 +4015,7 @@ export function computePetState(snapshot, pools = [], options = {}) {
     cacheHitRate,
     contextPct,
     pools,
-    quota: buildQuotaSummaryObject(pools),
+    quota,
   };
 }
 
@@ -4298,7 +4346,15 @@ export function importSettingsBackup(payload = {}, options = {}) {
     }
     const candidate = {
       version: 1,
+      ...(typeof qc.costBasis === "string" ? { costBasis: qc.costBasis } : {}),
       planTier: normalizePlanTier(qc.planTier),
+      ...(qc.activeAccountKey !== undefined ? { activeAccountKey: qc.activeAccountKey } : {}),
+      ...(qc.activeAccountLabel !== undefined ? { activeAccountLabel: qc.activeAccountLabel } : {}),
+      ...(qc.accountSwitchedAt !== undefined ? { accountSwitchedAt: qc.accountSwitchedAt } : {}),
+      ...(qc.needsCalibration !== undefined ? { needsCalibration: qc.needsCalibration } : {}),
+      ...(qc.accounts && typeof qc.accounts === "object" && !Array.isArray(qc.accounts)
+        ? { accounts: qc.accounts }
+        : {}),
       updatedAt: new Date(nowMs).toISOString(),
       pools: qc.pools || {},
     };
