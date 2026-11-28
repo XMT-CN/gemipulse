@@ -92,7 +92,13 @@ function getWorkerPools(snapshot, nowMs, force = false) {
   ) {
     return workerPoolsMemo.pools;
   }
-  const pools = computeQuotaPools(snapshot.allTurns, { configDir, nowMs });
+  const pools = computeQuotaPools(snapshot.allTurns, {
+    configDir,
+    nowMs,
+    ...(snapshot.latestSwarmGemini5hQuota
+      ? { passiveGemini5hAnchor: snapshot.latestSwarmGemini5hQuota }
+      : {}),
+  });
   workerPoolsMemo = { snapshotRev: snapshot._rev, wallMs: wallNow, nowMs, pools };
   return pools;
 }
@@ -313,7 +319,13 @@ async function handleToolCall(name, args = {}) {
   if (name === "get_doctor") {
     const nowMs = Date.now();
     const snapshot = loadTelemetrySnapshot({ antigravityDir, configDir, nowMs });
-    const pools = computeQuotaPools(snapshot.allTurns, { configDir, nowMs });
+    const pools = computeQuotaPools(snapshot.allTurns, {
+    configDir,
+    nowMs,
+    ...(snapshot.latestSwarmGemini5hQuota
+      ? { passiveGemini5hAnchor: snapshot.latestSwarmGemini5hQuota }
+      : {}),
+  });
     const doctor = buildDoctorInfo(snapshot, pools, {
       nowMs,
       antigravityDir: resolvedAntigravityDir,

@@ -236,6 +236,9 @@ export function createAppServer(options = {}) {
     const pools = computeQuotaPools(snapshot.allTurns, {
       configDir,
       nowMs,
+      ...(snapshot.latestSwarmGemini5hQuota
+        ? { passiveGemini5hAnchor: snapshot.latestSwarmGemini5hQuota }
+        : {}),
       ...(appStoragePath ? { appStoragePath } : {}),
     });
     poolsMemo = { snapshotRev: snapshot._rev, wallMs: wallNow, nowMs, pools };
@@ -729,6 +732,9 @@ export function createAppServer(options = {}) {
         const pools = computeQuotaPools(snapshot.allTurns, {
           configDir,
           nowMs,
+          ...(snapshot.latestSwarmGemini5hQuota
+            ? { passiveGemini5hAnchor: snapshot.latestSwarmGemini5hQuota }
+            : {}),
           ...(appStoragePath ? { appStoragePath } : {}),
         });
         const doctor = buildDoctorInfo(snapshot, pools, {
@@ -812,6 +818,9 @@ export function createAppServer(options = {}) {
           const pools = computeQuotaPools(snapshot.allTurns, {
             configDir,
             nowMs,
+            ...(snapshot.latestSwarmGemini5hQuota
+              ? { passiveGemini5hAnchor: snapshot.latestSwarmGemini5hQuota }
+              : {}),
             ...(appStoragePath ? { appStoragePath } : {}),
           });
           const analytics = computeAnalytics(

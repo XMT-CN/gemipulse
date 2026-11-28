@@ -239,6 +239,7 @@
   // Hysteresis & Alerting state
   const hysteresisPctCache = new Map();
   let lastRenderedAccountKey = null;
+  let lastRenderedAnchorSig = '';
   const lastAlertBubbleAtByKey = new Map();
   let activeAlerts = [];
 
@@ -851,6 +852,136 @@
     return next;
   }
 
+  function buildPoolsAnchorSignature(state) {
+    if (!state || typeof state !== 'object') return '';
+    const pools = Array.isArray(state.pools) ? state.pools : [];
+    const tier = state.planTier || '';
+    const parts = [tier];
+    for (const p of pools) {
+      if (!p || typeof p !== 'object') continue;
+      parts.push(
+        `${p.id || ''}:${p.sourceMode || ''}:${p.fiveHour?.calibratedAt || ''}:${p.fiveHour?.anchoredAtRemainingPct ?? ''}:${p.weekly?.calibratedAt || ''}:${p.weekly?.anchoredAtRemainingPct ?? ''}`
+      );
+    }
+    return parts.join('|');
+  }
+
+  function formatAnchorAgeShortZh(pool) {
+    if (!pool || typeof pool !== 'object') return '';
+    let minAgeMs = Infinity;
+    for (const w of [pool.fiveHour, pool.weekly]) {
+      if (!w || w.waitingForFirstTurn) continue;
+      if (w.calibratedAt) {
+        const ts = Date.parse(w.calibratedAt);
+        if (Number.isFinite(ts)) {
+          minAgeMs = Math.min(minAgeMs, Math.max(0, Date.now() - ts));
+          continue;
+        }
+      }
+      if (w.hoursSinceAnchor != null && Number.isFinite(Number(w.hoursSinceAnchor))) {
+        minAgeMs = Math.min(minAgeMs, Math.max(0, Number(w.hoursSinceAnchor) * 3600_000));
+      }
+    }
+    if (!Number.isFinite(minAgeMs) && pool.trustMeta?.anchorAgeMs != null && Number.isFinite(Number(pool.trustMeta.anchorAgeMs))) {
+      minAgeMs = Math.max(0, Number(pool.trustMeta.anchorAgeMs));
+    }
+    if (!Number.isFinite(minAgeMs)) return '';
+    const mins = Math.round(minAgeMs / 60_000);
+    if (mins < 1) return '刚刚';
+    if (mins < 60) return `${mins}m前`;
+    const hrs = minAgeMs / 3600_000;
+    if (hrs < 24) return `${hrs.toFixed(1).replace(/\.0$/, '')}h前`;
+    return `${Math.floor(hrs / 24)}d前`;
+  }
+
+  function resolveAnchorSourceInfo(pool, state) {
+    const raw = String(
+      pool?.fiveHour?.anchorSource ||
+      pool?.fiveHour?.calibrationSource ||
+      pool?.fiveHour?.source ||
+      pool?.weekly?.anchorSource ||
+      pool?.weekly?.calibrationSource ||
+      pool?.anchorSource ||
+      pool?.calibrationSource ||
+      state?.lastCalibrationSource ||
+      ''
+    ).trim();
+    const lower = raw.toLowerCase();
+    if (lower.includes('swarm') || lower.includes('passive')) {
+      return { raw, isPassiveSwarm: true, label: 'Swarm 自动对齐' };
+    }
+    if (lower.includes('ocr') || lower.includes('clipboard') || lower.includes('vision')) {
+      return { raw, isPassiveSwarm: false, label: 'OCR 自动对齐' };
+    }
+    if (lower.includes('skill') || lower.includes('cli')) {
+      return { raw, isPassiveSwarm: false, label: 'CLI 同步' };
+    }
+    return { raw, isPassiveSwarm: false, label: '官方校准' };
+  }
+
+  function buildPoolPrecisionMeta(pool, state) {
+    if (!pool || typeof pool !== 'object') {
+      return { isLearned: false, isManual: false, isPassiveSwarm: false, shortSubParts: [], tooltip: '' };
+    }
+    const isUsage = pool.sourceMode === 'usage' || pool.sourceMode === 'budget' || pool.fiveHour?.remainingPct == null;
+    const fiveSrc = pool.fiveHour?.budgetSource || (pool.fiveHour?.customBudgetUsd ? 'manual' : 'preset');
+    const weekSrc = pool.weekly?.budgetSource || (pool.weekly?.customBudgetUsd ? 'manual' : 'preset');
+    const isManual = fiveSrc === 'manual' || weekSrc === 'manual';
+    const isLearned = !isManual && (fiveSrc === 'learned' || weekSrc === 'learned');
+    const learnedWin = fiveSrc === 'learned' ? pool.fiveHour : (weekSrc === 'learned' ? pool.weekly : null);
+    const srcInfo = resolveAnchorSourceInfo(pool, state);
+    const ageShort = !isUsage ? formatAnchorAgeShortZh(pool) : '';
+
+    const shortSubParts = [];
+    if (!isUsage && ageShort) {
+      shortSubParts.push(`${ageShort}${srcInfo.label}`);
+    }
+    if (isLearned) {
+      const rmse = learnedWin?.wlsRmsePct != null && Number.isFinite(Number(learnedWin.wlsRmsePct))
+        ? Number(learnedWin.wlsRmsePct)
+        : null;
+      shortSubParts.push(rmse !== null ? `WLS 自学习 · RMSE ${rmse.toFixed(1)}%` : 'WLS 自学习');
+    } else if (isManual) {
+      shortSubParts.push('手动预算');
+    }
+
+    const tipParts = [];
+    if (!isUsage && ageShort) {
+      tipParts.push(`锚点新鲜度：${ageShort}（${srcInfo.label}）`);
+    }
+    const b5 = Number(pool.fiveHour?.budgetUsd || 0);
+    const b7 = Number(pool.weekly?.budgetUsd || 0);
+    if (isLearned) {
+      const samples = Number(learnedWin?.wlsSamples ?? 0);
+      const rmse = learnedWin?.wlsRmsePct != null && Number.isFinite(Number(learnedWin.wlsRmsePct))
+        ? Number(learnedWin.wlsRmsePct)
+        : null;
+      const cumDp = learnedWin?.wlsCumDeltaPct != null && Number.isFinite(Number(learnedWin.wlsCumDeltaPct))
+        ? Number(learnedWin.wlsCumDeltaPct)
+        : null;
+      const wlsDetail = ['quota_v3 贝叶斯 WLS 自学习'];
+      if (samples > 0) wlsDetail.push(`${samples}跨度`);
+      if (cumDp !== null) wlsDetail.push(`累计 ${cumDp.toFixed(1)}%`);
+      if (rmse !== null) wlsDetail.push(`RMSE ${rmse.toFixed(1)}%`);
+      tipParts.push(wlsDetail.join(' · '));
+    } else if (isManual) {
+      tipParts.push('手动覆盖预算（quota_v3 模型/缓存/档位加权）');
+    } else {
+      tipParts.push('quota_v3 模型家族 + 0.5x 缓存读 + 推理档位加权（累计 >= 6% 自动启用 WLS 自学习）');
+    }
+    if (b5 > 0 || b7 > 0) {
+      tipParts.push(`有效预算：5h $${Math.round(b5)} / 周 $${Math.round(b7)}`);
+    }
+
+    return {
+      isLearned,
+      isManual,
+      isPassiveSwarm: !isUsage && srcInfo.isPassiveSwarm,
+      shortSubParts,
+      tooltip: tipParts.join(' · '),
+    };
+  }
+
   function resolveAccountMeta(state) {
     if (!state || typeof state !== 'object') return null;
     if (state.account && typeof state.account === 'object') return state.account;
@@ -1028,6 +1159,7 @@
     if (!shouldShow) return;
 
     const st = currentState || {};
+    resetHysteresisIfAnchorOrAccountChanged(st);
     const pools = Array.isArray(st.pools) ? st.pools : [];
     const pill = st.pill || {};
     const activePool = getActivePool(st);
@@ -1689,32 +1821,43 @@
       const isUsage = pool.sourceMode === 'usage' || pool.sourceMode === 'budget' || pool.fiveHour?.remainingPct == null;
       const rawTier = pool.planTier || pool.fiveHour?.planTier || currentState?.planTier || 'ultra';
       const tier = rawTier === 'pro' ? 'Pro' : (rawTier === 'ultra5x' ? 'Ultra 5x' : 'Ultra 20x');
+      const pMeta = buildPoolPrecisionMeta(pool, currentState);
 
       if (isUsage) {
         const estBadge = document.createElement('span');
         estBadge.className = 'pool-status-badge';
         estBadge.textContent = pool.trustMeta?.labelZh || `本地估算 ±1~2% (${tier})`;
+        if (pMeta.tooltip) estBadge.title = pMeta.tooltip;
         headRow.appendChild(estBadge);
       } else if (pool.sourceMode === 'snapshot') {
         const snapBadge = document.createElement('span');
         snapBadge.className = 'pool-status-badge snapshot';
         snapBadge.textContent = '快照';
+        if (pMeta.tooltip) snapBadge.title = pMeta.tooltip;
         headRow.appendChild(snapBadge);
       } else if (pool.fiveHour?.stale || pool.weekly?.stale) {
         const stale = document.createElement('span');
         stale.className = 'stale-badge';
         stale.textContent = '建议更新校准';
+        if (pMeta.tooltip) stale.title = pMeta.tooltip;
         headRow.appendChild(stale);
       } else {
         const calBadge = document.createElement('span');
         calBadge.className = 'pool-status-badge calibrated';
-        calBadge.textContent = '已校准';
+        calBadge.textContent = pMeta.isPassiveSwarm
+          ? 'Swarm 对齐'
+          : (pMeta.isLearned ? '已校准 · WLS' : '已校准');
+        if (pMeta.tooltip) calBadge.title = pMeta.tooltip;
         headRow.appendChild(calBadge);
       }
 
       const sub = document.createElement('div');
       sub.className = 'pool-models-sub';
-      sub.textContent = pool.modelsLabel || '';
+      const baseSub = pool.modelsLabel || '';
+      sub.textContent = pMeta.shortSubParts.length > 0
+        ? (baseSub ? `${baseSub} · ${pMeta.shortSubParts.join(' · ')}` : pMeta.shortSubParts.join(' · '))
+        : baseSub;
+      if (pMeta.tooltip) sub.title = pMeta.tooltip;
       section.append(headRow, sub);
 
       section.append(createQuotaRow('5h', pool.fiveHour, isUsage), createQuotaRow('周', pool.weekly, isUsage));
@@ -1730,26 +1873,39 @@
     const mode = badgePool?.sourceMode || (badgePool?.fiveHour?.remainingPct == null ? 'usage' : 'calibrated');
     const rawActiveTier = badgePool?.planTier || currentState?.planTier || 'ultra';
     const activeTier = rawActiveTier === 'pro' ? 'Pro' : (rawActiveTier === 'ultra5x' ? 'Ultra 5x' : 'Ultra 20x');
+    const activeMeta = buildPoolPrecisionMeta(badgePool, currentState);
     els.popoverModeBadge.textContent = mode === 'usage' || mode === 'budget'
       ? `本地估算 (${activeTier})`
-      : (MODE_LABELS[mode] || '已校准');
+      : (activeMeta.isPassiveSwarm ? 'Swarm 对齐' : (MODE_LABELS[mode] || '已校准'));
     els.popoverModeBadge.className = `mode-badge mode-${mode}`;
+    els.popoverModeBadge.title = activeMeta.tooltip || '';
     if (popoverOpen) measureAndReportLayout(false);
+  }
+
+  function resetHysteresisIfAnchorOrAccountChanged(state) {
+    if (!state || typeof state !== 'object') return;
+    const accountMeta = resolveAccountMeta(state);
+    const nextAccountKey = accountMeta?.key || null;
+    const nextAnchorSig = buildPoolsAnchorSignature(state);
+    if (
+      (lastRenderedAccountKey !== null && nextAccountKey !== lastRenderedAccountKey) ||
+      (lastRenderedAnchorSig && nextAnchorSig !== lastRenderedAnchorSig)
+    ) {
+      hysteresisPctCache.clear();
+    }
+    lastRenderedAccountKey = nextAccountKey;
+    lastRenderedAnchorSig = nextAnchorSig;
   }
 
   function syncPopoverAccountUi(state) {
     if (!state || typeof state !== 'object') {
       return { accountMeta: null, driftSync: null, needsAccountCal: false, showSwitchBanner: false };
     }
+    resetHysteresisIfAnchorOrAccountChanged(state);
     const pools = Array.isArray(state.pools) ? state.pools : [];
     const activePool = getActivePool(state);
     const accountMeta = resolveAccountMeta(state);
     const driftSync = resolveDriftSyncMeta(state);
-    const nextAccountKey = accountMeta?.key || null;
-    if (lastRenderedAccountKey !== null && nextAccountKey !== lastRenderedAccountKey) {
-      hysteresisPctCache.clear();
-    }
-    lastRenderedAccountKey = nextAccountKey;
 
     const accountBadge = ensurePopoverAccountBadge();
     if (accountBadge) {
@@ -1795,6 +1951,7 @@
 
   function renderState(state) {
     if (!state || typeof state !== 'object') return;
+    resetHysteresisIfAnchorOrAccountChanged(state);
     currentState = state;
     const { driftSync, needsAccountCal } = syncPopoverAccountUi(state);
 
@@ -1869,6 +2026,8 @@
     const val7 = isUsagePill
       ? (activePool?.weekly?.estimatedRemainingPct ?? (usePillMetrics ? pill.estimatedWeeklyRemainingPct : null) ?? 100)
       : weekPct;
+    const dispPill5 = applyDisplayHysteresisLocal(`pill:${activePoolId}:5h`, val5, 0.15);
+    const dispPill7 = applyDisplayHysteresisLocal(`pill:${activePoolId}:7d`, val7, 0.15);
 
     els.pillUsageText.classList.add('hidden');
     els.pillQuotaParts.classList.remove('hidden');
@@ -1876,10 +2035,14 @@
       ? 'Claude/GPT'
       : (activePool?.pillLabel || (usePillMetrics ? pill.poolLabel : null) || 'Gemini');
     els.pillPoolLabel.textContent = poolLabel;
-    els.pill5hVal.textContent = `${isUsagePill ? '~' : ''}${clampPct(val5, 100).toFixed(1)}%`;
-    els.pill7dVal.textContent = `${isUsagePill ? '~' : ''}${clampPct(val7, 100).toFixed(1)}%`;
-    els.pill5hDot.className = `pill-dot${statusTier(val5) ? ` ${statusTier(val5)}` : ''}`;
-    els.pill7dDot.className = `pill-dot${statusTier(val7) ? ` ${statusTier(val7)}` : ''}`;
+    els.pill5hVal.textContent = `${isUsagePill ? '~' : ''}${clampPct(dispPill5, 100).toFixed(1)}%`;
+    els.pill7dVal.textContent = `${isUsagePill ? '~' : ''}${clampPct(dispPill7, 100).toFixed(1)}%`;
+    els.pill5hDot.className = `pill-dot${statusTier(dispPill5) ? ` ${statusTier(dispPill5)}` : ''}`;
+    els.pill7dDot.className = `pill-dot${statusTier(dispPill7) ? ` ${statusTier(dispPill7)}` : ''}`;
+    if (els.quotaPill) {
+      const pillMeta = buildPoolPrecisionMeta(activePool, state);
+      els.quotaPill.title = pillMeta.tooltip ? `${poolLabel} · ${pillMeta.tooltip}` : '';
+    }
     if (els.pillSyncHint) {
       const needsSync = Boolean(
         needsAccountCal ||

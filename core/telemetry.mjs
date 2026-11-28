@@ -30,10 +30,13 @@ import {
   loadPricingTable,
 } from "./pricing.mjs";
 import {
+  QUOTA_COST_BASIS,
   STALE_CALIBRATION_MS,
+  computeQuotaPools,
   evaluatePoolAlert,
   loadQuotaConfig,
   normalizePlanTier,
+  tryApplyPassiveGemini5hAnchor,
 } from "./quota.mjs";
 
 export const DEFAULT_ANTIGRAVITY_DIR = path.join(os.homedir(), ".gemini", "antigravity");
@@ -41,8 +44,8 @@ export { DEFAULT_CONFIG_DIR };
 
 const MAX_TRANSCRIPT_CACHE_SIZE = 4096;
 const MAX_SNAPSHOT_MEMO_ENTRIES = 64;
-const DISK_PARSE_CACHE_VERSION = 1;
-const DISK_PARSE_CACHE_FILENAME = "telemetry_parse_cache_v1.json.gz";
+const DISK_PARSE_CACHE_VERSION = 2;
+const DISK_PARSE_CACHE_FILENAME = "telemetry_parse_cache_v2.json.gz";
 const transcriptCache = new Map();
 const diskHydratedTranscripts = new Map();
 const diskHydratedKeys = new Set();
@@ -381,7 +384,7 @@ function hydrateDiskParseCacheOnce(configDir, antigravityDir) {
 }
 
 /**
- * Persist validated conv-db & transcript parse caches atomically into <configDir>/telemetry_parse_cache_v1.json.gz
+ * Persist validated conv-db & transcript parse caches atomically into <configDir>/telemetry_parse_cache_v2.json.gz
  * so cold restarts skip re-opening hundreds of unchanged historical SQLite files.
  */
 export function flushTelemetryParseCache(configDir = DEFAULT_CONFIG_DIR, antigravityDir = DEFAULT_ANTIGRAVITY_DIR) {
@@ -418,6 +421,11 @@ export function flushTelemetryParseCache(configDir = DEFAULT_CONFIG_DIR, antigra
     const tmpPath = `${targetPath}.tmp.${process.pid}.${Date.now()}`;
     fs.writeFileSync(tmpPath, gz);
     fs.renameSync(tmpPath, targetPath);
+    try {
+      fs.unlinkSync(path.join(configDir, "telemetry_parse_cache_v1.json.gz"));
+    } catch {
+      // ignore ENOENT / unlink errors for legacy v1 cache
+    }
     const revKey = `${path.resolve(configDir)}|${path.resolve(antigravityDir)}`;
     diskLastFlushedRev.set(revKey, `${getConvDbRevision()}:${transcriptCacheRevision}`);
     return true;
@@ -716,6 +724,150 @@ function extractToolDetails(toolCalls) {
   return { tools, skills, commands };
 }
 
+function extractSwarmGemini5hQuotaFromText(rawText, fallbackCreatedAtMs) {
+  if (typeof rawText !== "string" || !rawText) return null;
+  if (rawText.includes("Command output:") || rawText.includes("Command exited with code")) {
+    return null;
+  }
+  let capturedAtMs = fallbackCreatedAtMs;
+  const completedMatch = rawText.match(/Completed At:\s*([^\r\n]+)/);
+  if (completedMatch) {
+    const parsedMs = Date.parse(completedMatch[1].trim());
+    if (Number.isFinite(parsedMs) && parsedMs > 0) {
+      capturedAtMs = parsedMs;
+    }
+  }
+  if (!Number.isFinite(capturedAtMs) || capturedAtMs <= 0) return null;
+
+  const lines = rawText.split(/\r?\n/);
+  let firstBodyLine = "";
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    if (/^(?:Created At|Completed At):\s*/.test(trimmed)) continue;
+    firstBodyLine = trimmed;
+    break;
+  }
+  if (!firstBodyLine || !firstBodyLine.startsWith('{"models":[')) {
+    return null;
+  }
+
+  const validateGemini5h = (remRaw, resetRaw) => {
+    const remainingPct = Number(String(remRaw ?? "").replace(/%$/, "").trim());
+    const resetMs = Date.parse(String(resetRaw || "").trim());
+    if (!Number.isFinite(remainingPct) || remainingPct < 0 || remainingPct > 100) return null;
+    if (!Number.isFinite(resetMs)) return null;
+    const diffMs = resetMs - capturedAtMs;
+    if (diffMs <= 0 || diffMs > 5 * 3600_000 + 5 * 60_000) return null;
+    return {
+      capturedAt: new Date(capturedAtMs).toISOString(),
+      capturedAtMs,
+      remainingPct,
+      resetAt: new Date(resetMs).toISOString(),
+    };
+  };
+
+  // Prefer strict JSON parse on firstBodyLine (the swarm(models) JSON payload)
+  try {
+    const parsed = JSON.parse(firstBodyLine);
+    const validDisplayNames =
+      parsed?.display_names === undefined ||
+      (parsed.display_names !== null &&
+        typeof parsed.display_names === "object" &&
+        !Array.isArray(parsed.display_names));
+    if (
+      !parsed ||
+      !Array.isArray(parsed.models) ||
+      !validDisplayNames ||
+      !parsed.quotas ||
+      typeof parsed.quotas !== "object" ||
+      Array.isArray(parsed.quotas)
+    ) {
+      return null;
+    }
+    const preferred = parsed.quotas["gemini-4-carbon-high"];
+    if (preferred && typeof preferred === "object") {
+      return validateGemini5h(preferred.quota_remaining, preferred.quota_resets);
+    }
+    for (const [modelId, q] of Object.entries(parsed.quotas)) {
+      if (!modelId.toLowerCase().startsWith("gemini-") || !q || typeof q !== "object") continue;
+      const hit = validateGemini5h(q.quota_remaining, q.quota_resets);
+      if (hit) return hit;
+    }
+    return null;
+  } catch {
+    // May be middle-truncated in transcript.jsonl; fall through to guarded regex below
+  }
+
+  // Fallback for middle-truncated swarm(models) JSON in transcript.jsonl
+  if (!rawText.includes("<truncated") || !rawText.includes('"quota_remaining"') || !rawText.includes("gemini-")) {
+    return null;
+  }
+  const entryRe =
+    /"(gemini-[^"]+)":\s*\{\s*"quota_remaining"\s*:\s*"(\d+(?:\.\d+)?)%"\s*,\s*"quota_resets"\s*:\s*"([^"]+)"\s*\}/g;
+  let firstMatch = null;
+  let match;
+  while ((match = entryRe.exec(rawText)) !== null) {
+    if (match[1].toLowerCase() === "gemini-4-carbon-high") {
+      return validateGemini5h(match[2], match[3]);
+    }
+    if (!firstMatch) firstMatch = match;
+  }
+  return firstMatch ? validateGemini5h(firstMatch[2], firstMatch[3]) : null;
+}
+
+function extractSwarmGemini5hQuotaFromEntry(obj, transcriptFilePath) {
+  if (!obj || obj.type !== "GENERIC" || typeof obj.content !== "string" || !obj.content) return null;
+  const content = obj.content;
+  if (content.includes("Command output:") || content.includes("Command exited with code")) {
+    return null;
+  }
+  const fallbackMs = typeof obj.created_at === "string" ? Date.parse(obj.created_at) : NaN;
+
+  if (content.includes('"quota_remaining"') && content.includes("gemini-")) {
+    const direct = extractSwarmGemini5hQuotaFromText(content, fallbackMs);
+    if (direct) return direct;
+  }
+
+  const hasTruncatedFileRef =
+    content.includes(".system_generated/steps/") &&
+    content.includes("output.txt") &&
+    (content.includes('"models"') || content.includes('"display_names"') || content.includes('"quotas"'));
+  if (!hasTruncatedFileRef) return null;
+
+  const refMatch = content.match(/file:\/\/([^\s"'<>]+\/\.system_generated\/steps\/\d+\/output\.txt)/);
+  if (!refMatch) return null;
+
+  const outPath = path.resolve(refMatch[1]);
+  const convRoot = path.dirname(path.dirname(path.dirname(path.resolve(transcriptFilePath))));
+  let st;
+  try {
+    st = fs.lstatSync(outPath);
+  } catch {
+    return null;
+  }
+  if (!st || st.isSymbolicLink() || !st.isFile() || st.size > 65536) return null;
+
+  let realOutPath;
+  let realConvRoot;
+  try {
+    realOutPath = fs.realpathSync(outPath);
+    realConvRoot = fs.realpathSync(convRoot);
+  } catch {
+    return null;
+  }
+  if (!realOutPath.startsWith(realConvRoot + path.sep)) return null;
+  const relPath = realOutPath.slice(realConvRoot.length + 1);
+  if (!/^\.system_generated[/\\]steps[/\\]\d+[/\\]output\.txt$/.test(relPath)) return null;
+
+  try {
+    const outRaw = fs.readFileSync(realOutPath, "utf8");
+    return extractSwarmGemini5hQuotaFromText(outRaw, fallbackMs);
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Parse a single transcript.jsonl file, caching the result by (mtimeMs, size, timeZone).
  */
@@ -783,6 +935,7 @@ export function parseTranscriptFile(filePath, timeZone = getDefaultTimeZone()) {
   let lastStepMs = 0;
   let prevStepMs = 0;
   let lastTokPerSec = 0;
+  let latestSwarmGemini5hQuota = null;
   const turns = [];
 
   for (let i = 0; i < lines.length; i++) {
@@ -793,10 +946,18 @@ export function parseTranscriptFile(filePath, timeZone = getDefaultTimeZone()) {
     const isLast = i === lastLineIdx;
     const mayBePlanner = line.includes("PLANNER_RESPONSE");
     const mayBeUserOrSystem = line.includes("USER_INPUT") || line.includes("SYSTEM_MESSAGE");
+    const mayBeSwarmModels =
+      line.includes("GENERIC") &&
+      ((line.includes("quota_remaining") && line.includes("gemini-")) ||
+        (line.includes(".system_generated/steps/") &&
+          line.includes("output.txt") &&
+          (line.includes('\\"models\\"') ||
+            line.includes('\\"display_names\\"') ||
+            line.includes('\\"quotas\\"'))));
     const needStepTiming =
       line.includes("created_at") && (isFirst || isLast || mayBePlanner || i === lastLineIdx - 1);
 
-    if (!isFirst && !isLast && !mayBePlanner && !mayBeUserOrSystem && !needStepTiming) {
+    if (!isFirst && !isLast && !mayBePlanner && !mayBeUserOrSystem && !mayBeSwarmModels && !needStepTiming) {
       continue;
     }
 
@@ -805,6 +966,13 @@ export function parseTranscriptFile(filePath, timeZone = getDefaultTimeZone()) {
       obj = JSON.parse(line);
     } catch {
       continue;
+    }
+
+    if (obj.type === "GENERIC") {
+      const qSnap = extractSwarmGemini5hQuotaFromEntry(obj, filePath);
+      if (qSnap && (!latestSwarmGemini5hQuota || qSnap.capturedAtMs >= latestSwarmGemini5hQuota.capturedAtMs)) {
+        latestSwarmGemini5hQuota = qSnap;
+      }
     }
 
     const stepMs = typeof obj.created_at === "string" ? Date.parse(obj.created_at) : NaN;
@@ -897,6 +1065,7 @@ export function parseTranscriptFile(filePath, timeZone = getDefaultTimeZone()) {
     lastStepMs,
     lastStep,
     lastTokPerSec,
+    latestSwarmGemini5hQuota,
     turns,
   };
 
@@ -1265,6 +1434,14 @@ export function loadTelemetrySnapshot(options = {}) {
     }
   }
 
+  let latestSwarmGemini5hQuota = null;
+  for (const [convId, parsed] of transcriptMap.entries()) {
+    const q = parsed?.latestSwarmGemini5hQuota;
+    if (q && (!latestSwarmGemini5hQuota || q.capturedAtMs > latestSwarmGemini5hQuota.capturedAtMs)) {
+      latestSwarmGemini5hQuota = { ...q, convId };
+    }
+  }
+
   const snapshot = {
     antigravityDir,
     configDir,
@@ -1273,6 +1450,7 @@ export function loadTelemetrySnapshot(options = {}) {
     conversations,
     allTurns,
     summaryById,
+    latestSwarmGemini5hQuota,
     _rev: snapshotSeq++,
     _dbMetricsById: dbMetricsById,
     _hasCompleteDbMetricsIndex: true,
@@ -1408,11 +1586,63 @@ function buildAgentSplit(turns) {
   };
 }
 
-function buildQuotaSummaryObject(pools) {
+function resolveEffectivePoolsWithPassiveSync(pools, snapshot, configDir, nowMs, options = {}) {
   const list = Array.isArray(pools) ? pools : [];
+  const passiveAnchor = snapshot?.latestSwarmGemini5hQuota || null;
+  const appStoragePath = options?.appStoragePath ?? snapshot?.appStoragePath;
+  const accountKey = options?.accountKey;
+  const detectAccount = options?.detectAccount;
+  if (
+    passiveAnchor &&
+    configDir &&
+    Array.isArray(snapshot?.allTurns) &&
+    tryApplyPassiveGemini5hAnchor(configDir, passiveAnchor, snapshot.allTurns, {
+      nowMs,
+      ...(appStoragePath !== undefined ? { appStoragePath } : {}),
+      ...(accountKey !== undefined ? { accountKey } : {}),
+      ...(detectAccount !== undefined ? { detectAccount } : {}),
+    })
+  ) {
+    return computeQuotaPools(snapshot.allTurns, {
+      configDir,
+      nowMs,
+      passiveSync: false,
+      ...(appStoragePath !== undefined ? { appStoragePath } : {}),
+      ...(accountKey !== undefined ? { accountKey } : {}),
+      ...(detectAccount !== undefined ? { detectAccount } : {}),
+    });
+  }
+  return list;
+}
+
+function buildQuotaSummaryObject(pools, opts = {}) {
+  let list = Array.isArray(pools) ? pools : [];
+  const appStoragePath = opts?.appStoragePath;
+  const accountKey = opts?.accountKey;
+  const detectAccount = opts?.detectAccount;
+  if (
+    opts?.passiveGemini5hAnchor &&
+    opts?.configDir &&
+    Array.isArray(opts?.allTurns) &&
+    tryApplyPassiveGemini5hAnchor(opts.configDir, opts.passiveGemini5hAnchor, opts.allTurns, {
+      nowMs: opts.nowMs,
+      ...(appStoragePath !== undefined ? { appStoragePath } : {}),
+      ...(accountKey !== undefined ? { accountKey } : {}),
+      ...(detectAccount !== undefined ? { detectAccount } : {}),
+    })
+  ) {
+    list = computeQuotaPools(opts.allTurns, {
+      configDir: opts.configDir,
+      nowMs: opts.nowMs,
+      passiveSync: false,
+      ...(appStoragePath !== undefined ? { appStoragePath } : {}),
+      ...(accountKey !== undefined ? { accountKey } : {}),
+      ...(detectAccount !== undefined ? { detectAccount } : {}),
+    });
+  }
   const gemini = list.find((p) => p.id === "gemini") || null;
   const claude = list.find((p) => p.id === "claudeGpt") || null;
-  const costBasis = list.costBasis || gemini?.costBasis || claude?.costBasis || "effort_v2";
+  const costBasis = list.costBasis || gemini?.costBasis || claude?.costBasis || QUOTA_COST_BASIS;
   const account = list.account || gemini?.account || claude?.account || null;
   const driftSync = list.driftSync || gemini?.driftSync || claude?.driftSync || null;
   return {
@@ -3112,8 +3342,20 @@ export function computeAnalytics(query = {}, options = {}) {
   const snapshot = options.snapshot || loadTelemetrySnapshot(options);
   const timeZone = options.timeZone || snapshot.timeZone || getDefaultTimeZone();
   const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
-  const pools = Array.isArray(options.pools) ? options.pools : [];
-  const quota = buildQuotaSummaryObject(pools);
+  const configDir = snapshot.configDir || options.configDir || DEFAULT_CONFIG_DIR;
+  const passiveForwardOpts = {
+    ...(options.appStoragePath !== undefined ? { appStoragePath: options.appStoragePath } : {}),
+    ...(options.accountKey !== undefined ? { accountKey: options.accountKey } : {}),
+    ...(options.detectAccount !== undefined ? { detectAccount: options.detectAccount } : {}),
+  };
+  const pools = resolveEffectivePoolsWithPassiveSync(options.pools, snapshot, configDir, nowMs, passiveForwardOpts);
+  const quota = buildQuotaSummaryObject(pools, {
+    passiveGemini5hAnchor: snapshot?.latestSwarmGemini5hQuota || null,
+    configDir,
+    allTurns: snapshot?.allTurns,
+    nowMs,
+    ...passiveForwardOpts,
+  });
   const antigravityDir = snapshot.antigravityDir || options.antigravityDir || DEFAULT_ANTIGRAVITY_DIR;
 
   const allTurns =
@@ -3621,9 +3863,15 @@ function computeContinuousActiveMinutes(allTurns, nowMs) {
 /**
  * Compute live pet mood, active model/context/throughput, subagent/tool-burst hooks, and quota pill summary.
  */
-export function computePetState(snapshot, pools = [], options = {}) {
+export function computePetState(snapshot, rawPools = [], options = {}) {
   const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
   const configDir = snapshot?.configDir || options.configDir || DEFAULT_CONFIG_DIR;
+  const passiveForwardOpts = {
+    ...(options.appStoragePath !== undefined ? { appStoragePath: options.appStoragePath } : {}),
+    ...(options.accountKey !== undefined ? { accountKey: options.accountKey } : {}),
+    ...(options.detectAccount !== undefined ? { detectAccount: options.detectAccount } : {}),
+  };
+  const pools = resolveEffectivePoolsWithPassiveSync(rawPools, snapshot, configDir, nowMs, passiveForwardOpts);
   const petSettings = options.petSettings || loadPetSettings(configDir);
   const convList = [...snapshot.conversations.values()];
 
@@ -3937,7 +4185,13 @@ export function computePetState(snapshot, pools = [], options = {}) {
     lastTtftSec = Number((activeDbMetrics.ttftSec / activeDbMetrics.ttftCalls).toFixed(2));
   }
 
-  const quota = buildQuotaSummaryObject(pools);
+  const quota = buildQuotaSummaryObject(pools, {
+    passiveGemini5hAnchor: snapshot?.latestSwarmGemini5hQuota || null,
+    configDir,
+    allTurns: snapshot?.allTurns,
+    nowMs,
+    ...passiveForwardOpts,
+  });
 
   return {
     updatedAt: new Date(nowMs).toISOString(),

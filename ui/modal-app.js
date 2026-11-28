@@ -23,18 +23,18 @@
   const PLAN_TIER_USD_HINTS = {
     ultra: {
       label: 'Ultra 20x',
-      gemini: { fiveHour: 400, weekly: 1350 },
-      claudeGpt: { fiveHour: 50, weekly: 100 },
+      gemini: { fiveHour: 455, weekly: 1110 },
+      claudeGpt: { fiveHour: 30, weekly: 55 },
     },
     ultra5x: {
       label: 'Ultra 5x',
-      gemini: { fiveHour: 205, weekly: 950 },
-      claudeGpt: { fiveHour: 17, weekly: 35 },
+      gemini: { fiveHour: 147, weekly: 635 },
+      claudeGpt: { fiveHour: 10, weekly: 19 },
     },
     pro: {
       label: 'Pro',
-      gemini: { fiveHour: 62, weekly: 240 },
-      claudeGpt: { fiveHour: 4, weekly: 8 },
+      gemini: { fiveHour: 45, weekly: 190 },
+      claudeGpt: { fiveHour: 3, weekly: 5.5 },
     },
   };
 
@@ -262,6 +262,7 @@
   // 0.4% anti-jitter display hysteresis map
   const hysteresisCache = new Map();
   let lastModalAccountKey = null;
+  let lastModalAnchorSig = '';
 
   function applyDisplayHysteresis(key, nextPct, deadband = 0.4) {
     const n = Number(nextPct);
@@ -273,6 +274,127 @@
     }
     hysteresisCache.set(key, clamped);
     return clamped;
+  }
+
+  function buildModalAnchorSignature(data) {
+    const pools = getKnownPools(data);
+    const parts = [data?.planTier || ''];
+    for (const p of pools) {
+      if (!p || typeof p !== 'object') continue;
+      parts.push(
+        `${p.id || ''}:${p.sourceMode || ''}:${p.fiveHour?.calibratedAt || ''}:${p.fiveHour?.anchoredAtRemainingPct ?? ''}:${p.weekly?.calibratedAt || ''}:${p.weekly?.anchoredAtRemainingPct ?? ''}`
+      );
+    }
+    return parts.join('|');
+  }
+
+  function formatModalAnchorAgeShortZh(pool) {
+    if (!pool || typeof pool !== 'object') return '';
+    let minAgeMs = Infinity;
+    for (const w of [pool.fiveHour, pool.weekly]) {
+      if (!w || w.waitingForFirstTurn) continue;
+      if (w.calibratedAt) {
+        const ts = Date.parse(w.calibratedAt);
+        if (Number.isFinite(ts)) {
+          minAgeMs = Math.min(minAgeMs, Math.max(0, Date.now() - ts));
+          continue;
+        }
+      }
+      if (w.hoursSinceAnchor != null && Number.isFinite(Number(w.hoursSinceAnchor))) {
+        minAgeMs = Math.min(minAgeMs, Math.max(0, Number(w.hoursSinceAnchor) * 3600_000));
+      }
+    }
+    if (!Number.isFinite(minAgeMs) && pool.trustMeta?.anchorAgeMs != null && Number.isFinite(Number(pool.trustMeta.anchorAgeMs))) {
+      minAgeMs = Math.max(0, Number(pool.trustMeta.anchorAgeMs));
+    }
+    if (!Number.isFinite(minAgeMs)) return '';
+    const mins = Math.round(minAgeMs / 60_000);
+    if (mins < 1) return '刚刚';
+    if (mins < 60) return `${mins}m前`;
+    const hrs = minAgeMs / 3600_000;
+    if (hrs < 24) return `${hrs.toFixed(1).replace(/\.0$/, '')}h前`;
+    return `${Math.floor(hrs / 24)}d前`;
+  }
+
+  function buildModalPoolPrecisionMeta(pool, data) {
+    if (!pool || typeof pool !== 'object') {
+      return { isLearned: false, isManual: false, isPassiveSwarm: false, freshnessLabel: '', subtitleText: '', tooltip: '' };
+    }
+    const isCalibrated = pool.sourceMode === 'calibrated';
+    const fiveSrc = pool.fiveHour?.budgetSource || (pool.fiveHour?.customBudgetUsd ? 'manual' : 'preset');
+    const weekSrc = pool.weekly?.budgetSource || (pool.weekly?.customBudgetUsd ? 'manual' : 'preset');
+    const isManual = fiveSrc === 'manual' || weekSrc === 'manual';
+    const isLearned = !isManual && (fiveSrc === 'learned' || weekSrc === 'learned');
+    const learnedWin = fiveSrc === 'learned' ? pool.fiveHour : (weekSrc === 'learned' ? pool.weekly : null);
+
+    const rawSource = String(
+      pool.fiveHour?.anchorSource ||
+      pool.fiveHour?.calibrationSource ||
+      pool.fiveHour?.source ||
+      pool.weekly?.anchorSource ||
+      pool.weekly?.calibrationSource ||
+      pool.anchorSource ||
+      pool.calibrationSource ||
+      data?.lastCalibrationSource ||
+      ''
+    ).trim();
+    const lowerSource = rawSource.toLowerCase();
+    const isPassiveSwarm = isCalibrated && (lowerSource.includes('swarm') || lowerSource.includes('passive'));
+    const sourceLabel = isPassiveSwarm
+      ? 'Swarm 自动对齐'
+      : (lowerSource.includes('ocr') || lowerSource.includes('clipboard') || lowerSource.includes('vision')
+          ? 'OCR 自动对齐'
+          : (lowerSource.includes('skill') || lowerSource.includes('cli') ? 'CLI 同步' : '官方校准'));
+    const ageShort = isCalibrated ? formatModalAnchorAgeShortZh(pool) : '';
+    const freshnessLabel = ageShort ? `${ageShort}${sourceLabel}` : '';
+
+    const subParts = [];
+    if (freshnessLabel) subParts.push(freshnessLabel);
+    if (isLearned) {
+      const rmse = learnedWin?.wlsRmsePct != null && Number.isFinite(Number(learnedWin.wlsRmsePct))
+        ? Number(learnedWin.wlsRmsePct)
+        : null;
+      subParts.push(rmse !== null ? `WLS 自学习 · RMSE ${rmse.toFixed(1)}%` : 'WLS 自学习');
+    } else if (isManual) {
+      subParts.push('手动预算');
+    } else {
+      subParts.push('quota_v3 档位预设');
+    }
+
+    const tipParts = [];
+    if (freshnessLabel) tipParts.push(`锚点新鲜度：${freshnessLabel}`);
+    const b5 = Number(pool.fiveHour?.budgetUsd || 0);
+    const b7 = Number(pool.weekly?.budgetUsd || 0);
+    if (isLearned) {
+      const samples = Number(learnedWin?.wlsSamples ?? 0);
+      const rmse = learnedWin?.wlsRmsePct != null && Number.isFinite(Number(learnedWin.wlsRmsePct))
+        ? Number(learnedWin.wlsRmsePct)
+        : null;
+      const cumDp = learnedWin?.wlsCumDeltaPct != null && Number.isFinite(Number(learnedWin.wlsCumDeltaPct))
+        ? Number(learnedWin.wlsCumDeltaPct)
+        : null;
+      const wlsParts = ['quota_v3 贝叶斯 WLS 自学习'];
+      if (samples > 0) wlsParts.push(`${samples}跨度`);
+      if (cumDp !== null) wlsParts.push(`累计 ${cumDp.toFixed(1)}%`);
+      if (rmse !== null) wlsParts.push(`RMSE ${rmse.toFixed(1)}%`);
+      tipParts.push(wlsParts.join(' · '));
+    } else if (isManual) {
+      tipParts.push('手动覆盖预算（quota_v3 模型/缓存/档位加权）');
+    } else {
+      tipParts.push('quota_v3 模型家族 + 0.5x 缓存读 + 推理档位加权（累计观测 >= 6% 自动启用 WLS 自学习）');
+    }
+    if (b5 > 0 || b7 > 0) {
+      tipParts.push(`有效预算：5h $${Math.round(b5)} / 周 $${Math.round(b7)}`);
+    }
+
+    return {
+      isLearned,
+      isManual,
+      isPassiveSwarm,
+      freshnessLabel,
+      subtitleText: subParts.join(' · '),
+      tooltip: tipParts.join(' · '),
+    };
   }
 
   function resolveAccountMeta(data) {
@@ -302,10 +424,15 @@
   function syncModalAccountBadges(data) {
     const account = resolveAccountMeta(data);
     const nextKey = account?.key || null;
-    if (lastModalAccountKey !== null && nextKey !== lastModalAccountKey) {
+    const nextAnchorSig = buildModalAnchorSignature(data);
+    if (
+      (lastModalAccountKey !== null && nextKey !== lastModalAccountKey) ||
+      (lastModalAnchorSig && nextAnchorSig !== lastModalAnchorSig)
+    ) {
       hysteresisCache.clear();
     }
     lastModalAccountKey = nextKey;
+    lastModalAnchorSig = nextAnchorSig;
 
     const label = typeof account?.label === 'string' ? account.label.trim() : '';
     const tooltip = label
@@ -1460,18 +1587,30 @@
       const isCalibrated = mode === 'calibrated';
       const isSnapshot = mode === 'snapshot';
       const isUsage = !isCalibrated && !isSnapshot;
+      const pMeta = buildModalPoolPrecisionMeta(pool, data);
       const badge = document.createElement('span');
       badge.className = `mode-badge mode-${isSnapshot ? 'snapshot' : isCalibrated ? 'calibrated' : 'usage'}`;
       if (isSnapshot) {
         badge.textContent = '官方快照';
       } else if (isCalibrated) {
-        badge.textContent = pool.trustMeta?.isStale ? '已校准 · 需更新' : '已校准';
+        badge.textContent = pool.trustMeta?.isStale
+          ? '已校准 · 需更新'
+          : (pMeta.isPassiveSwarm ? 'Swarm 对齐' : (pMeta.isLearned ? '已校准 · WLS' : '已校准'));
       } else {
         const hasEstBar = (pool.fiveHour?.estimatedRemainingPct != null || pool.weekly?.estimatedRemainingPct != null);
         badge.textContent = hasEstBar ? '本地估算' : '本地实耗';
       }
+      if (pMeta.tooltip) badge.title = pMeta.tooltip;
       head.append(titleWrap, badge);
       card.appendChild(head);
+
+      if (pMeta.subtitleText) {
+        const metaSub = document.createElement('div');
+        metaSub.className = 'pool-models-sub';
+        metaSub.textContent = pMeta.subtitleText;
+        if (pMeta.tooltip) metaSub.title = pMeta.tooltip;
+        card.appendChild(metaSub);
+      }
 
       const windows = [
         { key: '5h', label: '5H', win: pool.fiveHour || {} },
@@ -2944,7 +3083,7 @@
     }
     if (els.mCalTierHint) {
       const p = PLAN_TIER_USD_HINTS[tier] || PLAN_TIER_USD_HINTS.ultra;
-      els.mCalTierHint.textContent = `套餐参考 (${p.label} · effort_v2)：Gemini $${p.gemini.fiveHour}/$${p.gemini.weekly} · Claude/GPT $${p.claudeGpt.fiveHour}/$${p.claudeGpt.weekly}（保留贝叶斯 WLS 自学习预算）`;
+      els.mCalTierHint.textContent = `套餐参考 (${p.label} · quota_v3 模型/缓存/档位加权)：Gemini $${p.gemini.fiveHour}/$${p.gemini.weekly} · Claude/GPT $${p.claudeGpt.fiveHour}/$${p.claudeGpt.weekly}（保留贝叶斯 WLS 自学习预算）`;
     }
     const poolId = els.mCalPool?.value || 'gemini';
     const defaults = getTierPoolDefaults(tier, poolId);
@@ -2986,12 +3125,15 @@
     const weekSrc = pool.weekly?.budgetSource || (pool.weekly?.customBudgetUsd ? 'manual' : 'preset');
     const isManual = fiveSrc === 'manual' || weekSrc === 'manual';
     const isLearned = !isManual && (fiveSrc === 'learned' || weekSrc === 'learned');
+    const pMeta = buildModalPoolPrecisionMeta(pool, lastData);
 
     badge.classList.remove('hidden', 'is-learned', 'is-manual', 'is-preset');
     if (isManual) {
       badge.classList.add('is-manual');
       badge.textContent = '手动覆盖';
-      badge.title = '当前已手动锁定预算，取消勾选并恢复估算可重新启用 WLS 自学习';
+      badge.title = pMeta.freshnessLabel
+        ? `当前已手动锁定预算（${pMeta.freshnessLabel}），取消勾选并恢复估算可重新启用 WLS 自学习`
+        : '当前已手动锁定预算，取消勾选并恢复估算可重新启用 WLS 自学习';
     } else if (isLearned) {
       const learnedWin = fiveSrc === 'learned' ? pool.fiveHour : pool.weekly;
       const samples = Number(learnedWin?.wlsSamples ?? 0);
@@ -3002,20 +3144,21 @@
         ? Number(learnedWin.wlsCumDeltaPct)
         : null;
       const parts = ['WLS 自学习'];
-      if (samples > 0) parts.push(`${samples}样本`);
+      if (samples > 0) parts.push(`${samples}跨度`);
       if (rmse !== null) parts.push(`RMSE ${rmse.toFixed(1)}%`);
       badge.classList.add('is-learned');
       badge.textContent = parts.join(' · ');
       const b5 = Number(pool.fiveHour?.budgetUsd || 0);
       const b7 = Number(pool.weekly?.budgetUsd || 0);
-      const tipParts = [`贝叶斯 WLS 自学习预算（非手动锁定）`];
+      const tipParts = ['quota_v3 贝叶斯 WLS 自学习预算（非手动锁定）'];
+      if (pMeta.freshnessLabel) tipParts.push(`锚点：${pMeta.freshnessLabel}`);
       if (b5 > 0 || b7 > 0) tipParts.push(`当前有效预算：5h $${Math.round(b5)} / 周 $${Math.round(b7)}`);
       if (cumDp !== null) tipParts.push(`累计观测降幅：${cumDp.toFixed(1)}%`);
       badge.title = tipParts.join(' · ');
     } else {
       badge.classList.add('is-preset');
-      badge.textContent = '档位预设';
-      badge.title = '使用当前套餐档位的 effort_v2 默认预算，累积观测 >= 10% 后自动启用 WLS 自学习';
+      badge.textContent = pMeta.freshnessLabel ? `档位预设 · ${pMeta.freshnessLabel}` : '档位预设';
+      badge.title = '使用当前套餐档位的 quota_v3 默认预算（模型家族 + 0.5x 缓存读 + 推理档位加权），累积观测 >= 6% 后自动启用 WLS 自学习';
     }
   }
 

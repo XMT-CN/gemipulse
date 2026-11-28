@@ -93,7 +93,13 @@ function getPools(snapshot, nowMs = Date.now(), force = false) {
   ) {
     return poolsMemo.pools;
   }
-  const pools = computeQuotaPools(snapshot.allTurns, { configDir, nowMs });
+  const pools = computeQuotaPools(snapshot.allTurns, {
+    configDir,
+    nowMs,
+    ...(snapshot.latestSwarmGemini5hQuota
+      ? { passiveGemini5hAnchor: snapshot.latestSwarmGemini5hQuota }
+      : {}),
+  });
   poolsMemo = { snapshotRev: snapshot._rev, wallMs: wallNow, nowMs, pools };
   return pools;
 }
@@ -411,7 +417,13 @@ app.api('/api/reveal-path', async (data = {}) => {
 app.api('/api/doctor', () => {
   const nowMs = Date.now();
   const snapshot = getSnapshot(nowMs, false);
-  const pools = computeQuotaPools(snapshot.allTurns, { configDir, nowMs });
+  const pools = computeQuotaPools(snapshot.allTurns, {
+    configDir,
+    nowMs,
+    ...(snapshot.latestSwarmGemini5hQuota
+      ? { passiveGemini5hAnchor: snapshot.latestSwarmGemini5hQuota }
+      : {}),
+  });
   const doctor = buildDoctorInfo(snapshot, pools, {
     nowMs,
     timeZone,
@@ -438,7 +450,13 @@ function handleExportRequest(data = {}, isGet = false) {
   try {
     const nowMs = Date.now();
     const snapshot = getSnapshot(nowMs, false);
-    const pools = computeQuotaPools(snapshot.allTurns, { configDir, nowMs });
+    const pools = computeQuotaPools(snapshot.allTurns, {
+    configDir,
+    nowMs,
+    ...(snapshot.latestSwarmGemini5hQuota
+      ? { passiveGemini5hAnchor: snapshot.latestSwarmGemini5hQuota }
+      : {}),
+  });
     const analytics = computeAnalytics(
       {
         view: 'overview',
