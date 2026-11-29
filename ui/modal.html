@@ -87,13 +87,13 @@
           <div id="kpiLiveTtftSub" class="bento-sub tabular">均值 --</div>
         </article>
 
-        <article class="bento-tile">
+        <article id="kpiCacheTile" class="bento-tile">
           <div class="bento-top">
-            <span class="bento-label">Cache ROI</span>
+            <span class="bento-label">缓存命中率</span>
             <div id="sparkCost" class="bento-spark"></div>
           </div>
-          <div id="kpiCacheSaved" class="bento-val green tabular gp-sensitive">--</div>
-          <div id="kpiCacheRoiSub" class="bento-sub tabular">省费 --% · 命中 --%</div>
+          <div id="kpiCacheSaved" class="bento-val green tabular">--</div>
+          <div id="kpiCacheRoiSub" class="bento-sub tabular gp-sensitive">已省 -- · 省费 --%</div>
         </article>
 
         <article class="bento-tile">
@@ -114,6 +114,7 @@
             <span id="liveCtxCompressedPill" class="compressed-pill hidden">Compressed at --:--</span>
           </div>
           <div class="card-head-right">
+            <span id="liveCtxCacheBadge" class="ctx-cache-badge tabular">缓存 --%</span>
             <span id="liveCtxTokensText" class="dsh-card-sub tabular gp-sensitive">-- / --</span>
             <span id="liveCtxPctBadge" class="ctx-pct-badge tabular">0%</span>
           </div>
@@ -211,10 +212,10 @@
                 <span class="kpi-lbl">参考费用</span>
                 <strong id="aKpiCost" class="kpi-big-val tabular gp-sensitive">--</strong>
               </div>
-              <div class="kpi-big-cell">
-                <span class="kpi-lbl">Cache ROI</span>
-                <strong id="aKpiRoi" class="kpi-big-val green tabular gp-sensitive">--</strong>
-                <span id="aKpiRoiSub" class="kpi-big-sub tabular"></span>
+              <div id="aKpiRoiCell" class="kpi-big-cell">
+                <span class="kpi-lbl">缓存命中率</span>
+                <strong id="aKpiRoi" class="kpi-big-val green tabular">--</strong>
+                <span id="aKpiRoiSub" class="kpi-big-sub tabular gp-sensitive"></span>
               </div>
             </div>
             <div class="kpi-small-row">
@@ -256,6 +257,7 @@
             <div id="trendMetricSeg" class="seg-mini">
               <button class="seg-mini-btn active" type="button" data-metric="tokens">Token</button>
               <button class="seg-mini-btn" type="button" data-metric="cost">费用</button>
+              <button class="seg-mini-btn" type="button" data-metric="cache">命中率</button>
             </div>
           </div>
           <div id="adaptiveTrendChart"></div>
@@ -328,6 +330,7 @@
               <button class="seg-mini-btn active" type="button" data-metric="tokens">Token</button>
               <button class="seg-mini-btn" type="button" data-metric="cost">费用</button>
               <button class="seg-mini-btn" type="button" data-metric="calls">调用</button>
+              <button class="seg-mini-btn" type="button" data-metric="cache">命中率</button>
             </div>
           </div>
           <div id="rankingListHost" class="unified-rank-list"></div>
@@ -409,6 +412,7 @@
                   <th class="col-time">时间</th>
                   <th class="col-model">模型</th>
                   <th class="col-num col-tok">Token</th>
+                  <th class="col-num col-cache">缓存</th>
                   <th class="col-num col-perf">延迟/速率</th>
                   <th class="col-num col-cost">费用</th>
                 </tr>
@@ -430,6 +434,7 @@
               <button class="seg-mini-btn active" type="button" data-lmetric="ttftVsContext">TTFT vs 上下文</button>
               <button class="seg-mini-btn" type="button" data-lmetric="tpsVsContext">吞吐 vs 上下文</button>
               <button class="seg-mini-btn" type="button" data-lmetric="costVsContext">费用 vs 上下文</button>
+              <button class="seg-mini-btn" type="button" data-lmetric="cacheHitVsContext">命中率 vs 上下文</button>
             </div>
           </div>
           <div id="loessChartHost"></div>

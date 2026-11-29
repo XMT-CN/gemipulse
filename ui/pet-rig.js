@@ -1167,17 +1167,25 @@
     const usePillMetrics = Boolean(pill) && (!pill.poolId || normalizePoolId(pill.poolId) === poolId);
 
     const tps = Number(st.live?.tokPerSec ?? st.pet?.tokPerSec ?? 0);
+    const rawTurnHit = st.live?.lastTurnCacheHitRate;
+    const rawTodayHit = st.today?.cacheHitRate ?? (Number(st.today?.turns || 0) > 0 ? st.cacheHitRate : null);
+    const hudHitPct = rawTurnHit != null && Number.isFinite(Number(rawTurnHit))
+      ? Math.round(clamp(Number(rawTurnHit) * 100, 0, 100))
+      : (rawTodayHit != null && Number.isFinite(Number(rawTodayHit))
+          ? Math.round(clamp(Number(rawTodayHit) * 100, 0, 100))
+          : null);
+    const cacheSuffix = hudHitPct !== null ? ` · 缓 ${hudHitPct}%` : '';
     const isWorking =
       Boolean(st.live?.isActive) ||
       ['thinking', 'working', 'tool', 'swarm', 'high_burn'].includes(liveMood);
     if (tps > 0 && isWorking) {
-      els.hoverHudTps.textContent = `⚡ ${Math.round(tps)} tok/s`;
+      els.hoverHudTps.textContent = `⚡ ${Math.round(tps)} tok/s${cacheSuffix}`;
       els.hoverHudTps.classList.remove('is-idle');
     } else if (tps > 0) {
-      els.hoverHudTps.textContent = `待机 · ${Math.round(tps)} tok/s`;
+      els.hoverHudTps.textContent = `待机 · ${Math.round(tps)} tok/s${cacheSuffix}`;
       els.hoverHudTps.classList.add('is-idle');
     } else {
-      els.hoverHudTps.textContent = liveMood === 'sleep' ? '休眠' : '待机';
+      els.hoverHudTps.textContent = `${liveMood === 'sleep' ? '休眠' : '待机'}${cacheSuffix}`;
       els.hoverHudTps.classList.add('is-idle');
     }
 
@@ -2220,7 +2228,20 @@
         const r7 = p.weekly?.remainingPct ?? p.weekly?.estimatedRemainingPct;
         return `${nm}: 5h ${r5 != null ? `${pfx}${Number(r5).toFixed(1)}%` : '--'} · 周 ${r7 != null ? `${pfx}${Number(r7).toFixed(1)}%` : '--'}`;
       }).join('\n');
-      const tipBody = [dualSummary, pillMeta.tooltip || '点击展开详情 · 拖拽移动'].filter(Boolean).join('\n');
+      const instHit = state.live?.lastTurnCacheHitRate;
+      const sessHit = state.live?.sessionCacheHitRate;
+      const todHit = state.today?.cacheHitRate;
+      const cacheParts = [];
+      if (instHit != null && Number.isFinite(Number(instHit))) {
+        cacheParts.push(`当前轮缓存 ${clamp(Number(instHit) * 100, 0, 100).toFixed(1)}%`);
+      } else if (sessHit != null && Number.isFinite(Number(sessHit))) {
+        cacheParts.push(`本会话缓存 ${clamp(Number(sessHit) * 100, 0, 100).toFixed(1)}%`);
+      }
+      if (todHit != null && Number.isFinite(Number(todHit))) {
+        cacheParts.push(`今日累计 ${clamp(Number(todHit) * 100, 0, 100).toFixed(1)}%`);
+      }
+      const cacheSummary = cacheParts.join(' · ');
+      const tipBody = [dualSummary, cacheSummary, pillMeta.tooltip || '点击展开详情 · 拖拽移动'].filter(Boolean).join('\n');
       setPetTip(els.quotaPill, popoverOpen ? '点击收起额度面板' : tipBody);
     }
     if (els.pillSyncHint) {
@@ -2254,9 +2275,21 @@
       const wsName = state.live?.currentSessionTitle || state.pet?.conversationTitle || 'Antigravity';
       const today = state.today || {};
       const tps = Number(state.live?.tokPerSec ?? state.pet?.tokPerSec ?? 0);
+      const todayHitTxt = today.cacheHitRate != null && Number.isFinite(Number(today.cacheHitRate))
+        ? `${clamp(Number(today.cacheHitRate) * 100, 0, 100).toFixed(1)}%`
+        : (Number(today.turns || 0) > 0 && Number.isFinite(Number(state.cacheHitRate))
+            ? `${clamp(Number(state.cacheHitRate) * 100, 0, 100).toFixed(1)}%`
+            : null);
+      const todaySaved = Number(today.cacheSavedUsd || 0);
       els.popoverWorkspaceLabel.textContent = wsName;
       setPetTip(els.popoverWorkspaceLabel, wsName);
-      els.popoverTodayLabel.textContent = `${formatUsd(today.costUsd)} · ${formatTokensShort(today.totalTokens)}`;
+      els.popoverTodayLabel.textContent = `${formatUsd(today.costUsd)} · ${formatTokensShort(today.totalTokens)}${todayHitTxt ? ` · 缓存 ${todayHitTxt}` : ''}`;
+      setPetTip(
+        els.popoverTodayLabel,
+        todayHitTxt
+          ? `今日缓存命中率 ${todayHitTxt}${todaySaved > 0 ? ` · 已省 ${formatUsd(todaySaved)}` : ''}`
+          : `今日累计消耗 ${formatTokensShort(today.totalTokens)}`
+      );
       if (tps > 0 && (state.live?.isActive || ['thinking', 'working', 'tool', 'swarm', 'high_burn'].includes(state.pet?.mood))) {
         els.popoverTpsLabel.textContent = `${Math.round(tps)} tok/s`;
         els.popoverTpsLabel.classList.remove('is-idle');

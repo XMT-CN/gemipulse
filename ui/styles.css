@@ -1513,6 +1513,30 @@ body.modal-body {
   color: var(--rose);
 }
 
+.ctx-cache-badge {
+  font-size: 0.82em;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(20, 184, 166, 0.14);
+  border: 1px solid rgba(20, 184, 166, 0.36);
+  color: #14b8a6;
+  white-space: nowrap;
+  cursor: default;
+}
+
+.ctx-cache-badge.warn {
+  background: rgba(245, 158, 11, 0.15);
+  border-color: rgba(245, 158, 11, 0.42);
+  color: var(--amber);
+}
+
+.ctx-cache-badge.muted {
+  background: var(--surface-pill);
+  border-color: var(--border-soft);
+  color: var(--text-muted);
+}
+
 .compressed-pill {
   font-size: 0.78em;
   font-weight: 600;
@@ -2526,6 +2550,46 @@ html[data-theme="light"] .scale-sq {
 .steps-table td.col-num {
   width: 15.6%;
   text-align: right;
+}
+
+.steps-table:not(.session-calls-table) th.col-time,
+.steps-table:not(.session-calls-table) td.col-time {
+  width: 18%;
+}
+
+.steps-table:not(.session-calls-table) th.col-model,
+.steps-table:not(.session-calls-table) td.col-model {
+  width: 28%;
+}
+
+.steps-table:not(.session-calls-table) th.col-tok,
+.steps-table:not(.session-calls-table) td.col-tok {
+  width: 14%;
+}
+
+.steps-table:not(.session-calls-table) th.col-cache,
+.steps-table:not(.session-calls-table) td.col-cache {
+  width: 12%;
+}
+
+.steps-table:not(.session-calls-table) th.col-perf,
+.steps-table:not(.session-calls-table) td.col-perf {
+  width: 15%;
+}
+
+.steps-table:not(.session-calls-table) th.col-cost,
+.steps-table:not(.session-calls-table) td.col-cost {
+  width: 13%;
+}
+
+.cache-pill-good {
+  color: #14b8a6;
+  font-weight: 600;
+}
+
+.cache-pill-warn {
+  color: var(--amber);
+  font-weight: 600;
 }
 
 .steps-table tbody tr.step-row {
@@ -4413,23 +4477,31 @@ html[data-theme="light"] .heatmap-cell {
 
 .is-narrow .steps-table th.col-time,
 .is-narrow .steps-table td.col-time,
+.is-narrow .steps-table th.col-cache,
+.is-narrow .steps-table td.col-cache,
 .is-narrow .steps-table th.col-perf,
 .is-narrow .steps-table td.col-perf {
   display: none;
 }
 
 .is-narrow .steps-table th.col-model,
-.is-narrow .steps-table td.col-model {
+.is-narrow .steps-table td.col-model,
+.is-narrow .steps-table:not(.session-calls-table) th.col-model,
+.is-narrow .steps-table:not(.session-calls-table) td.col-model {
   width: 48%;
 }
 
 .is-narrow .steps-table th.col-tok,
-.is-narrow .steps-table td.col-tok {
+.is-narrow .steps-table td.col-tok,
+.is-narrow .steps-table:not(.session-calls-table) th.col-tok,
+.is-narrow .steps-table:not(.session-calls-table) td.col-tok {
   width: 28%;
 }
 
 .is-narrow .steps-table th.col-cost,
-.is-narrow .steps-table td.col-cost {
+.is-narrow .steps-table td.col-cost,
+.is-narrow .steps-table:not(.session-calls-table) th.col-cost,
+.is-narrow .steps-table:not(.session-calls-table) td.col-cost {
   width: 24%;
 }
 

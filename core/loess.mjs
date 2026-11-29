@@ -453,6 +453,7 @@ export function computeMultiModelLoess(turns = [], options = {}) {
   const ttftMap = new Map();
   const tpsMap = new Map();
   const costMap = new Map();
+  const cacheMap = new Map();
   let totalValidTurns = 0;
 
   const ensureBucket = (map, info) => {
@@ -466,8 +467,9 @@ export function computeMultiModelLoess(turns = [], options = {}) {
 
   for (const t of safeTurns) {
     if (!t || typeof t !== "object") continue;
+    const promptTokens = (Number(t.inputTokens) || 0) + (Number(t.cacheReadTokens) || 0);
     const contextTokens =
-      (Number(t.inputTokens) || 0) + (Number(t.cacheReadTokens) || 0) ||
+      promptTokens ||
       Number(t.contextUsed) ||
       Number(t.totalTokens) ||
       0;
@@ -507,6 +509,13 @@ export function computeMultiModelLoess(turns = [], options = {}) {
       turnHadMetric = true;
     }
 
+    if (Number.isFinite(promptTokens) && promptTokens > 0) {
+      const cacheRead = Math.max(0, Number(t.cacheReadTokens) || 0);
+      const hitPct = Math.min(100, Math.max(0, (cacheRead / promptTokens) * 100));
+      ensureBucket(cacheMap, info).points.push({ x: promptTokens, y: hitPct });
+      turnHadMetric = true;
+    }
+
     if (turnHadMetric) totalValidTurns += 1;
   }
 
@@ -520,6 +529,15 @@ export function computeMultiModelLoess(turns = [], options = {}) {
       },
       costVsContext: {
         models: buildMetricModels(costMap, minPoints, maxModels, loessOptions, maxScatterPoints),
+      },
+      cacheHitVsContext: {
+        models: buildMetricModels(
+          cacheMap,
+          minPoints,
+          maxModels,
+          { ...loessOptions, minVal: 0, maxVal: 100 },
+          maxScatterPoints
+        ),
       },
     },
     totalValidTurns,

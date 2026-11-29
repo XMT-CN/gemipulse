@@ -1563,18 +1563,36 @@ function buildAgentSplit(turns) {
   let subagentTokens = 0;
   let mainCostUsd = 0;
   let subagentCostUsd = 0;
+  let mainInputTokens = 0;
+  let mainCacheReadTokens = 0;
+  let mainCacheSavedUsd = 0;
+  let subagentInputTokens = 0;
+  let subagentCacheReadTokens = 0;
+  let subagentCacheSavedUsd = 0;
 
   for (const t of turns) {
     if (t.isSubagent) {
       subagentTurns += 1;
       subagentTokens += t.totalTokens || 0;
       subagentCostUsd += t.costUsd || 0;
+      subagentInputTokens += t.inputTokens || 0;
+      subagentCacheReadTokens += t.cacheReadTokens || 0;
+      subagentCacheSavedUsd += t.cacheSavedUsd || 0;
     } else {
       mainTurns += 1;
       mainTokens += t.totalTokens || 0;
       mainCostUsd += t.costUsd || 0;
+      mainInputTokens += t.inputTokens || 0;
+      mainCacheReadTokens += t.cacheReadTokens || 0;
+      mainCacheSavedUsd += t.cacheSavedUsd || 0;
     }
   }
+
+  const mainPromptTokens = mainInputTokens + mainCacheReadTokens;
+  const subagentPromptTokens = subagentInputTokens + subagentCacheReadTokens;
+  const mainCacheHitRate = mainPromptTokens > 0 ? mainCacheReadTokens / mainPromptTokens : 0;
+  const subagentCacheHitRate =
+    subagentPromptTokens > 0 ? subagentCacheReadTokens / subagentPromptTokens : 0;
 
   return {
     mainTurns,
@@ -1583,6 +1601,18 @@ function buildAgentSplit(turns) {
     subagentTokens,
     mainCostUsd: Number(mainCostUsd.toFixed(4)),
     subagentCostUsd: Number(subagentCostUsd.toFixed(4)),
+    mainInputTokens,
+    mainCacheReadTokens,
+    mainCacheSavedUsd: Number(mainCacheSavedUsd.toFixed(4)),
+    mainHasPromptTokens: mainPromptTokens > 0,
+    mainCacheHitRate,
+    mainCacheHitPct: Number((mainCacheHitRate * 100).toFixed(1)),
+    subagentInputTokens,
+    subagentCacheReadTokens,
+    subagentCacheSavedUsd: Number(subagentCacheSavedUsd.toFixed(4)),
+    subagentHasPromptTokens: subagentPromptTokens > 0,
+    subagentCacheHitRate,
+    subagentCacheHitPct: Number((subagentCacheHitRate * 100).toFixed(1)),
   };
 }
 
@@ -1809,12 +1839,18 @@ function accumulateTurnIntoBucket(b, t) {
       id: info.id,
       displayName: info.displayName,
       totalTokens: 0,
+      inputTokens: 0,
+      cacheReadTokens: 0,
+      cacheSavedUsd: 0,
       costUsd: 0,
       turns: 0,
     };
     b.modelMap.set(mKey, mAgg);
   }
   mAgg.totalTokens += t.totalTokens;
+  mAgg.inputTokens += t.inputTokens || 0;
+  mAgg.cacheReadTokens += t.cacheReadTokens || 0;
+  mAgg.cacheSavedUsd += t.cacheSavedUsd || 0;
   mAgg.costUsd += t.costUsd || 0;
   mAgg.turns += 1;
 }
@@ -1834,11 +1870,27 @@ function finalizeUsageBucket(b) {
     costUsd: b.costUsd,
     cacheSavedUsd: Number(b.cacheSavedUsd.toFixed(4)),
     cacheRate: denom > 0 ? b.cacheReadTokens / denom : 0,
+    hasPromptTokens: denom > 0,
     turns: b.turns,
     sessions: b.sessionSet.size,
     byModel: [...b.modelMap.values()]
       .sort((a, z) => z.costUsd - a.costUsd || z.totalTokens - a.totalTokens)
-      .slice(0, 8),
+      .slice(0, 8)
+      .map((m) => {
+        const mDenom = m.inputTokens + m.cacheReadTokens;
+        return {
+          id: m.id,
+          displayName: m.displayName,
+          totalTokens: m.totalTokens,
+          inputTokens: m.inputTokens,
+          cacheReadTokens: m.cacheReadTokens,
+          cacheSavedUsd: Number(m.cacheSavedUsd.toFixed(4)),
+          cacheRate: mDenom > 0 ? m.cacheReadTokens / mDenom : 0,
+          hasPromptTokens: mDenom > 0,
+          costUsd: m.costUsd,
+          turns: m.turns,
+        };
+      }),
   };
   if (b.hour !== undefined) {
     out.hour = b.hour;
@@ -1991,11 +2043,23 @@ function buildHeatmap8w(allTurns, today) {
     if (t.localDate < startDay || t.localDate > today) continue;
     let d = byDay.get(t.localDate);
     if (!d) {
-      d = { totalTokens: 0, costUsd: 0, sessionSet: new Set() };
+      d = {
+        totalTokens: 0,
+        inputTokens: 0,
+        cacheReadTokens: 0,
+        cacheSavedUsd: 0,
+        costUsd: 0,
+        turns: 0,
+        sessionSet: new Set(),
+      };
       byDay.set(t.localDate, d);
     }
     d.totalTokens += t.totalTokens;
+    d.inputTokens += t.inputTokens || 0;
+    d.cacheReadTokens += t.cacheReadTokens || 0;
+    d.cacheSavedUsd += t.cacheSavedUsd || 0;
     d.costUsd += t.costUsd || 0;
+    d.turns += 1;
     d.sessionSet.add(t.rootConversationId);
   }
 
@@ -2013,7 +2077,12 @@ function buildHeatmap8w(allTurns, today) {
     const isFuture = date > today;
     const rec = !isFuture ? byDay.get(date) : null;
     const totalTokens = rec ? rec.totalTokens : 0;
+    const inputTokens = rec ? rec.inputTokens : 0;
+    const cacheReadTokens = rec ? rec.cacheReadTokens : 0;
+    const cacheSavedUsd = rec ? Number(rec.cacheSavedUsd.toFixed(4)) : 0;
+    const promptDenom = inputTokens + cacheReadTokens;
     const costUsd = rec ? rec.costUsd : 0;
+    const turns = rec ? rec.turns : 0;
     const sessions = rec ? rec.sessionSet.size : 0;
     const level = isFuture ? 0 : classifyHeatmapLevel(totalTokens, scale);
     let monthLabel = "";
@@ -2026,7 +2095,13 @@ function buildHeatmap8w(allTurns, today) {
       weekIdx,
       monthLabel,
       totalTokens,
+      inputTokens,
+      cacheReadTokens,
+      cacheSavedUsd,
+      cacheRate: promptDenom > 0 ? cacheReadTokens / promptDenom : 0,
+      hasPromptTokens: promptDenom > 0,
       costUsd,
+      turns,
       sessions,
       level,
       isFuture,
@@ -2282,8 +2357,16 @@ function buildTokenComposition(kpi, turns, snapshot) {
     { key: "output", label: "模型输出", color: "#a855f7", tokens: kpi.outputTokens, pct: toPct(kpi.outputTokens, kpi.totalTokens) },
   ];
 
+  const promptTokens = (kpi.inputTokens || 0) + (kpi.cacheReadTokens || 0);
   return {
     totalTokens: kpi.totalTokens,
+    promptTokens,
+    promptCacheHitRate: promptTokens > 0 ? (kpi.cacheReadTokens || 0) / promptTokens : 0,
+    hasPromptTokens: promptTokens > 0,
+    inputTokens: kpi.inputTokens || 0,
+    cacheReadTokens: kpi.cacheReadTokens || 0,
+    outputTokens: kpi.outputTokens || 0,
+    cacheSavedUsd: Number((kpi.cacheSavedUsd || 0).toFixed(4)),
     contextTotal: catSum,
     byCategory,
     byBilling,
@@ -2531,6 +2614,7 @@ function buildProjectRankings(turns) {
         calls: 0,
         tokens: 0,
         costUsd: 0,
+        cacheSavedUsd: 0,
         inputTokens: 0,
         cacheReadTokens: 0,
         lastActiveMs: 0,
@@ -2541,6 +2625,7 @@ function buildProjectRankings(turns) {
     agg.calls += 1;
     agg.tokens += t.totalTokens || 0;
     agg.costUsd += t.costUsd || 0;
+    agg.cacheSavedUsd += t.cacheSavedUsd || 0;
     agg.inputTokens += t.inputTokens || 0;
     agg.cacheReadTokens += t.cacheReadTokens || 0;
     if ((t.createdAtMs || 0) > agg.lastActiveMs) {
@@ -2551,14 +2636,20 @@ function buildProjectRankings(turns) {
   return [...byWs.values()]
     .map((p) => {
       const denom = p.inputTokens + p.cacheReadTokens;
+      const cacheHitRate = denom > 0 ? p.cacheReadTokens / denom : 0;
       return {
         workspace: p.workspace,
         label: p.label,
         sessions: p.sessionSet.size,
         calls: p.calls,
         tokens: p.tokens,
+        inputTokens: p.inputTokens,
+        cacheReadTokens: p.cacheReadTokens,
         costUsd: Number(p.costUsd.toFixed(4)),
-        cacheHitPct: denom > 0 ? Number(((p.cacheReadTokens / denom) * 100).toFixed(1)) : 0,
+        cacheSavedUsd: Number(p.cacheSavedUsd.toFixed(4)),
+        cacheHitRate,
+        hasPromptTokens: denom > 0,
+        cacheHitPct: denom > 0 ? Number((cacheHitRate * 100).toFixed(1)) : 0,
         lastActiveAt: p.lastActiveMs > 0 ? new Date(p.lastActiveMs).toISOString() : null,
       };
     })
@@ -2599,10 +2690,22 @@ function buildMonthlyModelSeries(turns, nowMs, timeZone) {
     const mMap = byMonth.get(ym);
     let mEntry = mMap.get(info.id);
     if (!mEntry) {
-      mEntry = { model: info.id, label: info.displayName, tokens: 0, costUsd: 0, calls: 0 };
+      mEntry = {
+        model: info.id,
+        label: info.displayName,
+        tokens: 0,
+        inputTokens: 0,
+        cacheReadTokens: 0,
+        cacheSavedUsd: 0,
+        costUsd: 0,
+        calls: 0,
+      };
       mMap.set(info.id, mEntry);
     }
     mEntry.tokens += t.totalTokens || 0;
+    mEntry.inputTokens += t.inputTokens || 0;
+    mEntry.cacheReadTokens += t.cacheReadTokens || 0;
+    mEntry.cacheSavedUsd += t.cacheSavedUsd || 0;
     mEntry.costUsd += t.costUsd || 0;
     mEntry.calls += 1;
   }
@@ -2616,18 +2719,36 @@ function buildMonthlyModelSeries(turns, nowMs, timeZone) {
   return months.map((ym) => {
     const mMap = byMonth.get(ym);
     let totalTokens = 0;
+    let totalInputTokens = 0;
+    let totalCacheReadTokens = 0;
+    let totalCacheSavedUsd = 0;
     let totalCostUsd = 0;
     let totalCalls = 0;
-    const other = { model: "other", label: "Other", tokens: 0, costUsd: 0, calls: 0 };
+    const other = {
+      model: "other",
+      label: "Other",
+      tokens: 0,
+      inputTokens: 0,
+      cacheReadTokens: 0,
+      cacheSavedUsd: 0,
+      costUsd: 0,
+      calls: 0,
+    };
     const topSegs = [];
 
     for (const modelId of top5) {
       const seg = mMap.get(modelId);
       if (seg && (seg.tokens > 0 || seg.calls > 0)) {
+        const segDenom = seg.inputTokens + seg.cacheReadTokens;
         topSegs.push({
           model: seg.model,
           label: seg.label,
           tokens: seg.tokens,
+          inputTokens: seg.inputTokens,
+          cacheReadTokens: seg.cacheReadTokens,
+          cacheSavedUsd: Number(seg.cacheSavedUsd.toFixed(4)),
+          cacheRate: segDenom > 0 ? seg.cacheReadTokens / segDenom : 0,
+          hasPromptTokens: segDenom > 0,
           costUsd: Number(seg.costUsd.toFixed(4)),
           calls: seg.calls,
         });
@@ -2636,28 +2757,46 @@ function buildMonthlyModelSeries(turns, nowMs, timeZone) {
 
     for (const seg of mMap.values()) {
       totalTokens += seg.tokens;
+      totalInputTokens += seg.inputTokens;
+      totalCacheReadTokens += seg.cacheReadTokens;
+      totalCacheSavedUsd += seg.cacheSavedUsd;
       totalCostUsd += seg.costUsd;
       totalCalls += seg.calls;
       if (!top5Set.has(seg.model)) {
         other.tokens += seg.tokens;
+        other.inputTokens += seg.inputTokens;
+        other.cacheReadTokens += seg.cacheReadTokens;
+        other.cacheSavedUsd += seg.cacheSavedUsd;
         other.costUsd += seg.costUsd;
         other.calls += seg.calls;
       }
     }
 
     if (other.tokens > 0 || other.calls > 0) {
+      const otherDenom = other.inputTokens + other.cacheReadTokens;
       topSegs.push({
         model: "other",
         label: "Other",
         tokens: other.tokens,
+        inputTokens: other.inputTokens,
+        cacheReadTokens: other.cacheReadTokens,
+        cacheSavedUsd: Number(other.cacheSavedUsd.toFixed(4)),
+        cacheRate: otherDenom > 0 ? other.cacheReadTokens / otherDenom : 0,
+        hasPromptTokens: otherDenom > 0,
         costUsd: Number(other.costUsd.toFixed(4)),
         calls: other.calls,
       });
     }
 
+    const monthDenom = totalInputTokens + totalCacheReadTokens;
     return {
       month: ym,
       totalTokens,
+      inputTokens: totalInputTokens,
+      cacheReadTokens: totalCacheReadTokens,
+      cacheSavedUsd: Number(totalCacheSavedUsd.toFixed(4)),
+      cacheRate: monthDenom > 0 ? totalCacheReadTokens / monthDenom : 0,
+      hasPromptTokens: monthDenom > 0,
       totalCostUsd: Number(totalCostUsd.toFixed(4)),
       totalCalls,
       segments: topSegs,
@@ -2720,12 +2859,19 @@ function buildAdaptiveTrend(filteredTurns, allTurns, dateRange, todayStr, timeZo
     });
     let peakIndex = -1;
     let peakVal = 0;
+    let sumIn = 0;
+    let sumCacheRead = 0;
+    let sumCacheSavedUsd = 0;
     for (let i = 0; i < finalized.length; i++) {
+      sumIn += finalized[i].inputTokens || 0;
+      sumCacheRead += finalized[i].cacheReadTokens || 0;
+      sumCacheSavedUsd += finalized[i].cacheSavedUsd || 0;
       if (finalized[i].totalTokens > peakVal) {
         peakVal = finalized[i].totalTokens;
         peakIndex = i;
       }
     }
+    const promptDenom = sumIn + sumCacheRead;
     return {
       mode: "hourly",
       granularityLabel: spanDays === 1 ? "24小时分时" : `${spanDays}天分时`,
@@ -2734,6 +2880,9 @@ function buildAdaptiveTrend(filteredTurns, allTurns, dateRange, todayStr, timeZo
       streakDays,
       activeDaysCount,
       maxDayTokens,
+      cacheHitRate: promptDenom > 0 ? sumCacheRead / promptDenom : 0,
+      hasPromptTokens: promptDenom > 0,
+      cacheSavedUsd: Number(sumCacheSavedUsd.toFixed(4)),
     };
   }
 
@@ -2754,12 +2903,19 @@ function buildAdaptiveTrend(filteredTurns, allTurns, dateRange, todayStr, timeZo
     });
     let peakIndex = -1;
     let peakVal = 0;
+    let sumIn = 0;
+    let sumCacheRead = 0;
+    let sumCacheSavedUsd = 0;
     for (let i = 0; i < finalized.length; i++) {
+      sumIn += finalized[i].inputTokens || 0;
+      sumCacheRead += finalized[i].cacheReadTokens || 0;
+      sumCacheSavedUsd += finalized[i].cacheSavedUsd || 0;
       if (finalized[i].totalTokens > peakVal) {
         peakVal = finalized[i].totalTokens;
         peakIndex = i;
       }
     }
+    const promptDenom = sumIn + sumCacheRead;
     return {
       mode: "daily",
       granularityLabel: dateRange.range === "90d" ? "近 3 个月趋势" : `${finalized.length}天趋势`,
@@ -2768,6 +2924,9 @@ function buildAdaptiveTrend(filteredTurns, allTurns, dateRange, todayStr, timeZo
       streakDays,
       activeDaysCount,
       maxDayTokens,
+      cacheHitRate: promptDenom > 0 ? sumCacheRead / promptDenom : 0,
+      hasPromptTokens: promptDenom > 0,
+      cacheSavedUsd: Number(sumCacheSavedUsd.toFixed(4)),
     };
   }
 
@@ -2783,10 +2942,21 @@ function buildAdaptiveTrend(filteredTurns, allTurns, dateRange, todayStr, timeZo
     if (!isValidYmd(t.localDate) || t.localDate < startDay || t.localDate > endDate) continue;
     let rec = byDay.get(t.localDate);
     if (!rec) {
-      rec = { totalTokens: 0, costUsd: 0, turns: 0, sessionSet: new Set() };
+      rec = {
+        totalTokens: 0,
+        inputTokens: 0,
+        cacheReadTokens: 0,
+        cacheSavedUsd: 0,
+        costUsd: 0,
+        turns: 0,
+        sessionSet: new Set(),
+      };
       byDay.set(t.localDate, rec);
     }
     rec.totalTokens += t.totalTokens || 0;
+    rec.inputTokens += t.inputTokens || 0;
+    rec.cacheReadTokens += t.cacheReadTokens || 0;
+    rec.cacheSavedUsd += t.cacheSavedUsd || 0;
     rec.costUsd += t.costUsd || 0;
     rec.turns += 1;
     rec.sessionSet.add(t.rootConversationId);
@@ -2800,6 +2970,9 @@ function buildAdaptiveTrend(filteredTurns, allTurns, dateRange, todayStr, timeZo
   const cells = [];
   let peakIndex = -1;
   let peakVal = 0;
+  let sumIn = 0;
+  let sumCacheRead = 0;
+  let sumCacheSavedUsd = 0;
   for (let i = 0; i < totalCells; i++) {
     const date = addCalendarDays(startDay, i);
     const weekIdx = Math.floor(i / 7);
@@ -2807,6 +2980,13 @@ function buildAdaptiveTrend(filteredTurns, allTurns, dateRange, todayStr, timeZo
     const isFuture = date > todayStr || date > endDate;
     const rec = !isFuture ? byDay.get(date) : null;
     const totalTokens = rec ? rec.totalTokens : 0;
+    const inputTokens = rec ? rec.inputTokens : 0;
+    const cacheReadTokens = rec ? rec.cacheReadTokens : 0;
+    const cacheSavedUsd = rec ? Number(rec.cacheSavedUsd.toFixed(4)) : 0;
+    const cellPromptDenom = inputTokens + cacheReadTokens;
+    sumIn += inputTokens;
+    sumCacheRead += cacheReadTokens;
+    sumCacheSavedUsd += cacheSavedUsd;
     const costUsd = rec ? Number(rec.costUsd.toFixed(4)) : 0;
     const turns = rec ? rec.turns : 0;
     const sessions = rec ? rec.sessionSet.size : 0;
@@ -2829,6 +3009,11 @@ function buildAdaptiveTrend(filteredTurns, allTurns, dateRange, todayStr, timeZo
       weekIdx,
       monthLabel,
       totalTokens,
+      inputTokens,
+      cacheReadTokens,
+      cacheSavedUsd,
+      cacheRate: cellPromptDenom > 0 ? cacheReadTokens / cellPromptDenom : 0,
+      hasPromptTokens: cellPromptDenom > 0,
       costUsd,
       sessions,
       turns,
@@ -2838,6 +3023,7 @@ function buildAdaptiveTrend(filteredTurns, allTurns, dateRange, todayStr, timeZo
     });
   }
 
+  const totalPromptDenom = sumIn + sumCacheRead;
   return {
     mode: "heatmap",
     granularityLabel: `${desiredWeeks}周热力图`,
@@ -2846,6 +3032,9 @@ function buildAdaptiveTrend(filteredTurns, allTurns, dateRange, todayStr, timeZo
     streakDays,
     activeDaysCount,
     maxDayTokens: Math.max(maxDayTokens, heatmapMax),
+    cacheHitRate: totalPromptDenom > 0 ? sumCacheRead / totalPromptDenom : 0,
+    hasPromptTokens: totalPromptDenom > 0,
+    cacheSavedUsd: Number(sumCacheSavedUsd.toFixed(4)),
   };
 }
 
@@ -3060,17 +3249,24 @@ function buildActiveTree(snapshot, activeConv, nowMs) {
     visited.add(conv.conversationId);
     const turns = Array.isArray(conv.turns) ? conv.turns : [];
     let nodeTokens = 0;
+    let nodeInputTokens = 0;
+    let nodeCacheReadTokens = 0;
+    let nodeCacheSavedUsd = 0;
     let nodeCostUsd = 0;
     let firstTurnMs = 0;
     let latestModel = "unknown";
     for (const t of turns) {
       nodeTokens += t.totalTokens || 0;
+      nodeInputTokens += t.inputTokens || 0;
+      nodeCacheReadTokens += t.cacheReadTokens || 0;
+      nodeCacheSavedUsd += t.cacheSavedUsd || 0;
       nodeCostUsd += t.costUsd || 0;
       if (t.createdAtMs > 0 && (firstTurnMs === 0 || t.createdAtMs < firstTurnMs)) {
         firstTurnMs = t.createdAtMs;
       }
       if (t.model && t.model !== "unknown") latestModel = t.model;
     }
+    const nodeDenom = nodeInputTokens + nodeCacheReadTokens;
     const mInfo = resolveModelInfo(latestModel);
     const lastActiveMs = Math.max(conv.lastStepMs || 0, conv.lastModifiedMs || 0);
     const startMs = firstTurnMs || lastActiveMs || nowMs;
@@ -3090,6 +3286,11 @@ function buildActiveTree(snapshot, activeConv, nowMs) {
       model: mInfo.id,
       modelDisplay: mInfo.displayName,
       tokens: nodeTokens,
+      inputTokens: nodeInputTokens,
+      cacheReadTokens: nodeCacheReadTokens,
+      cacheSavedUsd: Number(nodeCacheSavedUsd.toFixed(4)),
+      cacheRate: nodeDenom > 0 ? nodeCacheReadTokens / nodeDenom : 0,
+      hasPromptTokens: nodeDenom > 0,
       costUsd: Number(nodeCostUsd.toFixed(4)),
       turns: turns.length,
       startedAtMs: startMs,
@@ -3172,6 +3373,10 @@ function buildLiveTelemetry(snapshot, nowMs, antigravityDir) {
       : null;
 
   let currentSessionCostUsd = 0;
+  let currentSessionInputTokens = 0;
+  let currentSessionCacheReadTokens = 0;
+  let currentSessionCacheSavedUsd = 0;
+  let lastTurnCacheHitRate = null;
   let sumOut = 0;
   let sumStreamSec = 0;
   let lastTtftSec = 0;
@@ -3183,6 +3388,13 @@ function buildLiveTelemetry(snapshot, nowMs, antigravityDir) {
 
   for (const t of sessionTurns) {
     currentSessionCostUsd += t.costUsd || 0;
+    currentSessionInputTokens += t.inputTokens || 0;
+    currentSessionCacheReadTokens += t.cacheReadTokens || 0;
+    currentSessionCacheSavedUsd += t.cacheSavedUsd || 0;
+    const turnPrompt = (t.inputTokens || 0) + (t.cacheReadTokens || 0);
+    if (turnPrompt > 0) {
+      lastTurnCacheHitRate = (t.cacheReadTokens || 0) / turnPrompt;
+    }
     const tps = computeValidDecodeTps(t);
     if (tps !== null) {
       lastTurnTps = tps;
@@ -3202,6 +3414,9 @@ function buildLiveTelemetry(snapshot, nowMs, antigravityDir) {
       prevCtx = ctx;
     }
   }
+  const sessionPromptDenom = currentSessionInputTokens + currentSessionCacheReadTokens;
+  const currentSessionCacheHitRate =
+    sessionPromptDenom > 0 ? currentSessionCacheReadTokens / sessionPromptDenom : null;
 
   const sortedGlobalTurns = getSnapshotSortedTurns(snapshot);
   if (!lastTurnTps) {
@@ -3246,11 +3461,20 @@ function buildLiveTelemetry(snapshot, nowMs, antigravityDir) {
   }
   validTpsSparkline.reverse();
 
+  const cacheHitSparkline = [];
+  for (const t of recentGlobalTurns) {
+    const pTok = (Number(t.inputTokens) || 0) + (Number(t.cacheReadTokens) || 0);
+    if (pTok > 0) {
+      cacheHitSparkline.push(Number((((Number(t.cacheReadTokens) || 0) / pTok) * 100).toFixed(1)));
+    }
+  }
+
   const sparklines = {
     tokPerSec: validTpsSparkline,
     ttftSec: recentGlobalTurns.map((t) => Number(Math.max(0, Number(t.ttftSec) || 0).toFixed(2))),
     costUsd: recentGlobalTurns.map((t) => Number(Math.max(0, Number(t.costUsd) || 0).toFixed(4))),
     tokens: recentGlobalTurns.map((t) => Math.max(0, Number(t.totalTokens) || 0)),
+    cacheHitPct: cacheHitSparkline,
   };
 
   return {
@@ -3264,6 +3488,11 @@ function buildLiveTelemetry(snapshot, nowMs, antigravityDir) {
     avgTokPerSec,
     lastTtftSec: Number(lastTtftSec.toFixed(2)),
     avgTtftSec,
+    lastTurnCacheHitRate,
+    currentSessionCacheHitRate,
+    currentSessionInputTokens,
+    currentSessionCacheReadTokens,
+    currentSessionCacheSavedUsd: Number(currentSessionCacheSavedUsd.toFixed(4)),
     currentSessionCostUsd: Number(currentSessionCostUsd.toFixed(4)),
     currentSessionTurns: sessionTurns.length,
     context: {
@@ -3598,9 +3827,11 @@ export function computeAnalytics(query = {}, options = {}) {
         let last30dCostUsd = 0;
         let last30dTokens = 0;
         let last30dTurns = 0;
+        const todayTurns = [];
         for (const t of monthlyHistoryTurns) {
           if (t.localDate === todayStr) {
             todayCostUsd += t.costUsd || 0;
+            todayTurns.push(t);
           }
           if (t.localDate >= start30d && t.localDate <= todayStr) {
             last30dCostUsd += t.costUsd || 0;
@@ -3608,9 +3839,14 @@ export function computeAnalytics(query = {}, options = {}) {
             last30dTurns += 1;
           }
         }
+        const todayHasPromptTokens = todayTurns.some(
+          (t) => (t.inputTokens || 0) + (t.cacheReadTokens || 0) > 0
+        );
         return {
           monthlyHistoryTurns,
           todayCostUsd,
+          todayHasPromptTokens,
+          todayCacheRoi: buildCacheRoi(todayTurns, pricingTable),
           last30dCostUsd,
           last30dTokens,
           last30dTurns,
@@ -3623,6 +3859,8 @@ export function computeAnalytics(query = {}, options = {}) {
       const {
         monthlyHistoryTurns,
         todayCostUsd,
+        todayHasPromptTokens,
+        todayCacheRoi,
         last30dCostUsd,
         last30dTokens,
         last30dTurns,
@@ -3710,6 +3948,8 @@ export function computeAnalytics(query = {}, options = {}) {
         models,
         sessions,
         cacheRoi: buildCacheRoi(baseTurns, pricingTable),
+        todayHasPromptTokens,
+        todayCacheRoi,
         clientSources,
         projectRankings: buildProjectRankings(baseTurns),
         monthlyModelSeries,
@@ -3764,6 +4004,8 @@ export function computeAnalytics(query = {}, options = {}) {
       models: ovCore.models,
       sessions: ovCore.sessions,
       cacheRoi: ovCore.cacheRoi,
+      todayHasPromptTokens: ovCore.todayHasPromptTokens,
+      todayCacheRoi: ovCore.todayCacheRoi,
       live,
       clientSources: ovCore.clientSources,
       projectRankings: ovCore.projectRankings,
@@ -4171,12 +4413,38 @@ export function computePetState(snapshot, rawPools = [], options = {}) {
 
   const todayDenom = todayInput + todayCacheRead;
   const allDenom = allInput + allCacheRead;
+  todayStats.inputTokens = todayInput;
+  todayStats.cacheReadTokens = todayCacheRead;
+  todayStats.cacheHitRate = todayDenom > 0 ? todayCacheRead / todayDenom : null;
+
   const cacheHitRate =
     todayDenom > 0
       ? todayCacheRead / todayDenom
       : allDenom > 0
         ? allCacheRead / allDenom
         : 0;
+
+  const activeRootId = activeConv ? activeConv.rootConversationId || activeConv.conversationId : null;
+  let lastTurnCacheHitRate = null;
+  let sessInput = 0;
+  let sessCacheRead = 0;
+  let sessCacheSavedUsd = 0;
+  if (activeRootId) {
+    const sortedPetTurns = getSnapshotSortedTurns(snapshot);
+    for (const t of sortedPetTurns) {
+      if (t.rootConversationId === activeRootId || t.conversationId === activeRootId) {
+        const pTok = (t.inputTokens || 0) + (t.cacheReadTokens || 0);
+        sessInput += t.inputTokens || 0;
+        sessCacheRead += t.cacheReadTokens || 0;
+        sessCacheSavedUsd += t.cacheSavedUsd || 0;
+        if (pTok > 0) {
+          lastTurnCacheHitRate = (t.cacheReadTokens || 0) / pTok;
+        }
+      }
+    }
+  }
+  const sessDenom = sessInput + sessCacheRead;
+  const sessionCacheHitRate = sessDenom > 0 ? sessCacheRead / sessDenom : null;
 
   let lastTtftSec = 0;
   if (latestModelTurn && (latestModelTurn.ttftSec || 0) > 0) {
@@ -4205,6 +4473,9 @@ export function computePetState(snapshot, rawPools = [], options = {}) {
     live: {
       tokPerSec,
       lastTtftSec,
+      lastTurnCacheHitRate,
+      sessionCacheHitRate,
+      sessionCacheSavedUsd: Number(sessCacheSavedUsd.toFixed(4)),
       currentModel: activeModel,
       currentModelDisplay: modelInfo.displayName,
       isActive: isRunningActive,

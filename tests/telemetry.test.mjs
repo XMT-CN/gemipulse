@@ -7578,3 +7578,195 @@ test("zero-latency hover & tooltip overhaul: 0 reflows, 0 intra-datum DOM rebuil
   assert.equal(hoveredDonutIdx, 0, "Polar donut hover must resolve segment 0 and notify row highlight callback");
   assert.equal(globalTipNode.classList.contains("is-visible"), true, "Donut arc hover must display #globalTooltip immediately");
 });
+
+test("full-stack cache hit rate telemetry, LOESS cacheHitVsContext [0, 100] bounds, Markdown export, and 0.5% normPct regression guard", async () => {
+  const fx = createTempFixture();
+  try {
+    const rootId = "11111111-2222-3333-4444-555555555555";
+    const subId = "66666666-7777-8888-9999-aaaaaaaaaaaa";
+    createSummariesDb(
+      fx.dbPath,
+      [
+        {
+          conversation_id: rootId,
+          title: "Cache Hit Audit",
+          step_count: 5,
+          last_modified_time: "2026-11-29 11:00:00+00:00",
+          status: "CASCADE_RUN_STATUS_RUNNING",
+        },
+        {
+          conversation_id: subId,
+          title: "Flash Researcher",
+          step_count: 2,
+          last_modified_time: "2026-11-29 10:55:00+00:00",
+          status: "CASCADE_RUN_STATUS_IDLE",
+          agent_name: "research",
+          parent_conversation_id: rootId,
+          nesting_depth: 1,
+        },
+      ],
+      [{ conversation_id: subId, parent_id: rootId }]
+    );
+
+    // Root session:
+    // Turn 1 (old >90d ago, 2026-08-01): input 2000, cache_read 6000 -> 75%
+    // Turn 2 (today 18:40+08): input 2000, cache_read 8000 -> 80%
+    // Turn 3 (today 18:58+08, TTL miss!): input 10000, cache_read 0 -> 0% instant!
+    writeTranscript(fx.brainDir, rootId, [
+      {
+        step_index: 1,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: "2026-08-01T08:00:00Z",
+        model: "gemini-4-carbon-high",
+        input_tokens: 2000,
+        cache_read_tokens: 6000,
+        output_tokens: 400,
+      },
+      {
+        step_index: 2,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: "2026-11-29T10:40:00Z",
+        model: "gemini-4-carbon-high",
+        input_tokens: 2000,
+        cache_read_tokens: 8000,
+        output_tokens: 500,
+      },
+      {
+        step_index: 3,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: "2026-11-29T10:58:00Z",
+        model: "gemini-4-carbon-high",
+        input_tokens: 10000,
+        cache_read_tokens: 0,
+        output_tokens: 300,
+      },
+    ]);
+
+    // Subagent (today 18:50+08): input 1000, cache_read 9000 -> 90%
+    writeTranscript(fx.brainDir, subId, [
+      {
+        step_index: 1,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: "2026-11-29T10:50:00Z",
+        model: "gemini-4-hydrogen-medium",
+        input_tokens: 1000,
+        cache_read_tokens: 9000,
+        output_tokens: 200,
+      },
+    ]);
+
+    clearTelemetryCache();
+    const nowMs = Date.parse("2026-11-29T11:00:05Z");
+    const snap = loadTelemetrySnapshot({
+      antigravityDir: fx.antigravityDir,
+      configDir: fx.configDir,
+      nowMs,
+      timeZone: "Asia/Shanghai",
+    });
+
+    // 1. Today analytics: main prompt = 12000 + 8000 = 20000 (cache 8000 -> 40.0%); sub prompt = 1000 + 9000 = 10000 (cache 9000 -> 90.0%)
+    // Total today prompt = 30000, cacheRead = 17000 -> 56.6667%
+    const todayRes = computeAnalytics(
+      { view: "overview", range: "today" },
+      { snapshot: snap, antigravityDir: fx.antigravityDir, configDir: fx.configDir, nowMs, timeZone: "Asia/Shanghai", pools: [] }
+    );
+    assert.ok(Math.abs(todayRes.kpi.cacheHitRate - 17000 / 30000) < 1e-6);
+    assert.equal(todayRes.insights.agentSplit.mainCacheHitPct, 40.0);
+    assert.equal(todayRes.insights.agentSplit.subagentCacheHitPct, 90.0);
+    assert.equal(todayRes.insights.tokenComposition.promptTokens, 30000);
+    assert.ok(Math.abs(todayRes.insights.tokenComposition.promptCacheHitRate - 17000 / 30000) < 1e-6);
+
+    // Live instant vs session cumulative: latest turn (18:58) had 0% hit, while session cumulative (incl. Aug 1 + subagent) = (6000+8000+9000)/(8000+10000+10000+10000) = 23000/38000
+    assert.equal(todayRes.live.lastTurnCacheHitRate, 0, "Latest TTL-miss turn must report 0% instant cache hit rate");
+    assert.ok(Math.abs(todayRes.live.currentSessionCacheHitRate - 23000 / 38000) < 1e-6);
+    assert.deepEqual(todayRes.live.sparklines.cacheHitPct, [75, 80, 90, 0]);
+    assert.equal(todayRes.live.activeTree.length, 1);
+    assert.ok(Math.abs(todayRes.live.activeTree[0].cacheRate - 14000 / 28000) < 1e-6);
+    assert.ok(Math.abs(todayRes.live.activeTree[0].children[0].cacheRate - 0.9) < 1e-6);
+
+    // Hourly adaptive trend weighted mean & per-bucket cacheRate
+    assert.equal(todayRes.adaptiveTrend.mode, "hourly");
+    assert.equal(todayRes.adaptiveTrend.hasPromptTokens, true);
+    assert.ok(Math.abs(todayRes.adaptiveTrend.cacheHitRate - 17000 / 30000) < 1e-6);
+
+    // All-time (>90d heatmap) adaptive trend + todayCacheRoi independence when range=all
+    const allRes = computeAnalytics(
+      { view: "overview", range: "all" },
+      { snapshot: snap, antigravityDir: fx.antigravityDir, configDir: fx.configDir, nowMs, timeZone: "Asia/Shanghai", pools: [] }
+    );
+    assert.equal(allRes.adaptiveTrend.mode, "heatmap");
+    assert.equal(allRes.adaptiveTrend.hasPromptTokens, true);
+    assert.ok(Math.abs(allRes.adaptiveTrend.cacheHitRate - 23000 / 38000) < 1e-6);
+    assert.equal(allRes.todayHasPromptTokens, true);
+    assert.equal(allRes.todayCacheRoi.cacheHitRatioPct, 56.7, "Tab 1 todayCacheRoi must stay scoped to today even when range=all");
+
+    // Monthly stacked series & 8w heatmap & projectRankings
+    const novEntry = allRes.monthlyModelSeries.find((m) => m.month === "2026-11");
+    assert.ok(novEntry && novEntry.hasPromptTokens);
+    assert.ok(Math.abs(novEntry.cacheRate - 17000 / 30000) < 1e-6);
+    const hmToday = allRes.insights.heatmap8w.find((c) => c.date === "2026-11-29");
+    assert.ok(hmToday && hmToday.hasPromptTokens);
+    assert.ok(Math.abs(hmToday.cacheRate - 17000 / 30000) < 1e-6);
+    assert.equal(allRes.projectRankings.length, 1);
+    assert.ok(Math.abs(allRes.projectRankings[0].cacheHitRate - 23000 / 38000) < 1e-6);
+
+    // Pet state instant vs today cumulative
+    const petState = computePetState(snap, {
+      antigravityDir: fx.antigravityDir,
+      configDir: fx.configDir,
+      nowMs,
+      timeZone: "Asia/Shanghai",
+    });
+    assert.equal(petState.live.lastTurnCacheHitRate, 0);
+    assert.ok(Math.abs(petState.live.sessionCacheHitRate - 23000 / 38000) < 1e-6);
+    assert.ok(Math.abs(petState.today.cacheHitRate - 17000 / 30000) < 1e-6);
+
+    // 2. Multi-model LOESS cacheHitVsContext strictly clamped to [0, 100]
+    const syntheticTurns = Array.from({ length: 16 }, (_, idx) => {
+      const prompt = (idx + 1) * 10_000;
+      const cache = idx < 3 ? 0 : Math.round(prompt * 0.99);
+      return {
+        model: "gemini-4-carbon-high",
+        inputTokens: prompt - cache,
+        cacheReadTokens: cache,
+        outputTokens: 300,
+        ttftSec: 1.5,
+        streamingSec: 2.0,
+        costUsd: 0.12,
+      };
+    });
+    const loessOut = computeMultiModelLoess(syntheticTurns);
+    const cacheModels = loessOut.metrics.cacheHitVsContext?.models || [];
+    assert.equal(cacheModels.length, 1);
+    assert.ok(cacheModels[0].curve.length >= 10);
+    for (const pt of cacheModels[0].curve) {
+      assert.ok(pt.y >= 0 && pt.y <= 100, `LOESS curve y=${pt.y} out of [0,100]`);
+      assert.ok(pt.ciLow >= 0 && pt.ciLow <= 100, `LOESS ciLow=${pt.ciLow} out of [0,100]`);
+      assert.ok(pt.ciHigh >= 0 && pt.ciHigh <= 100, `LOESS ciHigh=${pt.ciHigh} out of [0,100]`);
+    }
+
+    // 3. Markdown export includes Cache Hit column in Top Projects / Workspaces without 100x inflation on 0.5%
+    const md = buildMarkdownReport({
+      ...allRes,
+      projectRankings: [
+        { workspace: "tiny-cache-ws", sessions: 2, tokens: 50000, cacheHitPct: 0.5, costUsd: 0.25 },
+      ],
+    });
+    assert.match(md, /\| Workspace \| Sessions \/ Count \| Tokens \| Cache Hit \| Est\. Cost \|/);
+    assert.match(md, /\| tiny-cache-ws \| 2 \| 50\.0K \| 0\.5% \| \$0\.2500 \|/);
+
+    // 4. Regression guard: modal-app.js must have 0 remaining ambiguous normPct() calls
+    const modalAppSrc = fs.readFileSync(path.join(PROJECT_ROOT, "ui", "modal-app.js"), "utf8");
+    assert.equal(/\bnormPct\s*\(/.test(modalAppSrc), false, "Ambiguous normPct() must not exist in modal-app.js");
+  } finally {
+    fx.cleanup();
+  }
+});

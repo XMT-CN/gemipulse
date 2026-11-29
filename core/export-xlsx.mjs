@@ -181,16 +181,26 @@ export function buildMarkdownReport(analytics = {}, options = {}) {
   if (topProjects.length === 0) {
     lines.push("_No workspace activity recorded._");
   } else {
-    lines.push("| Workspace | Sessions / Count | Tokens | Est. Cost |");
-    lines.push("| --- | ---: | ---: | ---: |");
+    lines.push("| Workspace | Sessions / Count | Tokens | Cache Hit | Est. Cost |");
+    lines.push("| --- | ---: | ---: | ---: | ---: |");
     for (const p of topProjects) {
-      const name = p.name || p.workspace || "default-workspace";
+      const name = (p.name || p.workspace || "default-workspace").replace(/\|/g, "\\|");
       const count = p.count ?? p.sessions ?? p.turns ?? 0;
       const rawTok = p.totalTokens ?? p.tokens;
       const rawCost = p.estimatedCostUsd ?? p.costUsd;
       const tok = rawTok !== undefined && rawTok !== null ? formatTokensCompact(rawTok) : "—";
+      const hit =
+        p.cacheHitPct !== undefined && p.cacheHitPct !== null
+          ? formatPct(p.cacheHitPct, true)
+          : p.cacheHitRate !== undefined && p.cacheHitRate !== null
+            ? formatPct(p.cacheHitRate, false)
+            : p.cacheRate !== undefined && p.cacheRate !== null
+              ? formatPct(p.cacheRate, false)
+              : rawTok !== undefined && rawTok !== null
+                ? formatPct(0, false)
+                : "—";
       const cost = rawCost !== undefined && rawCost !== null ? formatUsd(rawCost) : "—";
-      lines.push(`| ${name} | ${formatNum(count)} | ${tok} | ${cost} |`);
+      lines.push(`| ${name} | ${formatNum(count)} | ${tok} | ${hit} | ${cost} |`);
     }
   }
   lines.push("");

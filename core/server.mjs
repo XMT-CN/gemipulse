@@ -134,6 +134,7 @@ function stateSignature(state) {
     uiScale: state.uiScale,
     alerts: state.alerts,
     live: state.live,
+    cacheHitRate: state.cacheHitRate,
     possibleAccountSwitchOrReset: state.possibleAccountSwitchOrReset,
   });
 }

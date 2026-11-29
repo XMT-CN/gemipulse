@@ -136,6 +136,16 @@
     return num < 0.01 ? `$${num.toFixed(3)}` : `$${num.toFixed(2)}`;
   }
 
+  function formatUsdCompactKpi(val) {
+    const num = Number(val || 0);
+    if (!Number.isFinite(num) || num <= 0) return '$0.00';
+    if (num >= 100_000) return `$${(num / 1000).toFixed(0)}K`;
+    if (num >= 10_000) return `$${(num / 1000).toFixed(1)}K`;
+    if (num >= 1000) return `$${(num / 1000).toFixed(2)}K`;
+    if (num >= 100) return `$${Math.round(num)}`;
+    return formatUsd(num);
+  }
+
   function formatDuration(sec) {
     if (window.AgyCharts?.formatDurationCompact) return window.AgyCharts.formatDurationCompact(sec);
     const s = Number(sec || 0);
@@ -204,10 +214,37 @@
     return `${h}h${m % 60}m`;
   }
 
-  function normPct(rate) {
-    const n = Number(rate || 0);
+  function ratioToPct(rate) {
+    const n = Number(rate);
     if (!Number.isFinite(n)) return 0;
-    return n <= 1 ? n * 100 : n;
+    return Math.max(0, Math.min(100, n * 100));
+  }
+
+  function clampPct(pct) {
+    const n = Number(pct);
+    if (!Number.isFinite(n)) return 0;
+    return Math.max(0, Math.min(100, n));
+  }
+
+  function resolveStepCachePct(step) {
+    if (!step || typeof step !== 'object') return 0;
+    if (step.cacheHitPct !== undefined && step.cacheHitPct !== null) {
+      return clampPct(step.cacheHitPct);
+    }
+    return ratioToPct(step.cacheRate ?? step.cacheHitRate ?? 0);
+  }
+
+  function resolveRoiHitPct(roi, kpi, fallbackObj = null) {
+    if (roi?.cacheHitRatioPct !== undefined && roi?.cacheHitRatioPct !== null) {
+      return clampPct(roi.cacheHitRatioPct);
+    }
+    if (kpi?.cacheHitRate !== undefined && kpi?.cacheHitRate !== null) {
+      return ratioToPct(kpi.cacheHitRate);
+    }
+    if (fallbackObj?.cacheHitPct !== undefined && fallbackObj?.cacheHitPct !== null) {
+      return clampPct(fallbackObj.cacheHitPct);
+    }
+    return ratioToPct(fallbackObj?.cacheHitRate ?? fallbackObj?.cacheRate ?? 0);
   }
 
   function formatPct1(pct) {
@@ -543,12 +580,14 @@
     kpiLiveTpsSub: document.getElementById('kpiLiveTpsSub'),
     kpiLiveTtft: document.getElementById('kpiLiveTtft'),
     kpiLiveTtftSub: document.getElementById('kpiLiveTtftSub'),
+    kpiCacheTile: document.getElementById('kpiCacheTile'),
     kpiCacheSaved: document.getElementById('kpiCacheSaved'),
     kpiCacheRoiSub: document.getElementById('kpiCacheRoiSub'),
     kpiSessionCost: document.getElementById('kpiSessionCost'),
     kpiSessionCtxSub: document.getElementById('kpiSessionCtxSub'),
     liveContextCard: document.getElementById('liveContextCard'),
     liveCtxCompressedPill: document.getElementById('liveCtxCompressedPill'),
+    liveCtxCacheBadge: document.getElementById('liveCtxCacheBadge'),
     liveCtxTokensText: document.getElementById('liveCtxTokensText'),
     liveCtxPctBadge: document.getElementById('liveCtxPctBadge'),
     liveContextBarHost: document.getElementById('liveContextBarHost'),
@@ -572,6 +611,7 @@
     analyticsActiveChips: document.getElementById('analyticsActiveChips'),
     aKpiTokens: document.getElementById('aKpiTokens'),
     aKpiCost: document.getElementById('aKpiCost'),
+    aKpiRoiCell: document.getElementById('aKpiRoiCell'),
     aKpiRoi: document.getElementById('aKpiRoi'),
     aKpiRoiSub: document.getElementById('aKpiRoiSub'),
     aKpiCalls: document.getElementById('aKpiCalls'),
@@ -1091,6 +1131,7 @@
         k.totalTokens || 0,
         k.totalTurns || 0,
         Number(k.estimatedCostUsd || 0).toFixed(4),
+        Number(k.cacheHitRate || 0).toFixed(4),
         k.sessionCount || 0,
         data.insights?.activeFilters || null,
         uiState.trendMetric,
@@ -1138,10 +1179,13 @@
         lv.currentModel,
         lv.currentSessionTurns,
         lv.currentSessionCostUsd,
+        lv.lastTurnCacheHitRate,
+        lv.currentSessionCacheHitRate,
         lv.tokPerSec,
         lv.context?.usedTokens,
         lv.context?.pct,
         Number(k.todayCostUsd || 0).toFixed(4),
+        Number(data.todayCacheRoi?.cacheHitRatioPct || 0).toFixed(1),
         Number(k.last30dCostUsd || 0).toFixed(4),
         poolSig,
       ]);
@@ -1462,9 +1506,29 @@
           value: `5h ${s5} · 周 ${s7}`,
         };
       });
+      const instRate = data?.live?.lastTurnCacheHitRate;
+      const tRoi = data?.todayCacheRoi || (data?.range === 'today' ? data?.cacheRoi : null);
+      const tHasPrompt = data?.todayHasPromptTokens !== undefined
+        ? Boolean(data.todayHasPromptTokens)
+        : (data?.range === 'today' && (Number(data?.kpi?.inputTokens || 0) + Number(data?.kpi?.cacheReadTokens || 0)) > 0);
+      tipRows.push({
+        color: '#14b8a6',
+        label: '本轮即时缓存',
+        value: instRate != null && Number.isFinite(Number(instRate))
+          ? `${formatPct1(ratioToPct(instRate))}%`
+          : '—',
+      });
+      tipRows.push({
+        color: '#2dd4bf',
+        label: '今日累计缓存',
+        value: tHasPrompt && tRoi
+          ? `${formatPct1(clampPct(tRoi.cacheHitRatioPct))}%${Number(tRoi.dollarsSavedUsd || 0) > 0 ? ` · 省 ${formatUsd(tRoi.dollarsSavedUsd)}` : ''}`
+          : '—',
+        sensitive: Number(tRoi?.dollarsSavedUsd || 0) > 0,
+      });
       setTip(els.liveStatusPill, {
         key: `topPill:${tipRows.map((r) => `${r.label}=${r.value}`).join('|')}`,
-        title: '双模型池剩余估算',
+        title: '双模型池与缓存实时状态',
         badge: data?.live?.isActive ? '活跃输出中' : '实时跟踪',
         rows: tipRows,
       });
@@ -1516,11 +1580,29 @@
     els.kpiLiveTtft.textContent = ttft > 0 ? `${ttft.toFixed(2)}s` : (avgTtft > 0 ? `${avgTtft.toFixed(2)}s` : '--');
     els.kpiLiveTtftSub.textContent = avgTtft > 0 ? `均值 ${avgTtft.toFixed(2)}s` : '首字响应耗时';
 
-    const savedUsd = Number(roi.dollarsSavedUsd ?? kpi.cacheSavedUsd ?? 0);
-    const savingsPct = Number(roi.savingsPct ?? 0);
-    const hitPct = Number(roi.cacheHitRatioPct ?? normPct(kpi.cacheHitRate));
-    els.kpiCacheSaved.textContent = savedUsd > 0 ? `省 ${formatUsd(savedUsd)}` : '$0.00';
-    els.kpiCacheRoiSub.textContent = `省费 ${formatPct1(savingsPct)}% · 命中 ${formatPct1(hitPct)}%`;
+    const liveRoi = data?.todayCacheRoi || roi;
+    const todayHasPrompt = data?.todayHasPromptTokens !== undefined
+      ? Boolean(data.todayHasPromptTokens)
+      : ((Number(kpi.inputTokens || 0) + Number(kpi.cacheReadTokens || 0)) > 0);
+    const savedUsd = Number(liveRoi.dollarsSavedUsd ?? kpi.cacheSavedUsd ?? 0);
+    const savingsPct = clampPct(liveRoi.savingsPct ?? 0);
+    const hitPct = data?.todayCacheRoi ? clampPct(liveRoi.cacheHitRatioPct) : resolveRoiHitPct(roi, kpi);
+    els.kpiCacheSaved.textContent = todayHasPrompt ? `${formatPct1(hitPct)}%` : '--';
+    els.kpiCacheRoiSub.textContent = todayHasPrompt
+      ? `已省 ${savedUsd >= 1000 ? formatUsdCompactKpi(savedUsd) : formatUsd(savedUsd)} · 省费 ${formatPct1(savingsPct)}%`
+      : '今日暂无输入缓存';
+    setTip(els.kpiCacheTile || els.kpiCacheSaved, {
+      key: `liveCacheKpi:${todayHasPrompt ? 1 : 0}:${formatPct1(hitPct)}:${savedUsd.toFixed(3)}`,
+      title: '今日缓存命中率与省费拆解',
+      badge: '输入侧加权',
+      rows: [
+        { color: '#14b8a6', label: '今日缓存命中率', value: todayHasPrompt ? `${formatPct1(hitPct)}%` : '—' },
+        { color: '#2dd4bf', label: '缓存读取 Token', value: formatTokens(liveRoi.cacheReadTokens ?? kpi.cacheReadTokens ?? 0), sensitive: true },
+        { color: '#64748b', label: '无缓存原价', value: formatUsd(liveRoi.costWithoutCacheUsd || 0), sensitive: true },
+        { color: '#3b82f6', label: '折后参考费用', value: formatUsd(liveRoi.actualCostUsd ?? kpi.todayCostUsd ?? 0), sensitive: true },
+        { color: '#10b981', label: '净省费用', value: `${formatUsd(savedUsd)} (${formatPct1(savingsPct)}%)`, sensitive: true },
+      ],
+    });
 
     const sessCost = Number(live.currentSessionCostUsd ?? kpi.estimatedCostUsd ?? 0);
     const ctxPct = clamp(ctx.pct ?? ((ctx.usedTokens && ctx.limitTokens) ? (ctx.usedTokens / ctx.limitTokens) * 100 : 0), 0, 100, 0);
@@ -1541,12 +1623,12 @@
         label: '首字延迟 (TTFT)',
         formatValue: (v) => `${Number(v || 0).toFixed(2)}s`,
       });
-      window.AgyCharts.renderSparkline(els.sparkCost, sparks.costUsd || [], {
-        color: '#10b981',
+      window.AgyCharts.renderSparkline(els.sparkCost, sparks.cacheHitPct || [], {
+        color: '#14b8a6',
         ping: isLivePing,
-        label: '单轮参考费用',
-        sensitive: true,
-        formatValue: (v) => formatUsd(v),
+        label: '单轮缓存命中率',
+        sensitive: false,
+        formatValue: (v) => `${formatPct1(v)}%`,
       });
       window.AgyCharts.renderSparkline(els.sparkTokens, sparks.tokens || [], {
         color: '#8b5cf6',
@@ -1564,6 +1646,33 @@
     const isWarn = !isCrit && ctxPct >= 80;
     els.liveContextCard?.classList.toggle('is-warn', isWarn);
     els.liveContextCard?.classList.toggle('is-crit', isCrit);
+
+    if (els.liveCtxCacheBadge) {
+      const instRate = live.lastTurnCacheHitRate;
+      const sessRate = live.currentSessionCacheHitRate;
+      const hasInst = instRate != null && Number.isFinite(Number(instRate));
+      const hasSess = sessRate != null && Number.isFinite(Number(sessRate));
+      const instPct = hasInst ? ratioToPct(instRate) : 0;
+      const sessPct = hasSess ? ratioToPct(sessRate) : 0;
+      if (hasInst) {
+        els.liveCtxCacheBadge.textContent = `缓存 ${formatPct1(instPct)}%`;
+        els.liveCtxCacheBadge.className = `ctx-cache-badge tabular${instPct < 50 ? ' warn' : ''}`;
+      } else {
+        els.liveCtxCacheBadge.textContent = '缓存 --%';
+        els.liveCtxCacheBadge.className = 'ctx-cache-badge tabular muted';
+      }
+      setTip(els.liveCtxCacheBadge, {
+        key: `ctxCache:${hasInst ? formatPct1(instPct) : 'na'}:${hasSess ? formatPct1(sessPct) : 'na'}:${live.currentSessionCacheReadTokens || 0}`,
+        title: '当前会话缓存状态',
+        badge: '最新轮即时',
+        rows: [
+          { color: '#14b8a6', label: '最新一轮即时命中', value: hasInst ? `${formatPct1(instPct)}%` : '暂无记录' },
+          { color: '#2dd4bf', label: '本会话累计命中', value: hasSess ? `${formatPct1(sessPct)}%` : '暂无记录' },
+          { color: '#3b82f6', label: '会话缓存读取', value: formatTokens(live.currentSessionCacheReadTokens || 0), sensitive: true },
+          { color: '#10b981', label: '会话已省费用', value: formatUsd(live.currentSessionCacheSavedUsd || 0), sensitive: true },
+        ],
+      });
+    }
 
     if (els.liveCtxTokensText) {
       els.liveCtxTokensText.textContent = `${formatTokens(usedTok)} / ${formatTokens(limitTok)}`;
@@ -1820,9 +1929,14 @@
         right.appendChild(mdl);
       }
 
+      const nodeHasPrompt = node.hasPromptTokens !== undefined
+        ? Boolean(node.hasPromptTokens)
+        : ((Number(node.inputTokens || 0) + Number(node.cacheReadTokens || 0)) > 0);
+      const nodeHitStr = nodeHasPrompt ? `${formatPct1(ratioToPct(node.cacheRate || 0))}%` : null;
+
       const stat = document.createElement('span');
       stat.className = 'tree-stat gp-sensitive';
-      stat.textContent = `${formatTokens(node.tokens || node.totalTokens || 0)} · ${formatUsd(node.costUsd || 0)}`;
+      stat.textContent = `${formatTokens(node.tokens || node.totalTokens || 0)}${nodeHitStr ? ` · 缓 ${nodeHitStr}` : ''} · ${formatUsd(node.costUsd || 0)}`;
       right.appendChild(stat);
 
       const startVal = node.startedAtMs ?? node.startedAt ?? node.lastActiveMs ?? node.lastActiveAt;
@@ -1846,12 +1960,13 @@
       }
 
       setTip(row, {
-        key: `tree:${navId || displayName}:${node.tokens || node.totalTokens || 0}:${node.isActive ? 1 : 0}`,
+        key: `tree:${navId || displayName}:${node.tokens || node.totalTokens || 0}:${nodeHitStr || 'na'}:${node.isActive ? 1 : 0}`,
         title: displayName,
         badge: navId ? '点击查看详情' : (node.isActive ? '运行中' : ''),
         rows: [
           ...(mdlLabel ? [{ color: '#6366f1', label: '模型', value: String(mdlLabel).replace(/^models\//, '') }] : []),
           { color: '#3b82f6', label: '累计 Token', value: formatTokens(node.tokens || node.totalTokens || 0), sensitive: true },
+          { color: '#14b8a6', label: '缓存命中率', value: nodeHitStr ? `${nodeHitStr} (读 ${formatTokens(node.cacheReadTokens || 0)})` : '—', sensitive: Boolean(nodeHitStr) },
           { color: '#10b981', label: '参考费用', value: formatUsd(node.costUsd || 0), sensitive: true },
         ],
       });
@@ -2061,12 +2176,13 @@
       pct.textContent = `${Number(seg.pct || 0).toFixed(1)}%`;
 
       setTip(row, {
-        key: `drow:${centerSub}:${idx}:${seg.label}:${seg.value}`,
+        key: `drow:${centerSub}:${idx}:${seg.label}:${seg.value}:${seg.subText || ''}`,
         title: seg.label,
         badge: clickable ? '点击筛选明细' : centerSub,
         rows: [
           { color: seg.color || '#3b82f6', label: valueLabel, value: seg.subText || formatTokens(seg.value), sensitive: Boolean(seg.sensitive) },
           { color: '#64748b', label: '区间占比', value: `${Number(seg.pct || 0).toFixed(1)}%` },
+          ...(Array.isArray(seg.extraTipRows) ? seg.extraTipRows : []),
         ],
       });
 
@@ -2096,6 +2212,7 @@
       document.documentElement.getAttribute('data-theme') || '',
       uiState.tokenMode,
       kpi.totalTokens || 0,
+      Number(kpi.cacheHitRate || 0).toFixed(4),
       tc.contextTotal || 0,
       (data?.models || []).length,
       timing.activeTimeSec ?? timing.activeDurationSec ?? 0,
@@ -2120,28 +2237,50 @@
       const top5 = models.slice(0, 5);
       const rest = models.slice(5);
       const restTok = rest.reduce((acc, m) => acc + Number(m.totalTokens || 0), 0);
-      tokenSegs = top5.map((m, i) => ({
-        label: m.modelDisplay || m.model,
-        model: m.model,
-        color: RANK_COLORS[i % RANK_COLORS.length],
-        value: Number(m.totalTokens || 0),
-        subText: `${formatTokens(m.totalTokens)} · ${m.totalTurns || 0} 轮`,
-        pct: Number(m.sharePct || 0),
-        sensitive: true,
-      }));
+      const restIn = rest.reduce((acc, m) => acc + Number(m.inputTokens || 0), 0);
+      const restCr = rest.reduce((acc, m) => acc + Number(m.cacheReadTokens || 0), 0);
+      tokenSegs = top5.map((m, i) => {
+        const mHasPrompt = (Number(m.inputTokens || 0) + Number(m.cacheReadTokens || 0)) > 0;
+        const mHitStr = mHasPrompt ? `${formatPct1(ratioToPct(m.cacheHitRate || 0))}%` : '—';
+        return {
+          label: m.modelDisplay || m.model,
+          model: m.model,
+          color: RANK_COLORS[i % RANK_COLORS.length],
+          value: Number(m.totalTokens || 0),
+          subText: `${formatTokens(m.totalTokens)} · ${m.totalTurns || 0} 轮${mHasPrompt ? ` · 缓 ${mHitStr}` : ''}`,
+          pct: Number(m.sharePct || 0),
+          sensitive: true,
+          extraTipRows: [
+            { color: '#14b8a6', label: '缓存命中率', value: mHasPrompt ? `${mHitStr} (读 ${formatTokens(m.cacheReadTokens || 0)})` : '—', sensitive: mHasPrompt },
+          ],
+        };
+      });
       if (restTok > 0) {
         const pct = Number(kpi.totalTokens || 0) > 0 ? (restTok / kpi.totalTokens) * 100 : 0;
+        const rHasPrompt = (restIn + restCr) > 0;
+        const rHitStr = rHasPrompt ? `${formatPct1((restCr / (restIn + restCr)) * 100)}%` : '—';
         tokenSegs.push({
           label: `其他 ${rest.length} 个模型`,
           color: '#64748b',
           value: restTok,
-          subText: formatTokens(restTok),
+          subText: `${formatTokens(restTok)}${rHasPrompt ? ` · 缓 ${rHitStr}` : ''}`,
           pct,
           sensitive: true,
+          extraTipRows: [
+            { color: '#14b8a6', label: '缓存命中率', value: rHitStr },
+          ],
         });
       }
     } else if (uiState.tokenMode === 'billing') {
-      if (els.tokenDonutSub) els.tokenDonutSub.textContent = '区间累计 · 按计费';
+      const promptTok = Number(tc.promptTokens ?? ((kpi.inputTokens || 0) + (kpi.cacheReadTokens || 0)));
+      const promptHitPct = promptTok > 0 ? ratioToPct(tc.promptCacheHitRate ?? kpi.cacheHitRate ?? 0) : 0;
+      tokenCenter = promptTok > 0 ? `${formatPct1(promptHitPct)}%` : '0.0%';
+      tokenSubLabel = '输入命中率';
+      if (els.tokenDonutSub) {
+        els.tokenDonutSub.textContent = promptTok > 0
+          ? `扇区占总 Token · 输入命中率 ${formatPct1(promptHitPct)}%`
+          : '区间累计 · 按计费';
+      }
       tokenSegs = (tc.byBilling || []).map((s) => ({
         label: s.label,
         color: s.color,
@@ -2149,6 +2288,9 @@
         subText: formatTokens(s.tokens),
         pct: Number(s.pct || 0),
         sensitive: true,
+        extraTipRows: [
+          { color: '#14b8a6', label: '输入侧命中率', value: promptTok > 0 ? `${formatPct1(promptHitPct)}%` : '—' },
+        ],
       }));
     } else {
       const hasCtx = Number(tc.contextTotal || 0) > 0;
@@ -2410,26 +2552,35 @@
       ctxLbl.textContent = `Ctx ${pct.toFixed(0)}% (${formatTokens(c.contextUsed || 0)})`;
       ctxRow.append(track, ctxLbl);
 
+      const cHitPct = formatPct1(ratioToPct(c.cacheRate ?? c.cacheHitRate ?? 0));
+      const cSavedUsd = Number(c.cacheSavedUsd || 0);
       const metrics = document.createElement('div');
       metrics.className = 'session-card-metrics tabular';
       const mLeft = document.createElement('span');
       mLeft.className = 'gp-sensitive';
-      mLeft.textContent = `${formatTokens(c.totalTokens || 0)} · ${c.turns || 0} 轮 · 缓存 ${formatPct1(normPct(c.cacheRate || 0))}%`;
+      mLeft.textContent = `${formatTokens(c.totalTokens || 0)} · ${c.turns || 0} 轮 · 缓存 ${cHitPct}%`;
       const mRight = document.createElement('span');
       mRight.className = 'session-cost-pill gp-sensitive';
       mRight.textContent = formatUsd(c.estimatedCostUsd || 0);
       metrics.append(mLeft, mRight);
 
       setTip(card, {
-        key: `scard:${c.conversationId || fullTitle}:${c.totalTokens || 0}:${pct.toFixed(0)}`,
+        key: `scard:${c.conversationId || fullTitle}:${c.totalTokens || 0}:${pct.toFixed(0)}:${cHitPct}`,
         title: fullTitle,
         badge: '点击钻取详情',
         rows: [
           { color: '#6366f1', label: '工作区', value: wsName, sensitive: true },
           ...(c.primaryModelDisplay ? [{ color: '#8b5cf6', label: '主模型', value: c.primaryModelDisplay }] : []),
           { color: '#3b82f6', label: '累计消耗', value: `${formatTokens(c.totalTokens || 0)} (${c.turns || 0} 轮)`, sensitive: true },
+          { color: '#14b8a6', label: '缓存命中率', value: `${cHitPct}%` },
+          ...(c.cacheReadTokens != null ? [{
+            color: '#2dd4bf',
+            label: '缓存读取',
+            value: `${formatTokens(c.cacheReadTokens || 0)}${cSavedUsd > 0 ? ` (省 ${formatUsd(cSavedUsd)})` : ''}`,
+            sensitive: true,
+          }] : []),
           { color: '#10b981', label: '参考费用', value: formatUsd(c.estimatedCostUsd || 0), sensitive: true },
-          { color: '#14b8a6', label: '上下文占用', value: `${pct.toFixed(1)}% (${formatTokens(c.contextUsed || 0)})`, sensitive: true },
+          { color: '#f59e0b', label: '上下文占用', value: `${pct.toFixed(1)}% (${formatTokens(c.contextUsed || 0)})`, sensitive: true },
         ],
       });
 
@@ -2443,9 +2594,10 @@
     const lastB = buckets[buckets.length - 1] || null;
     const tokSum = buckets.reduce((a, b) => a + Number(b?.totalTokens || 0), 0);
     const costSum = buckets.reduce((a, b) => a + Number(b?.costUsd || 0), 0);
+    const hitSig = Number(trend?.cacheHitRate || 0).toFixed(4);
     const w = els.adaptiveTrendChart ? Math.round(els.adaptiveTrendChart.clientWidth || 0) : 0;
     const theme = document.documentElement.getAttribute('data-theme') || '';
-    return `${theme}|${w}|${trend?.mode || ''}|${buckets.length}|${lastB?.date || ''}:${lastB?.hour ?? ''}|${tokSum}|${costSum.toFixed(4)}|${uiState.trendMetric}|${uiState.day}`;
+    return `${theme}|${w}|${trend?.mode || ''}|${buckets.length}|${lastB?.date || ''}:${lastB?.hour ?? ''}|${tokSum}|${costSum.toFixed(4)}|${hitSig}|${uiState.trendMetric}|${uiState.day}`;
   }
 
   function renderAdaptiveTrendCard(data, force = false) {
@@ -2473,9 +2625,10 @@
     const lastM = series[series.length - 1] || null;
     const totalTok = series.reduce((acc, m) => acc + Number(m?.totalTokens || 0), 0);
     const totalCost = series.reduce((acc, m) => acc + Number(m?.costUsd || 0), 0);
+    const hitSig = Number(lastM?.cacheRate || 0).toFixed(4);
     const w = els.monthlyStackedChart ? Math.round(els.monthlyStackedChart.clientWidth || 0) : 0;
     const theme = document.documentElement.getAttribute('data-theme') || '';
-    return `${theme}|${w}|${series.length}|${lastM?.month || ''}|${totalTok}|${totalCost.toFixed(4)}|${uiState.monthlyMetric}|${uiState.activeMonth}|${uiState.monthlyModelFilter}`;
+    return `${theme}|${w}|${series.length}|${lastM?.month || ''}|${totalTok}|${totalCost.toFixed(4)}|${hitSig}|${uiState.monthlyMetric}|${uiState.activeMonth}|${uiState.monthlyModelFilter}`;
   }
 
   function buildHeatmap8wSig(data) {
@@ -2483,8 +2636,9 @@
     const totalTok = cells.reduce((acc, c) => acc + Number(c?.totalTokens || 0), 0);
     const levelSig = cells.map((c) => (c?.isFuture ? 'f' : String(c?.level ?? 0))).join('');
     const lastC = cells[cells.length - 1] || null;
+    const hitSig = Number(lastC?.cacheRate || 0).toFixed(4);
     const theme = document.documentElement.getAttribute('data-theme') || '';
-    return `${theme}|${cells.length}|${lastC?.date || ''}|${totalTok}|${levelSig}|${uiState.day}`;
+    return `${theme}|${cells.length}|${lastC?.date || ''}|${totalTok}|${hitSig}|${levelSig}|${uiState.day}`;
   }
 
   function renderMonthlyStackedCard(data, force = false) {
@@ -2536,14 +2690,27 @@
     els.aKpiTokens.textContent = formatTokens(kpi.totalTokens || 0);
     els.aKpiCost.textContent = formatUsd(kpi.estimatedCostUsd || 0);
     const savedUsd = Number(roi.dollarsSavedUsd ?? kpi.cacheSavedUsd ?? 0);
-    const savePct = Number(roi.savingsPct ?? 0);
-    if (savedUsd > 0) {
-      els.aKpiRoi.textContent = formatUsd(savedUsd);
-      if (els.aKpiRoiSub) els.aKpiRoiSub.textContent = `省 ${formatPct1(savePct)}%`;
-    } else {
-      els.aKpiRoi.textContent = `${formatPct1(normPct(kpi.cacheHitRate))}%`;
-      if (els.aKpiRoiSub) els.aKpiRoiSub.textContent = '缓存命中';
+    const savePct = clampPct(roi.savingsPct ?? 0);
+    const hitPct = resolveRoiHitPct(roi, kpi);
+    const hasRangePrompt = (Number(kpi.inputTokens || 0) + Number(kpi.cacheReadTokens || 0)) > 0;
+    els.aKpiRoi.textContent = hasRangePrompt ? `${formatPct1(hitPct)}%` : '--';
+    if (els.aKpiRoiSub) {
+      els.aKpiRoiSub.textContent = hasRangePrompt
+        ? `省 ${formatUsdCompactKpi(savedUsd)} · 省费 ${formatPct1(savePct)}%`
+        : '暂无输入缓存';
     }
+    setTip(els.aKpiRoiCell || els.aKpiRoi, {
+      key: `aRoiKpi:${hasRangePrompt ? 1 : 0}:${formatPct1(hitPct)}:${savedUsd.toFixed(3)}`,
+      title: '区间缓存命中率与省费拆解',
+      badge: '输入侧加权',
+      rows: [
+        { color: '#14b8a6', label: '缓存命中率', value: hasRangePrompt ? `${formatPct1(hitPct)}%` : '—' },
+        { color: '#2dd4bf', label: '缓存读取 Token', value: formatTokens(roi.cacheReadTokens ?? kpi.cacheReadTokens ?? 0), sensitive: true },
+        { color: '#64748b', label: '无缓存原价', value: formatUsd(roi.costWithoutCacheUsd || 0), sensitive: true },
+        { color: '#3b82f6', label: '实际参考费用', value: formatUsd(roi.actualCostUsd ?? kpi.estimatedCostUsd ?? 0), sensitive: true },
+        { color: '#10b981', label: '净省费用', value: `${formatUsd(savedUsd)} (${formatPct1(savePct)}%)`, sensitive: true },
+      ],
+    });
 
     els.aKpiCalls.textContent = String(Number(kpi.totalTurns || 0));
     els.aKpiSessions.textContent = String(Number(kpi.sessionCount || 0));
@@ -2563,6 +2730,20 @@
       const subTok = Math.max(0, Number(split.subagentTokens || 0));
       const mainCost = Math.max(0, Number(split.mainCostUsd || 0));
       const subCost = Math.max(0, Number(split.subagentCostUsd || 0));
+      const mainHasPrompt = split.mainHasPromptTokens !== undefined
+        ? Boolean(split.mainHasPromptTokens)
+        : ((Number(split.mainInputTokens || 0) + Number(split.mainCacheReadTokens || 0)) > 0);
+      const subHasPrompt = split.subagentHasPromptTokens !== undefined
+        ? Boolean(split.subagentHasPromptTokens)
+        : ((Number(split.subagentInputTokens || 0) + Number(split.subagentCacheReadTokens || 0)) > 0);
+      const mainHitTxt = mainHasPrompt
+        ? `${formatPct1(split.mainCacheHitPct != null ? clampPct(split.mainCacheHitPct) : ratioToPct(split.mainCacheHitRate || 0))}%`
+        : '—';
+      const subHitTxt = subHasPrompt
+        ? `${formatPct1(split.subagentCacheHitPct != null ? clampPct(split.subagentCacheHitPct) : ratioToPct(split.subagentCacheHitRate || 0))}%`
+        : '—';
+      const mainSaved = Number(split.mainCacheSavedUsd || 0);
+      const subSaved = Number(split.subagentCacheSavedUsd || 0);
       const tokSum = mainTok + subTok;
       const turnSum = mainTurns + subTurns;
       let mainPct = 0;
@@ -2577,14 +2758,13 @@
       if (els.agentSplitText) els.agentSplitText.textContent = `主代理 ${mainPct}% · 子代理 ${subPct}%`;
       if (els.agentSplitMeta) {
         if (tokSum > 0) {
-          const costMeta = (mainCost + subCost) > 0 ? ` · ${formatUsd(mainCost)}/${formatUsd(subCost)}` : '';
-          els.agentSplitMeta.textContent = `${formatTokens(mainTok)} / ${formatTokens(subTok)}${costMeta}`;
+          els.agentSplitMeta.textContent = `主命中 ${mainHitTxt} · 子命中 ${subHitTxt} · ${formatTokens(mainTok)}/${formatTokens(subTok)}`;
         } else {
           els.agentSplitMeta.textContent = `${mainTurns} / ${subTurns} 轮`;
         }
       }
       setTip(els.agentSplitStrip, {
-        key: `asplit:${mainTok}:${subTok}:${mainTurns}:${subTurns}`,
+        key: `asplit:${mainTok}:${subTok}:${mainTurns}:${subTurns}:${mainHitTxt}:${subHitTxt}`,
         title: '主代理 vs 子代理分流明细',
         badge: `${turnSum} 轮调用`,
         rows: [
@@ -2595,10 +2775,22 @@
             sensitive: tokSum > 0,
           },
           {
+            color: '#14b8a6',
+            label: '主代理缓存命中',
+            value: mainHasPrompt ? `${mainHitTxt}${mainSaved > 0 ? ` · 省 ${formatUsd(mainSaved)}` : ''}` : '—',
+            sensitive: mainSaved > 0,
+          },
+          {
             color: '#a855f7',
             label: `子代理 (${subPct}%)`,
             value: tokSum > 0 ? `${formatTokens(subTok)} · ${subTurns} 轮 · ${formatUsd(subCost)}` : `${subTurns} 轮`,
             sensitive: tokSum > 0,
+          },
+          {
+            color: '#2dd4bf',
+            label: '子代理缓存命中',
+            value: subHasPrompt ? `${subHitTxt}${subSaved > 0 ? ` · 省 ${formatUsd(subSaved)}` : ''}` : '—',
+            sensitive: subSaved > 0,
           },
         ],
       });
@@ -2657,8 +2849,9 @@
 
     const dim = uiState.rankDim;
     const metric = uiState.rankMetric;
+    const isCacheRank = metric === 'cache';
     const kpi = data?.kpi || {};
-    const rSig = `${dim}|${metric}|${kpi.totalTokens || 0}|${kpi.totalTurns || 0}|${(data?.models || []).length}|${(data?.projectRankings || []).length}|${(data?.insights?.sessionCards || []).length}`;
+    const rSig = `${dim}|${metric}|${kpi.totalTokens || 0}|${kpi.totalTurns || 0}|${Number(kpi.cacheHitRate || 0).toFixed(4)}|${(data?.models || []).length}|${(data?.projectRankings || []).length}|${(data?.insights?.sessionCards || []).length}`;
     if (!force && rSig === lastRankingSig && host.childElementCount > 0) {
       return;
     }
@@ -2671,27 +2864,31 @@
       const models = Array.isArray(data?.models) ? data.models : [];
       items = models.map((m) => {
         const poolLbl = m.poolName || (m.poolId === 'claudeGpt' ? 'Claude+GPT' : 'Gemini');
-        const hitPct = normPct(m.cacheHitRate || 0);
+        const hasPrompt = (Number(m.inputTokens || 0) + Number(m.cacheReadTokens || 0)) > 0;
+        const hitPct = ratioToPct(m.cacheHitRate || 0);
         const turnsCnt = Number(m.totalTurns ?? m.calls ?? 0);
         const costVal = Number(m.estimatedCostUsd ?? m.costUsd ?? 0);
         return {
           id: m.model,
           label: m.modelDisplay || m.model,
-          sub: `${poolLbl} · 缓存 ${formatPct1(hitPct)}%`,
+          sub: `${poolLbl} · 缓存 ${hasPrompt ? `${formatPct1(hitPct)}%` : '—'}`,
           tipSpec: {
-            key: `urm:${m.model}:${m.totalTokens || 0}`,
+            key: `urm:${m.model}:${m.totalTokens || 0}:${formatPct1(hitPct)}`,
             title: m.modelDisplay || m.model,
             badge: '点击筛选明细',
             rows: [
               { color: '#3b82f6', label: '总 Token', value: formatTokens(m.totalTokens || 0), sensitive: true },
               { color: '#6366f1', label: '新输入 / 输出', value: `${formatTokens(m.inputTokens || 0)} / ${formatTokens(m.outputTokens || 0)}`, sensitive: true },
-              { color: '#14b8a6', label: '缓存读取', value: `${formatTokens(m.cacheReadTokens || 0)} (${formatPct1(hitPct)}%)`, sensitive: true },
+              { color: '#14b8a6', label: '缓存读取', value: hasPrompt ? `${formatTokens(m.cacheReadTokens || 0)} (${formatPct1(hitPct)}%)` : '—', sensitive: hasPrompt },
               { color: '#10b981', label: '轮次 · 费用', value: `${turnsCnt} 轮 · ${formatUsd(costVal)}`, sensitive: true },
             ],
           },
           tokens: Number(m.totalTokens || 0),
           cost: costVal,
           calls: turnsCnt,
+          cacheHitPct: hitPct,
+          cacheReadTokens: Number(m.cacheReadTokens || 0),
+          hasPrompt,
           sensitive: false,
           onClick: () => {
             uiState.stepModel = m.model || '';
@@ -2708,24 +2905,40 @@
         const tokVal = Number(p.tokens || p.totalTokens || 0);
         const costVal = Number(p.costUsd || p.estimatedCostUsd || 0);
         const callsVal = Number(p.calls || 0);
+        const hitPct = p.cacheHitPct != null ? clampPct(p.cacheHitPct) : ratioToPct(p.cacheHitRate || 0);
+        const hasPrompt = p.hasPromptTokens !== undefined
+          ? Boolean(p.hasPromptTokens)
+          : ((Number(p.inputTokens || 0) + Number(p.cacheReadTokens || 0)) > 0 || hitPct > 0);
+        const savedVal = Number(p.cacheSavedUsd || 0);
         return {
           id: p.workspace,
           label: lbl,
-          sub: `${Number(p.sessions || 0)} 会话 · 缓存 ${formatPct1(p.cacheHitPct || 0)}%`,
+          sub: `${Number(p.sessions || 0)} 会话 · 缓存 ${hasPrompt ? `${formatPct1(hitPct)}%` : '—'}`,
           tipSpec: {
-            key: `urp:${lbl}:${tokVal}`,
+            key: `urp:${lbl}:${tokVal}:${formatPct1(hitPct)}`,
             title: lbl,
             badge: `${Number(p.sessions || 0)} 个会话`,
             rows: [
               { color: '#3b82f6', label: '累计 Token', value: formatTokens(tokVal), sensitive: true },
               { color: '#10b981', label: '参考费用', value: formatUsd(costVal), sensitive: true },
+              { color: '#14b8a6', label: '缓存命中率', value: hasPrompt ? `${formatPct1(hitPct)}%` : '—' },
+              {
+                color: '#2dd4bf',
+                label: '缓存读取',
+                value: hasPrompt
+                  ? `${formatTokens(p.cacheReadTokens || 0)}${savedVal > 0 ? ` (省 ${formatUsd(savedVal)})` : ''}`
+                  : '—',
+                sensitive: hasPrompt,
+              },
               { color: '#a855f7', label: '调用轮次', value: `${callsVal} 轮` },
-              { color: '#14b8a6', label: '缓存命中率', value: `${formatPct1(p.cacheHitPct || 0)}%` },
             ],
           },
           tokens: tokVal,
           cost: costVal,
           calls: callsVal,
+          cacheHitPct: hitPct,
+          cacheReadTokens: Number(p.cacheReadTokens || 0),
+          hasPrompt,
           sensitive: true,
           onClick: null,
         };
@@ -2740,19 +2953,29 @@
         const tokVal = Number(s.totalTokens || s.tokens || 0);
         const costVal = Number(s.estimatedCostUsd ?? s.costUsd ?? 0);
         const callsVal = Number(s.turns ?? s.calls ?? 0);
+        const hitPct = s.cacheHitPct != null ? clampPct(s.cacheHitPct) : ratioToPct(s.cacheRate ?? s.cacheHitRate ?? 0);
+        const hasPrompt = ((Number(s.inputTokens || 0) + Number(s.cacheReadTokens || 0)) > 0) || tokVal > 0;
+        const savedVal = Number(s.cacheSavedUsd || 0);
         const drillId = s.drillConversationId || s.conversationId;
         return {
           id: s.conversationId || s.id,
           label: lbl,
-          sub: [s.workspace, s.primaryModelDisplay || s.model].filter(Boolean).join(' · '),
+          sub: [s.workspace, s.primaryModelDisplay || s.model, `缓存 ${hasPrompt ? `${formatPct1(hitPct)}%` : '—'}`].filter(Boolean).join(' · '),
           tipSpec: {
-            key: `urs:${drillId || lbl}:${tokVal}`,
+            key: `urs:${drillId || lbl}:${tokVal}:${formatPct1(hitPct)}`,
             title: lbl,
             badge: drillId ? '点击钻取详情' : '',
             rows: [
               ...(s.workspace ? [{ color: '#6366f1', label: '工作区', value: s.workspace, sensitive: true }] : []),
               ...((s.primaryModelDisplay || s.model) ? [{ color: '#8b5cf6', label: '主模型', value: s.primaryModelDisplay || s.model }] : []),
               { color: '#3b82f6', label: '累计 Token', value: formatTokens(tokVal), sensitive: true },
+              { color: '#14b8a6', label: '缓存命中率', value: hasPrompt ? `${formatPct1(hitPct)}%` : '—' },
+              ...(s.cacheReadTokens != null ? [{
+                color: '#2dd4bf',
+                label: '缓存读取',
+                value: `${formatTokens(s.cacheReadTokens || 0)}${savedVal > 0 ? ` (省 ${formatUsd(savedVal)})` : ''}`,
+                sensitive: true,
+              }] : []),
               { color: '#10b981', label: '参考费用', value: formatUsd(costVal), sensitive: true },
               { color: '#a855f7', label: '调用轮次', value: `${callsVal} 轮` },
             ],
@@ -2760,17 +2983,29 @@
           tokens: tokVal,
           cost: costVal,
           calls: callsVal,
+          cacheHitPct: hitPct,
+          cacheReadTokens: Number(s.cacheReadTokens || 0),
+          hasPrompt,
           sensitive: true,
           onClick: drillId ? () => openSessionDrill(drillId) : null,
         };
       });
     }
 
-    const getVal = (it) => (metric === 'cost' ? it.cost : metric === 'calls' ? it.calls : it.tokens);
-    items.sort((a, b) => getVal(b) - getVal(a));
+    const getVal = (it) =>
+      isCacheRank
+        ? (it.hasPrompt ? it.cacheHitPct : -1)
+        : (metric === 'cost' ? it.cost : metric === 'calls' ? it.calls : it.tokens);
+    items.sort((a, b) => {
+      if (isCacheRank) {
+        if (Boolean(b.hasPrompt) !== Boolean(a.hasPrompt)) return Number(b.hasPrompt) - Number(a.hasPrompt);
+        return b.cacheHitPct - a.cacheHitPct || b.tokens - a.tokens;
+      }
+      return getVal(b) - getVal(a);
+    });
 
     // Compute totalVal over FULL items list BEFORE .slice(0, 12)!
-    const totalVal = items.reduce((acc, it) => acc + getVal(it), 0);
+    const totalVal = isCacheRank ? 100 : items.reduce((acc, it) => acc + Math.max(0, getVal(it)), 0);
     items = items.slice(0, 12);
 
     if (!items.length) {
@@ -2781,13 +3016,15 @@
       return;
     }
 
-    const maxVal = Math.max(1e-6, ...items.map(getVal));
+    const maxVal = isCacheRank ? 100 : Math.max(1e-6, ...items.map((it) => Math.max(0, getVal(it))));
 
     items.forEach((it, idx) => {
       const val = getVal(it);
-      const fillPct = Math.max(3, Math.min(100, (val / maxVal) * 100));
-      const sharePct = totalVal > 0 ? (val / totalVal) * 100 : 0;
-      const color = RANK_COLORS[idx % RANK_COLORS.length];
+      const fillPct = isCacheRank
+        ? (it.hasPrompt ? Math.max(it.cacheHitPct > 0 ? 3 : 0, Math.min(100, it.cacheHitPct)) : 0)
+        : Math.max(3, Math.min(100, (val / maxVal) * 100));
+      const sharePct = !isCacheRank && totalVal > 0 ? (val / totalVal) * 100 : 0;
+      const color = isCacheRank ? '#14b8a6' : RANK_COLORS[idx % RANK_COLORS.length];
 
       // Non-clickable rows render as <div>, clickable rows as <button> with trailing › chevron!
       const isClickable = typeof it.onClick === 'function';
@@ -2819,15 +3056,19 @@
       const right = document.createElement('div');
       right.className = 'urank-right tabular';
       const mainVal = document.createElement('span');
-      mainVal.className = `urank-val${metric !== 'calls' ? ' gp-sensitive' : ''}`;
-      mainVal.textContent = metric === 'cost'
-        ? formatUsd(it.cost)
-        : metric === 'calls'
-          ? `${it.calls} 轮`
-          : formatTokens(it.tokens);
+      mainVal.className = `urank-val${metric !== 'calls' && !isCacheRank ? ' gp-sensitive' : ''}`;
+      mainVal.textContent = isCacheRank
+        ? (it.hasPrompt ? `${formatPct1(it.cacheHitPct)}%` : '—')
+        : metric === 'cost'
+          ? formatUsd(it.cost)
+          : metric === 'calls'
+            ? `${it.calls} 轮`
+            : formatTokens(it.tokens);
       const shareEl = document.createElement('span');
-      shareEl.className = 'urank-share';
-      shareEl.textContent = `${sharePct.toFixed(0)}%`;
+      shareEl.className = `urank-share${isCacheRank && it.cacheReadTokens > 0 ? ' gp-sensitive' : ''}`;
+      shareEl.textContent = isCacheRank
+        ? (it.cacheReadTokens > 0 ? `读 ${formatTokens(it.cacheReadTokens)}` : (it.hasPrompt ? '0 读' : ''))
+        : `${sharePct.toFixed(0)}%`;
       right.append(mainVal, shareEl);
 
       if (isClickable) {
@@ -3020,9 +3261,14 @@
         }
       }
 
-      // Tokens (+ inline perf in narrow 320px mode)
+      // Tokens (+ inline cache/perf in narrow 320px mode)
       const ttftVal = Number(step.ttftSec || 0);
       const tpsVal = Number(step.decodeTps || 0);
+      const stepInTok = Math.max(0, Number(step.inputTokens || 0));
+      const stepCrTok = Math.max(0, Number(step.cacheReadTokens || 0));
+      const stepPromptTok = stepInTok + stepCrTok;
+      const stepHitPct = resolveStepCachePct(step);
+      const stepSavedUsd = Number(step.cacheSavedUsd || 0);
       const tdTok = document.createElement('td');
       tdTok.className = 'col-num col-tok tabular';
       const tokMain = document.createElement('div');
@@ -3031,8 +3277,35 @@
       tdTok.appendChild(tokMain);
       const inlinePerf = document.createElement('div');
       inlinePerf.className = `step-inline-perf${ttftVal >= 18 ? ' text-warn' : ''}`;
-      inlinePerf.textContent = [ttftVal > 0 ? `${ttftVal.toFixed(1)}s` : '', tpsVal > 0 ? `${tpsVal.toFixed(0)}t/s` : ''].filter(Boolean).join(' · ');
+      inlinePerf.textContent = [
+        stepPromptTok > 0 ? `缓存 ${formatPct1(stepHitPct)}%` : '',
+        ttftVal > 0 ? `${ttftVal.toFixed(1)}s` : '',
+        tpsVal > 0 ? `${tpsVal.toFixed(0)}t/s` : '',
+      ].filter(Boolean).join(' · ');
       if (inlinePerf.textContent) tdTok.appendChild(inlinePerf);
+
+      // Cache Hit Rate (wide/medium)
+      const tdCache = document.createElement('td');
+      tdCache.className = 'col-num col-cache tabular';
+      const c1 = document.createElement('div');
+      c1.className = stepPromptTok > 0
+        ? (stepHitPct >= 75 ? 'cache-pill-good' : (stepPromptTok >= 10000 && stepHitPct < 50 ? 'cache-pill-warn' : ''))
+        : 'step-sub-dim';
+      c1.textContent = stepPromptTok > 0 ? `${formatPct1(stepHitPct)}%` : '—';
+      const c2 = document.createElement('div');
+      c2.className = 'step-sub-dim gp-sensitive';
+      c2.textContent = stepCrTok > 0 ? formatTokens(stepCrTok) : '';
+      tdCache.append(c1, c2);
+      setTip(tdCache, {
+        key: `stepCache:${stepId}:${formatPct1(stepHitPct)}:${stepCrTok}`,
+        title: '单步缓存命中明细',
+        badge: stepPromptTok > 0 ? `${formatPct1(stepHitPct)}%` : '无输入',
+        rows: [
+          { color: '#14b8a6', label: '缓存读取', value: formatTokens(stepCrTok), sensitive: true },
+          { color: '#3b82f6', label: '新输入 Token', value: formatTokens(stepInTok), sensitive: true },
+          ...(stepSavedUsd > 0 ? [{ color: '#10b981', label: '单步省费', value: formatUsd(stepSavedUsd), sensitive: true }] : []),
+        ],
+      });
 
       // TTFT / TPS (wide/medium)
       const tdPerf = document.createElement('td');
@@ -3050,7 +3323,7 @@
       tdCost.className = 'col-num col-cost tabular gp-sensitive';
       tdCost.textContent = formatUsd(step.costUsd || 0);
 
-      tr.append(tdTime, tdModel, tdTok, tdPerf, tdCost);
+      tr.append(tdTime, tdModel, tdTok, tdCache, tdPerf, tdCost);
       tr.addEventListener('click', () => {
         uiState.expandedStepId = uiState.expandedStepId === stepId ? '' : stepId;
         renderStepsTable(data);
@@ -3062,7 +3335,7 @@
         const drawerTr = document.createElement('tr');
         drawerTr.className = 'step-drawer-row';
         const drawerTd = document.createElement('td');
-        drawerTd.colSpan = 5;
+        drawerTd.colSpan = 6;
         drawerTd.appendChild(buildStepDiagnosticDrawer(step));
         drawerTr.appendChild(drawerTd);
         tbody.appendChild(drawerTr);
@@ -3144,7 +3417,7 @@
     tokTitle.textContent = hasThinkingSplit ? '4 向 Token 拆分' : '3 向 Token 拆分 (输出含思考)';
     const cacheBadge = document.createElement('span');
     cacheBadge.className = 'tabular';
-    cacheBadge.textContent = `缓存命中 ${formatPct1(normPct(step.cacheHitPct ?? step.cacheRate ?? 0))}%`;
+    cacheBadge.textContent = `缓存命中 ${formatPct1(resolveStepCachePct(step))}%`;
     tokHead.append(tokTitle, cacheBadge);
 
     const tokBar = document.createElement('div');
@@ -3860,7 +4133,7 @@
       inlineT.textContent = `${isExpanded ? '▾' : '▸'} ${timeStr}`;
       tdModel.appendChild(inlineT);
 
-      const cachePct = formatPct1(normPct(step.cacheHitPct ?? step.cacheRate ?? 0));
+      const cachePct = formatPct1(resolveStepCachePct(step));
       const ttftVal = Number(step.ttftSec || 0);
 
       const tdTok = document.createElement('td');
@@ -3929,7 +4202,7 @@
     const totalTok = Number(kpi.totalTokens ?? sess.totalTokens ?? 0);
     const mainTurns = Number(kpi.mainTurns ?? sess.mainTurns ?? 0);
     const subTurns = Number(kpi.subagentTurns ?? sess.subagentTurns ?? 0);
-    const cacheRateVal = kpi.cacheHitRate ?? roi.cacheHitRatioPct ?? sess.cacheHitRate ?? sess.cacheRate ?? 0;
+    const drillHitPct = resolveRoiHitPct(roi, kpi, sess);
     const cacheReadTok = Number(kpi.cacheReadTokens ?? sess.cacheReadTokens ?? 0);
     const activeSec = Number(timing.activeTimeSec ?? timing.activeDurationSec ?? sess.activeTimeSec ?? sess.activeSec ?? 0);
     const decodeTps = Number(timing.decodeTps ?? sess.decodeTps ?? 0);
@@ -3939,7 +4212,7 @@
     if (els.sKpiTokens) els.sKpiTokens.textContent = formatTokens(totalTok);
     const costNote = Number(kpi.estimatedCostUsd || 0) > 0 ? ` · ${formatUsd(kpi.estimatedCostUsd)}` : '';
     if (els.sKpiTokensSub) els.sKpiTokensSub.textContent = `主 ${mainTurns} · 子 ${subTurns}${costNote}`;
-    if (els.sKpiCache) els.sKpiCache.textContent = `${formatPct1(normPct(cacheRateVal))}%`;
+    if (els.sKpiCache) els.sKpiCache.textContent = `${formatPct1(drillHitPct)}%`;
     if (els.sKpiCacheSub) els.sKpiCacheSub.textContent = `命中 ${formatTokens(cacheReadTok)}`;
     if (els.sKpiTiming) els.sKpiTiming.textContent = formatDuration(activeSec);
     if (els.sKpiTimingSub) els.sKpiTimingSub.textContent = decodeTps > 0 ? `${decodeTps.toFixed(1)} tok/s` : `${Number(kpi.toolCallCount || 0)} 次工具`;
@@ -4084,7 +4357,7 @@
       '',
       `- **总 Token**: ${formatTokens(kpi.totalTokens || 0)}`,
       `- **参考费用**: ${formatUsd(kpi.estimatedCostUsd || 0)}`,
-      `- **Cache ROI**: 省 ${formatUsd(roi.dollarsSavedUsd ?? kpi.cacheSavedUsd ?? 0)} (${formatPct1(roi.savingsPct || 0)}%) · 命中 ${formatPct1(roi.cacheHitRatioPct ?? normPct(kpi.cacheHitRate))}%`,
+      `- **缓存命中率**: ${formatPct1(resolveRoiHitPct(roi, kpi))}% · 已省 ${formatUsd(roi.dollarsSavedUsd ?? kpi.cacheSavedUsd ?? 0)} (${formatPct1(clampPct(roi.savingsPct || 0))}%)`,
       `- **活跃会话 / 轮次**: ${kpi.sessionCount || 0} 会话 · ${kpi.totalTurns || 0} 轮`,
     ];
     return lines.join('\n');
@@ -4378,7 +4651,9 @@
   if (els.trendMetricSeg) {
     for (const btn of els.trendMetricSeg.querySelectorAll('button')) {
       btn.addEventListener('click', () => {
-        const nextMetric = btn.dataset.metric === 'cost' ? 'cost' : 'tokens';
+        const nextMetric = btn.dataset.metric === 'cost'
+          ? 'cost'
+          : (btn.dataset.metric === 'cache' ? 'cache' : 'tokens');
         if (uiState.trendMetric === nextMetric) return;
         uiState.trendMetric = nextMetric;
         for (const b of els.trendMetricSeg.querySelectorAll('button')) b.classList.toggle('active', b === btn);
@@ -4510,7 +4785,19 @@
   });
 
   if (els.stepAnomalyChips) {
+    const anomalyChipTips = {
+      '': '显示当前筛选范围内的全部调用轮次',
+      slow_ttft: '首字响应延迟 (TTFT) ≥ 18 秒的慢请求',
+      low_cache: '单步输入上下文 ≥ 10K Token 且缓存命中率 < 50%（自动过滤新会话首轮冷启动）',
+      high_cost: '单步参考消耗费用 ≥ $0.50 的高开销请求',
+      long_ctx: '单步上下文窗口占用 > 200K Token 的长上下文调用',
+      compressed: '触发上下文自动摘要压缩 (/compact) 的轮次',
+    };
     for (const chip of els.stepAnomalyChips.querySelectorAll('.anomaly-chip')) {
+      const code = chip.dataset.anomaly || '';
+      if (anomalyChipTips[code]) {
+        setTip(chip, anomalyChipTips[code]);
+      }
       chip.addEventListener('click', () => {
         uiState.stepAnomaly = chip.dataset.anomaly || '';
         for (const c of els.stepAnomalyChips.querySelectorAll('.anomaly-chip')) c.classList.toggle('active', c === chip);

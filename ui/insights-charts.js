@@ -88,6 +88,26 @@
     return remMin > 0 ? `${hrs}h${remMin}m` : `${hrs}h`;
   }
 
+  function hasPromptData(obj) {
+    if (!obj || typeof obj !== 'object') return false;
+    if (obj.hasPromptTokens !== undefined) return Boolean(obj.hasPromptTokens);
+    const pTok = Number(obj.inputTokens || 0) + Number(obj.cacheReadTokens || 0);
+    if (pTok > 0) return true;
+    return Number(obj.contextTokens || 0) > 0;
+  }
+
+  function toPctFromBucket(obj) {
+    if (!obj || typeof obj !== 'object') return 0;
+    if (obj.cacheHitPct !== undefined && obj.cacheHitPct !== null) {
+      const p = Number(obj.cacheHitPct);
+      return Number.isFinite(p) ? Math.max(0, Math.min(100, p)) : 0;
+    }
+    const raw = obj.cacheRate ?? obj.cacheHitRate;
+    const n = Number(raw);
+    if (!Number.isFinite(n)) return 0;
+    return Math.max(0, Math.min(100, n * 100));
+  }
+
   // =========================================================
   // ZERO-REFLOW COMPOSITED GLOBAL TOOLTIP + DELEGATED [data-gtip]
   // =========================================================
@@ -933,8 +953,9 @@
 
     const mode = adaptiveTrend?.mode || 'daily';
     const buckets = Array.isArray(adaptiveTrend?.buckets) ? adaptiveTrend.buckets : [];
-    const metric = opts.metric === 'cost' ? 'cost' : 'tokens';
+    const metric = opts.metric === 'cost' ? 'cost' : opts.metric === 'cache' ? 'cache' : 'tokens';
     const isCost = metric === 'cost';
+    const isCache = metric === 'cache';
     const activeDay = opts.activeDay || '';
     const onSelectDay = typeof opts.onSelectDay === 'function' ? opts.onSelectDay : null;
 
@@ -952,13 +973,18 @@
     }
 
     const isHourly = mode === 'hourly';
-    const getVal = (b) => (isCost ? Number(b.costUsd || 0) : Number(b.totalTokens || 0));
-    const maxVal = Math.max(0, ...buckets.map(getVal));
+    const getVal = (b) =>
+      isCache
+        ? (hasPromptData(b) ? toPctFromBucket(b) : 0)
+        : (isCost ? Number(b.costUsd || 0) : Number(b.totalTokens || 0));
+    const rawMaxVal = Math.max(0, ...buckets.map(getVal));
+    const anyPromptInCache = isCache && buckets.some((b) => hasPromptData(b));
+    const maxVal = isCache ? 100 : rawMaxVal;
 
-    if (maxVal <= 0) {
+    if ((!isCache && maxVal <= 0) || (isCache && !anyPromptInCache)) {
       const empty = document.createElement('div');
       empty.className = 'chart-empty-state';
-      empty.textContent = '当前时段暂无消耗记录';
+      empty.textContent = isCache ? '当前时段暂无有效缓存命中记录' : '当前时段暂无消耗记录';
       el.appendChild(empty);
       return;
     }
@@ -968,7 +994,7 @@
 
     const W = resolveChartWidth(el, 460);
     const H = 152;
-    const padL = isCost ? 46 : 44;
+    const padL = isCost ? 46 : (isCache ? 42 : 44);
     const padR = 10;
     const padT = 24;
     const padB = 22;
@@ -1001,9 +1027,11 @@
         fill: 'var(--text-muted)',
         'font-size': '10.5',
       });
-      yLbl.textContent = frac === 0
-        ? (isCost ? '$0' : '0')
-        : (isCost ? formatUsdCompact(maxVal * frac) : formatTokensCompact(maxVal * frac));
+      yLbl.textContent = isCache
+        ? `${Math.round(100 * frac)}%`
+        : frac === 0
+          ? (isCost ? '$0' : '0')
+          : (isCost ? formatUsdCompact(maxVal * frac) : formatTokensCompact(maxVal * frac));
       svg.appendChild(yLbl);
     }
 
@@ -1041,7 +1069,10 @@
     buckets.forEach((b, idx) => {
       const cx = padL + colW * idx + colW / 2;
       const val = getVal(b);
-      const hasData = b.hasData !== undefined ? Boolean(b.hasData) : (val > 0 || Number(b.turns || 0) > 0);
+      const bHasPrompt = hasPromptData(b);
+      const hasData = isCache
+        ? bHasPrompt
+        : (b.hasData !== undefined ? Boolean(b.hasData) : (val > 0 || Number(b.turns || 0) > 0));
       const isSelected = !isHourly && Boolean(activeDay && b.date === activeDay);
 
       const g = svgEl('g', {
@@ -1056,8 +1087,8 @@
         const fill = isSelected
           ? '#f59e0b'
           : idx === peakIdx
-            ? (isCost ? '#f59e0b' : '#60a5fa')
-            : (isCost ? '#10b981' : '#3b82f6');
+            ? (isCache ? '#2dd4bf' : (isCost ? '#f59e0b' : '#60a5fa'))
+            : (isCache ? '#14b8a6' : (isCost ? '#10b981' : '#3b82f6'));
         g.appendChild(
           svgEl('rect', {
             x: (cx - barW / 2).toFixed(1),
@@ -1066,6 +1097,19 @@
             height: h.toFixed(1),
             rx: Math.min(3, barW / 3).toFixed(1),
             fill,
+            class: 'bar-rect',
+          })
+        );
+      } else if (isCache && bHasPrompt) {
+        // Active prompt turn/day with 0.0% cache hit rate (TTL miss / cold start)
+        g.appendChild(
+          svgEl('rect', {
+            x: (cx - barW / 2).toFixed(1),
+            y: (padT + plotH - 3).toFixed(1),
+            width: barW.toFixed(1),
+            height: '3',
+            rx: '1',
+            fill: isSelected ? '#f59e0b' : 'rgba(245, 158, 11, 0.65)',
             class: 'bar-rect',
           })
         );
@@ -1181,22 +1225,43 @@
 
       const b = buckets[idx];
       const val = getVal(b);
+      const bPrompt = hasPromptData(b);
       const hasData = b.hasData !== undefined ? Boolean(b.hasData) : (val > 0 || Number(b.turns || 0) > 0);
       const title = isHourly
         ? `${b.date ? `${b.date.slice(5)} ` : ''}${String(b.hour ?? b.label ?? idx).padStart(2, '0')}:00`
         : `${b.date || b.label || ''}${!hasData ? ' (无记录)' : ''}`;
-      const rows = [
-        { color: '#3b82f6', label: 'Token', value: formatTokensCompact(b.totalTokens), sensitive: true },
-        { color: '#10b981', label: '参考费用', value: formatUsd(b.costUsd), sensitive: true },
-        { color: '#a855f7', label: '调用轮次', value: `${Number(b.turns || b.calls || 0)} 轮` },
-      ];
+      const hitVal = bPrompt ? `${toPctFromBucket(b).toFixed(1)}%` : '—';
+      const savedVal = Number(b.cacheSavedUsd || 0);
+      const cacheReadRow = {
+        color: '#2dd4bf',
+        label: '缓存读取',
+        value: bPrompt
+          ? `${formatTokensCompact(b.cacheReadTokens || 0)}${savedVal > 0 ? ` (省 ${formatUsd(savedVal)})` : ''}`
+          : '—',
+        sensitive: true,
+      };
+      const rows = isCache
+        ? [
+            { color: '#14b8a6', label: '缓存命中', value: hitVal },
+            cacheReadRow,
+            { color: '#3b82f6', label: 'Token', value: formatTokensCompact(b.totalTokens), sensitive: true },
+            { color: '#10b981', label: '参考费用', value: formatUsd(b.costUsd), sensitive: true },
+            { color: '#a855f7', label: '调用轮次', value: `${Number(b.turns || b.calls || 0)} 轮` },
+          ]
+        : [
+            { color: '#3b82f6', label: 'Token', value: formatTokensCompact(b.totalTokens), sensitive: true },
+            { color: '#10b981', label: '参考费用', value: formatUsd(b.costUsd), sensitive: true },
+            { color: '#14b8a6', label: '缓存命中', value: hitVal },
+            cacheReadRow,
+            { color: '#a855f7', label: '调用轮次', value: `${Number(b.turns || b.calls || 0)} 轮` },
+          ];
       if (b.sessions != null) rows.push({ color: '#f59e0b', label: '活跃会话', value: `${Number(b.sessions)} 个` });
       showGlobalTooltip(
         title,
         !isHourly && onSelectDay ? '点击筛选' : '',
         rows,
         ev,
-        `trend:${mode}:${metric}:${idx}:${b.totalTokens || 0}`,
+        `trend:${mode}:${metric}:${idx}:${b.totalTokens || 0}:${hitVal}`,
         { anchorEl: svg }
       );
     }, { passive: true });
@@ -1214,8 +1279,64 @@
       });
     }
 
-    // Clamped Peak Pill for daily mode ([12%, 88%] horizontal clamp)
-    if (!isHourly && peakIdx >= 0 && peakV > 0) {
+    if (isCache) {
+      let weightedMeanPct = null;
+      if (adaptiveTrend?.hasPromptTokens) {
+        weightedMeanPct = Math.max(0, Math.min(100, Number(adaptiveTrend.cacheHitRate || 0) * 100));
+      } else {
+        let sIn = 0;
+        let sCr = 0;
+        for (const b of buckets) {
+          sIn += Number(b.inputTokens || 0);
+          sCr += Number(b.cacheReadTokens || 0);
+        }
+        if (sIn + sCr > 0) weightedMeanPct = Math.max(0, Math.min(100, (sCr / (sIn + sCr)) * 100));
+      }
+      if (weightedMeanPct !== null) {
+        const meanY = padT + plotH * (1 - weightedMeanPct / 100);
+        svg.appendChild(
+          svgEl('line', {
+            x1: padL,
+            y1: meanY.toFixed(1),
+            x2: W - padR,
+            y2: meanY.toFixed(1),
+            stroke: '#14b8a6',
+            'stroke-opacity': '0.72',
+            'stroke-dasharray': '3.5 3',
+            'stroke-width': '1.2',
+            'pointer-events': 'none',
+          })
+        );
+        const meanLabel = `均值 ${weightedMeanPct.toFixed(1)}%`;
+        const pillW = Math.max(62, meanLabel.length * 6.4 + 14);
+        const pillX = Math.max(padL, W - padR - pillW);
+        svg.appendChild(
+          svgEl('rect', {
+            x: pillX.toFixed(1),
+            y: '3',
+            width: pillW.toFixed(1),
+            height: '15',
+            rx: '7.5',
+            fill: 'rgba(20, 184, 166, 0.16)',
+            stroke: 'rgba(20, 184, 166, 0.45)',
+            'stroke-width': '0.8',
+            'pointer-events': 'none',
+          })
+        );
+        const mt = svgEl('text', {
+          x: (pillX + pillW / 2).toFixed(1),
+          y: '13.8',
+          'text-anchor': 'middle',
+          fill: '#14b8a6',
+          'font-size': '9.5',
+          'font-weight': '600',
+          'pointer-events': 'none',
+        });
+        mt.textContent = meanLabel;
+        svg.appendChild(mt);
+      }
+    } else if (!isHourly && peakIdx >= 0 && peakV > 0) {
+      // Clamped Peak Pill for daily mode ([12%, 88%] horizontal clamp)
       const rawCx = padL + colW * peakIdx + colW / 2;
       const clampedX = Math.max(W * 0.12, Math.min(W * 0.88, rawCx));
       const peakLabel = `峰值 ${isCost ? formatUsdCompact(peakV) : formatTokensCompact(peakV)}`;
@@ -1301,7 +1422,20 @@
     return Math.min(4, Math.max(1, Math.ceil((v / scale.max) * 4)));
   }
 
-  function buildHeatmapLegendMeta(scale, countsByLevel, { isCost = false } = {}) {
+  function buildHeatmapLegendMeta(scale, countsByLevel, { isCost = false, isCache = false } = {}) {
+    if (isCache) {
+      return [
+        { level: 0, title: '档位 0 · 无输入', badge: '固定分档', rangeText: '无记录', sensitive: false },
+        { level: 1, title: '档位 1 · 低命中', badge: '< 25%', rangeText: '0% ~ 25%', sensitive: false },
+        { level: 2, title: '档位 2 · 中低命中', badge: '25% ~ 50%', rangeText: '25% ~ 50%', sensitive: false },
+        { level: 3, title: '档位 3 · 中高命中', badge: '50% ~ 75%', rangeText: '50% ~ 75%', sensitive: false },
+        { level: 4, title: '档位 4 · 高命中', badge: '≥ 75%', rangeText: '75% ~ 100%', sensitive: false },
+      ].map((item) => ({
+        ...item,
+        metricLabel: '命中率区间',
+        days: Number(countsByLevel?.[item.level] || 0),
+      }));
+    }
     const fmt = (v) => (isCost ? formatUsd(v) : formatTokensCompact(v));
     const metricLabel = isCost ? '费用区间' : 'Token 区间';
     const isQuantile = scale?.mode === 'quantile';
@@ -1350,6 +1484,7 @@
     return levels.map((item) => ({
       ...item,
       metricLabel,
+      sensitive: item.level > 0,
       days: Number(countsByLevel?.[item.level] || 0),
     }));
   }
@@ -1414,7 +1549,7 @@
         highlightTargetEl.dataset.highlightLevel = String(lvl);
       }
       const rows = [
-        { color: levelColors[lvl], label: meta.metricLabel, value: meta.rangeText, sensitive: lvl > 0 },
+        { color: levelColors[lvl], label: meta.metricLabel, value: meta.rangeText, sensitive: meta.sensitive !== false && lvl > 0 },
         { color: '#64748b', label: '命中天数', value: `${meta.days} 天` },
       ];
       showGlobalTooltip(meta.title, meta.badge, rows, ev, `hmscale:${lvl}:${meta.rangeText}:${meta.days}`, { anchorEl: scaleEl });
@@ -1433,12 +1568,17 @@
   function renderEmeraldHeatmap(el, adaptiveTrend, { metric, activeDay, onSelectDay }) {
     const buckets = Array.isArray(adaptiveTrend?.buckets) ? adaptiveTrend.buckets : [];
     const isCost = metric === 'cost';
-    const getVal = (b) => (isCost ? Number(b.costUsd || 0) : Number(b.totalTokens || 0));
-    const scale = computeHeatmapScale(buckets.map(getVal));
+    const isCache = metric === 'cache';
+    const getVal = (b) =>
+      isCache
+        ? (hasPromptData(b) ? toPctFromBucket(b) : 0)
+        : (isCost ? Number(b.costUsd || 0) : Number(b.totalTokens || 0));
+    const scale = isCache ? { mode: 'cache_bands' } : computeHeatmapScale(buckets.map(getVal));
 
     // Find peak bucket
     let peakBucket = null;
     for (const b of buckets) {
+      if (isCache && !hasPromptData(b)) continue;
       if (!peakBucket || getVal(b) > getVal(peakBucket)) peakBucket = b;
     }
 
@@ -1457,7 +1597,10 @@
     const leftSummary = document.createElement('div');
     leftSummary.className = 'em-hm-summary-left';
     const streak = Number(adaptiveTrend?.streakDays || 0);
-    const activeCount = Number(adaptiveTrend?.activeDaysCount || buckets.filter((b) => getVal(b) > 0).length);
+    const activeCount = Number(
+      adaptiveTrend?.activeDaysCount ||
+      buckets.filter((b) => (isCache ? hasPromptData(b) : getVal(b) > 0)).length
+    );
 
     const streakBadge = document.createElement('span');
     streakBadge.className = 'em-streak-badge tabular';
@@ -1469,10 +1612,14 @@
     leftSummary.append(streakBadge, activeBadge);
 
     const rightReadout = document.createElement('span');
-    rightReadout.className = 'em-hm-readout tabular gp-sensitive';
-    const defaultReadout = peakBucket && getVal(peakBucket) > 0
-      ? `峰值 ${peakBucket.date}: ${isCost ? formatUsd(peakBucket.costUsd) : formatTokensCompact(peakBucket.totalTokens)}`
-      : '暂无活跃日';
+    rightReadout.className = `em-hm-readout tabular${isCache ? '' : ' gp-sensitive'}`;
+    const defaultReadout = isCache
+      ? (adaptiveTrend?.hasPromptTokens
+          ? `加权均值 ${(Number(adaptiveTrend.cacheHitRate || 0) * 100).toFixed(1)}%${peakBucket ? ` · 最高 ${peakBucket.date} (${toPctFromBucket(peakBucket).toFixed(1)}%)` : ''}`
+          : '暂无缓存命中记录')
+      : (peakBucket && getVal(peakBucket) > 0
+          ? `峰值 ${peakBucket.date}: ${isCost ? formatUsd(peakBucket.costUsd) : formatTokensCompact(peakBucket.totalTokens)}`
+          : '暂无活跃日');
     rightReadout.textContent = activeDay ? `已筛选 ${activeDay} (再点取消)` : defaultReadout;
     summaryBar.append(leftSummary, rightReadout);
     wrap.appendChild(summaryBar);
@@ -1520,6 +1667,15 @@
     const emGridCells = [];
     const frag = document.createDocumentFragment();
 
+    const classifyCacheBand = (b) => {
+      if (!hasPromptData(b)) return 0;
+      const pct = toPctFromBucket(b);
+      if (pct < 25) return 1;
+      if (pct < 50) return 2;
+      if (pct < 75) return 3;
+      return 4;
+    };
+
     weeks.forEach((wk) => {
       const col = document.createElement('div');
       col.className = 'em-hm-col';
@@ -1534,7 +1690,7 @@
           cell.disabled = true;
         } else {
           const val = getVal(b);
-          const lvl = classifyHeatmapLevel(val, scale);
+          const lvl = isCache ? classifyCacheBand(b) : classifyHeatmapLevel(val, scale);
           countsByLevel[lvl] = (countsByLevel[lvl] || 0) + 1;
           cell.style.background = levels[lvl];
           cell.dataset.level = String(lvl);
@@ -1602,11 +1758,25 @@
       hoveredEmCell = cell;
       hoveredEmDate = dateStr;
       cell.classList.add('is-hovered');
-      rightReadout.textContent = `${b.date} · ${formatTokensCompact(b.totalTokens)} · ${formatUsd(b.costUsd)}`;
+      const bPrompt = hasPromptData(b);
+      const hitVal = bPrompt ? `${toPctFromBucket(b).toFixed(1)}%` : '—';
+      const savedVal = Number(b.cacheSavedUsd || 0);
+      rightReadout.textContent = isCache
+        ? `${b.date} · 命中 ${hitVal} · ${formatTokensCompact(b.totalTokens)}`
+        : `${b.date} · ${formatTokensCompact(b.totalTokens)} · ${formatUsd(b.costUsd)} · 缓 ${hitVal}`;
       showGlobalTooltip(b.date, `${Number(b.turns || b.calls || 0)} 轮`, [
+        { color: '#14b8a6', label: '缓存命中', value: hitVal },
+        {
+          color: '#2dd4bf',
+          label: '缓存读取',
+          value: bPrompt
+            ? `${formatTokensCompact(b.cacheReadTokens || 0)}${savedVal > 0 ? ` (省 ${formatUsd(savedVal)})` : ''}`
+            : '—',
+          sensitive: true,
+        },
         { color: '#10b981', label: 'Token', value: formatTokensCompact(b.totalTokens), sensitive: true },
         { color: '#f59e0b', label: '费用', value: formatUsd(b.costUsd), sensitive: true },
-      ], ev, `emhm:${b.date}:${b.totalTokens}`, { anchorEl: colsWrap });
+      ], ev, `emhm:${metric}:${b.date}:${b.totalTokens}:${hitVal}`, { anchorEl: colsWrap });
     };
 
     colsWrap.addEventListener('pointerenter', () => {
@@ -1637,10 +1807,12 @@
     foot.className = 'em-hm-foot';
     const hint = document.createElement('span');
     hint.className = 'em-hm-hint';
-    hint.textContent = scale.mode === 'quantile' ? '点击日期筛选 · 分位数着色' : '点击任意日期筛选';
+    hint.textContent = isCache
+      ? '点击日期筛选 · 命中率四分档'
+      : (scale.mode === 'quantile' ? '点击日期筛选 · 分位数着色' : '点击任意日期筛选');
     const scaleEl = document.createElement('div');
     scaleEl.className = 'heatmap-scale';
-    const legendMeta = buildHeatmapLegendMeta(scale, countsByLevel, { isCost });
+    const legendMeta = buildHeatmapLegendMeta(scale, countsByLevel, { isCost, isCache });
     attachHeatmapScaleLegend(scaleEl, levels, legendMeta, colsWrap);
     foot.append(hint, scaleEl);
     wrap.appendChild(foot);
@@ -1678,11 +1850,15 @@
     // Collect ordered top models + other across all 12 months
     const modelTotals = new Map();
     const modelLabels = new Map();
+    const modelInputSums = new Map();
+    const modelCacheSums = new Map();
     for (const m of list) {
       for (const seg of m.segments || []) {
         const key = seg.model || 'other';
         const val = isCost ? Number(seg.costUsd || 0) : Number(seg.tokens || 0);
         modelTotals.set(key, (modelTotals.get(key) || 0) + val);
+        modelInputSums.set(key, (modelInputSums.get(key) || 0) + Number(seg.inputTokens || 0));
+        modelCacheSums.set(key, (modelCacheSums.get(key) || 0) + Number(seg.cacheReadTokens || 0));
         if (!modelLabels.has(key)) modelLabels.set(key, seg.label || (key === 'other' ? '其他模型' : key));
       }
     }
@@ -1892,29 +2068,41 @@
       monthHoverBand.classList.add('is-visible');
 
       const m = list[idx];
-      const rows = [{
-        color: null,
-        label: '月度合计',
-        value: `${formatTokensCompact(m.totalTokens)} · ${formatUsd(m.totalCostUsd)}`,
-        sensitive: true,
-      }];
+      const mPrompt = hasPromptData(m);
+      const mHitStr = mPrompt ? `${toPctFromBucket(m).toFixed(1)}%` : '—';
+      const mSaved = Number(m.cacheSavedUsd || 0);
+      const rows = [
+        {
+          color: null,
+          label: '月度合计',
+          value: `${formatTokensCompact(m.totalTokens)} · ${formatUsd(m.totalCostUsd)}`,
+          sensitive: true,
+        },
+        {
+          color: '#14b8a6',
+          label: '月度缓存命中',
+          value: mPrompt ? `${mHitStr}${mSaved > 0 ? ` · 省 ${formatUsd(mSaved)}` : ''}` : '—',
+          sensitive: mSaved > 0,
+        },
+      ];
       for (const seg of (m.segments || [])) {
         const val = isCost ? Number(seg.costUsd || 0) : Number(seg.tokens || 0);
         if (val <= 0) continue;
         const k = seg.model || 'other';
+        const segHit = hasPromptData(seg) ? ` (缓 ${toPctFromBucket(seg).toFixed(1)}%)` : '';
         rows.push({
           color: colorMap.get(k),
           label: modelLabels.get(k) || k,
-          value: isCost ? formatUsd(seg.costUsd) : formatTokensCompact(seg.tokens),
+          value: `${isCost ? formatUsd(seg.costUsd) : formatTokensCompact(seg.tokens)}${segHit}`,
           sensitive: true,
         });
       }
       showGlobalTooltip(
         m.month,
         `${Number(m.totalCalls || 0)} 轮 · 点击筛选`,
-        rows.slice(0, 7),
+        rows.slice(0, 8),
         ev,
-        `monthly:${metric}:${m.month}:${m.totalTokens || 0}`,
+        `monthly:${metric}:${m.month}:${m.totalTokens || 0}:${mHitStr}`,
         { anchorEl: svg }
       );
     }, { passive: true });
@@ -1946,6 +2134,10 @@
       const labelTxt = modelLabels.get(key) || key;
       const totVal = modelTotals.get(key) || 0;
       const sharePct = grandTotal > 0 ? (totVal / grandTotal) * 100 : 0;
+      const mIn = modelInputSums.get(key) || 0;
+      const mCr = modelCacheSums.get(key) || 0;
+      const mDenom = mIn + mCr;
+      const mHitTxt = mDenom > 0 ? `${((mCr / mDenom) * 100).toFixed(1)}%` : '—';
       const dot = document.createElement('i');
       dot.style.background = col;
       const txt = document.createElement('span');
@@ -1953,11 +2145,12 @@
       item.append(dot, txt);
 
       setElementTooltip(item, {
-        key: `mleg:${metric}:${key}:${totVal.toFixed(2)}`,
+        key: `mleg:${metric}:${key}:${totVal.toFixed(2)}:${mHitTxt}`,
         title: labelTxt,
         badge: activeModel === key ? '点击取消高亮' : '点击跨月筛选',
         rows: [
           { color: col, label: isCost ? '12个月费用' : '12个月 Token', value: isCost ? formatUsd(totVal) : formatTokensCompact(totVal), sensitive: true },
+          { color: '#14b8a6', label: '12个月命中率', value: mHitTxt },
           { color: '#64748b', label: '年度占比', value: `${sharePct.toFixed(1)}%` },
         ],
       });
@@ -2092,22 +2285,28 @@
     if (maxX <= minX) maxX = minX + 10000;
 
     // Robust p98 Y-cap so a single outlier (e.g. 160s TTFT spike) doesn't squash 98% of curves into bottom 10%!
+    const isCacheMetric = metricKey === 'cacheHitVsContext';
     let maxY = rawMaxY;
     let clippedOutliers = 0;
-    if ((allPointYs.length >= 10 || allHaveP98) && rawMaxY > 0) {
-      let p98 = precomputedMaxP98;
-      if (!allHaveP98 || p98 <= 0) {
-        const sortedYs = [...allPointYs].sort((a, b) => a - b);
-        p98 = sortedYs[Math.min(sortedYs.length - 1, Math.floor(sortedYs.length * 0.98))];
+    if (isCacheMetric) {
+      maxY = 100;
+      clippedOutliers = 0;
+    } else {
+      if ((allPointYs.length >= 10 || allHaveP98) && rawMaxY > 0) {
+        let p98 = precomputedMaxP98;
+        if (!allHaveP98 || p98 <= 0) {
+          const sortedYs = [...allPointYs].sort((a, b) => a - b);
+          p98 = sortedYs[Math.min(sortedYs.length - 1, Math.floor(sortedYs.length * 0.98))];
+        }
+        const robustCap = Math.max(p98 * 1.15, maxCurveY * 1.12);
+        if (robustCap > 0 && rawMaxY > robustCap * 1.35) {
+          maxY = robustCap;
+          clippedOutliers = allPointYs.filter((v) => v > maxY).length;
+        }
       }
-      const robustCap = Math.max(p98 * 1.15, maxCurveY * 1.12);
-      if (robustCap > 0 && rawMaxY > robustCap * 1.35) {
-        maxY = robustCap;
-        clippedOutliers = allPointYs.filter((v) => v > maxY).length;
-      }
+      if (maxY <= 0) maxY = 1;
+      maxY *= 1.08;
     }
-    if (maxY <= 0) maxY = 1;
-    maxY *= 1.08;
 
     const W = resolveChartWidth(el, 450);
     const H = 224;
@@ -2121,13 +2320,22 @@
     const xScale = (x) => padL + ((x - minX) / (maxX - minX)) * plotW;
     const yScale = (y) => padT + plotH - (Math.max(0, Math.min(maxY, y)) / maxY) * plotH;
 
-    const yUnitLabel = metricKey === 'costVsContext' ? 'USD ($)' : metricKey === 'tpsVsContext' ? 'tok/s' : '延迟 (s)';
+    const yUnitLabel =
+      metricKey === 'cacheHitVsContext'
+        ? '缓存命中率 (%)'
+        : metricKey === 'costVsContext'
+          ? 'USD ($)'
+          : metricKey === 'tpsVsContext'
+            ? 'tok/s'
+            : '延迟 (s)';
     const formatY = (val) => {
+      if (metricKey === 'cacheHitVsContext') return `${Math.max(0, Math.min(100, val)).toFixed(0)}%`;
       if (metricKey === 'costVsContext') return formatUsdCompact(val);
       if (metricKey === 'tpsVsContext') return `${val.toFixed(0)}`;
       return `${val.toFixed(1)}s`;
     };
     const formatYFull = (val) => {
+      if (metricKey === 'cacheHitVsContext') return `${Math.max(0, Math.min(100, val)).toFixed(1)}%`;
       if (metricKey === 'costVsContext') return formatUsd(val);
       if (metricKey === 'tpsVsContext') return `${val.toFixed(1)} tok/s`;
       return `${val.toFixed(2)}s`;
@@ -2335,7 +2543,9 @@
         if (dataX < entry.mMin - xTol || dataX > entry.mMax + xTol) continue;
         const nearest = findNearestCurvePt(entry.sorted, dataX);
         const ciStr = (nearest.ciLow != null && nearest.ciHigh != null)
-          ? ` [${formatY(Math.max(0, nearest.ciLow))}~${formatY(nearest.ciHigh)}]`
+          ? (isCacheMetric
+              ? ` [${Math.max(0, nearest.ciLow).toFixed(1)}%~${Math.min(100, nearest.ciHigh).toFixed(1)}%]`
+              : ` [${formatY(Math.max(0, nearest.ciLow))}~${formatY(nearest.ciHigh)}]`)
           : '';
         rows.push({
           color: entry.model.color,
@@ -2657,12 +2867,24 @@
       hoveredHmBtn = btn;
       hoveredHmDate = dateStr;
       btn.classList.add('is-hovered');
+      const cPrompt = hasPromptData(c);
+      const cHitStr = cPrompt ? `${toPctFromBucket(c).toFixed(1)}%` : '—';
+      const cSaved = Number(c.cacheSavedUsd || 0);
       const rows = [
         { color: '#3b82f6', label: 'Token', value: formatTokensCompact(c.totalTokens), sensitive: true },
         { color: '#10b981', label: '费用', value: formatUsd(c.costUsd), sensitive: true },
+        { color: '#14b8a6', label: '缓存命中', value: cHitStr },
+        {
+          color: '#2dd4bf',
+          label: '缓存读取',
+          value: cPrompt
+            ? `${formatTokensCompact(c.cacheReadTokens || 0)}${cSaved > 0 ? ` (省 ${formatUsd(cSaved)})` : ''}`
+            : '—',
+          sensitive: true,
+        },
         { color: '#f59e0b', label: '会话', value: `${Number(c.sessions || 0)} 个` },
       ];
-      showGlobalTooltip(c.date, '点击按日筛选', rows, ev, `hm8w:${c.date}:${c.totalTokens}`, { anchorEl: grid });
+      showGlobalTooltip(c.date, '点击按日筛选', rows, ev, `hm8w:${c.date}:${c.totalTokens}:${cHitStr}`, { anchorEl: grid });
     };
 
     grid.addEventListener('pointerenter', () => {
@@ -2928,8 +3150,7 @@
       tlHoverBand.setAttribute('x', (padL + idx * stepW).toFixed(1));
       tlHoverBand.classList.add('is-visible');
       const s = steps[idx];
-      const rawCr = Number(s.cacheRate || 0);
-      const cachePct = Number.isFinite(rawCr) ? (rawCr <= 1 ? rawCr * 100 : rawCr) : 0;
+      const cachePct = toPctFromBucket(s);
       showGlobalTooltip(
         `第 ${s.idx ?? (idx + 1)} 步 (${s.time || ''})`,
         s.modelDisplay || '',
