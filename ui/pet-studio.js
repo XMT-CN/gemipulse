@@ -660,8 +660,13 @@
           min,
           max,
           value: String(draft[k]),
-          title,
         });
+        inp.setAttribute('aria-label', title);
+        if (window.AgyCharts?.setElementTooltip) {
+          window.AgyCharts.setElementTooltip(inp, title);
+        } else {
+          inp.dataset.gtip = title;
+        }
         inp.addEventListener('input', () => { draft[k] = Number(inp.value) || (k === 'fps' ? 8 : 64); });
         spRow.appendChild(inp);
       }

@@ -7253,3 +7253,328 @@ test("v3.0 (P1/P2 audit regressions): forged command output, symlink guard, pass
     fxIdleClamp.cleanup();
   }
 });
+
+test("zero-latency hover & tooltip overhaul: 0 reflows, 0 intra-datum DOM rebuilds, O(1) chart delegation, gapless heatmap & AlwaysHoverWKWebView", async () => {
+  const vm = await import("node:vm");
+
+  // 1. Static & bundle contract: zero slow native title attributes across all UI files & MCP bundle
+  const uiFiles = [
+    "modal.html",
+    "modal-app.js",
+    "insights-charts.js",
+    "pet-studio.js",
+    "pet.html",
+    "pet-rig.js",
+  ];
+  for (const rel of uiFiles) {
+    const src = fs.readFileSync(path.join(PROJECT_ROOT, "ui", rel), "utf8");
+    assert.equal(
+      /\btitle\s*=\s*["'`]|\.title\s*=/.test(src),
+      false,
+      `ui/${rel} must not contain slow native HTML title attributes (~700-1000ms OS delay)`
+    );
+  }
+
+  const bundleHtml = buildDashboardHtml(
+    path.join(PROJECT_ROOT, "ui"),
+    path.join(PROJECT_ROOT, "pets")
+  );
+  assert.ok(bundleHtml.includes("__agyDispatchInactiveHover"), "MCP dashboard bundle must expose __agyDispatchInactiveHover");
+  assert.ok(bundleHtml.includes("moveGlobalTooltip"), "MCP dashboard bundle must expose zero-reflow moveGlobalTooltip");
+
+  const swiftSrc = fs.readFileSync(path.join(PROJECT_ROOT, "macos", "GemiPulseOverlay.swift"), "utf8");
+  assert.ok(swiftSrc.includes("modalWindow.acceptsMouseMovedEvents = true"), "ModalWindow must enable acceptsMouseMovedEvents");
+  assert.ok(swiftSrc.includes("final class AlwaysHoverWKWebView: WKWebView"), "GemiPulseOverlay must subclass WKWebView with AlwaysHoverWKWebView");
+  assert.ok(swiftSrc.includes(".activeAlways"), "AlwaysHoverWKWebView must register an .activeAlways NSTrackingArea");
+
+  const cssSrc = fs.readFileSync(path.join(PROJECT_ROOT, "ui", "styles.css"), "utf8");
+  assert.equal(
+    /\.adaptive-svg\s+\.bar-col[\s\S]{0,60}transition:\s*opacity/.test(cssSrc),
+    false,
+    "styles.css must not animate opacity transitions across all .bar-col siblings on hover"
+  );
+  assert.ok(cssSrc.includes("will-change: transform, opacity;"), "global-tooltip must promote transform/opacity layer");
+  assert.ok(cssSrc.includes("contain: layout style paint;"), "global-tooltip must isolate layout/style/paint");
+
+  // 2. Runtime VM harness test on insights-charts.js
+  let tipGetRectCalls = 0;
+  let domCreateCalls = 0;
+
+  class MockClassList {
+    constructor(owner, initial = "") {
+      this._owner = owner;
+      this._set = new Set(String(initial || "").split(/\s+/).filter(Boolean));
+    }
+    add(...cls) { for (const c of cls) if (c) this._set.add(c); }
+    remove(...cls) { for (const c of cls) this._set.delete(c); }
+    toggle(c, force) {
+      const next = force !== undefined ? Boolean(force) : !this._set.has(c);
+      if (next) this._set.add(c);
+      else this._set.delete(c);
+      return next;
+    }
+    contains(c) { return this._set.has(c); }
+    toString() { return [...this._set].join(" "); }
+  }
+
+  class MockNode {
+    constructor(tag) {
+      this.tagName = String(tag || "DIV").toUpperCase();
+      this.children = [];
+      this.parentNode = null;
+      this.parentElement = null;
+      this.isConnected = true;
+      this.dataset = {};
+      this.attrs = new Map();
+      this.listeners = new Map();
+      this.style = {
+        setProperty: (k, v) => { this.style[k] = v; },
+      };
+      this._classList = new MockClassList(this);
+      this._textContent = "";
+      this._rect = { left: 0, top: 0, width: 460, height: 152, right: 460, bottom: 152 };
+    }
+    get className() { return this._classList.toString(); }
+    set className(v) { this._classList = new MockClassList(this, v); }
+    get classList() { return this._classList; }
+    get firstChild() { return this.children[0] || null; }
+    get childElementCount() { return this.children.length; }
+    get textContent() { return this._textContent; }
+    set textContent(v) {
+      this._textContent = String(v ?? "");
+      if (v === "") this.children = [];
+    }
+    setAttribute(k, v) {
+      const sv = String(v);
+      this.attrs.set(k, sv);
+      if (k === "id") this.id = sv;
+      if (k === "class") this.className = sv;
+      if (k.startsWith("data-")) {
+        const camel = k.slice(5).replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
+        this.dataset[camel] = sv;
+      }
+    }
+    getAttribute(k) { return this.attrs.has(k) ? this.attrs.get(k) : null; }
+    hasAttribute(k) { return this.attrs.has(k); }
+    removeAttribute(k) { this.attrs.delete(k); }
+    appendChild(child) {
+      if (!child) return child;
+      if (child.tagName === "#FRAGMENT") {
+        for (const c of [...child.children]) this.appendChild(c);
+        child.children = [];
+        return child;
+      }
+      child.parentNode = this;
+      child.parentElement = this;
+      this.children.push(child);
+      return child;
+    }
+    append(...nodes) {
+      for (const n of nodes) {
+        if (typeof n === "string") {
+          const tn = { nodeValue: n };
+          this.children.push(tn);
+        } else {
+          this.appendChild(n);
+        }
+      }
+    }
+    removeChild(child) {
+      const i = this.children.indexOf(child);
+      if (i >= 0) this.children.splice(i, 1);
+      child.parentNode = null;
+      child.parentElement = null;
+      return child;
+    }
+    contains(other) {
+      let cur = other;
+      while (cur) {
+        if (cur === this) return true;
+        cur = cur.parentNode;
+      }
+      return false;
+    }
+    matches(sel) {
+      if (sel === ".heatmap-cell") return this.classList.contains("heatmap-cell");
+      if (sel === ".heatmap-cell[data-date]") return this.classList.contains("heatmap-cell") && Boolean(this.dataset.date);
+      if (sel === "[title]") return this.hasAttribute("title");
+      return false;
+    }
+    closest(sel) {
+      let cur = this;
+      while (cur && typeof cur.matches === "function") {
+        if (cur.matches(sel)) return cur;
+        cur = cur.parentElement;
+      }
+      return null;
+    }
+    querySelectorAll() { return []; }
+    querySelector() { return null; }
+    addEventListener(type, fn) {
+      if (!this.listeners.has(type)) this.listeners.set(type, []);
+      this.listeners.get(type).push(fn);
+    }
+    dispatch(type, ev = {}) {
+      const fns = this.listeners.get(type) || [];
+      for (const fn of fns) fn({ target: this, ...ev });
+    }
+    getBoundingClientRect() {
+      if (this.id === "globalTooltip") tipGetRectCalls++;
+      return this._rect;
+    }
+  }
+
+  const bodyEl = new MockNode("body");
+  const docEl = new MockNode("html");
+  const globalTipNode = new MockNode("div");
+  globalTipNode.id = "globalTooltip";
+  globalTipNode.className = "global-tooltip";
+  bodyEl.appendChild(globalTipNode);
+
+  const mockWindow = {
+    innerWidth: 960,
+    innerHeight: 680,
+    addEventListener: () => {},
+  };
+  const mockDocument = {
+    readyState: "complete",
+    body: bodyEl,
+    documentElement: docEl,
+    getElementById: (id) => (id === "globalTooltip" ? globalTipNode : null),
+    createElement: (tag) => { domCreateCalls++; return new MockNode(tag); },
+    createElementNS: (_ns, tag) => { domCreateCalls++; return new MockNode(tag); },
+    createDocumentFragment: () => new MockNode("#fragment"),
+    createTextNode: (txt) => ({ nodeValue: String(txt ?? "") }),
+    addEventListener: () => {},
+    elementFromPoint: () => null,
+  };
+
+  const chartsCode = fs.readFileSync(path.join(PROJECT_ROOT, "ui", "insights-charts.js"), "utf8");
+  const ctx = vm.createContext({
+    window: mockWindow,
+    document: mockDocument,
+    performance: { now: () => 1000 },
+    requestAnimationFrame: (cb) => { cb(); return 1; },
+    cancelAnimationFrame: () => {},
+    ResizeObserver: class { observe() {} },
+    Math,
+    Number,
+    String,
+    Boolean,
+    Array,
+    Object,
+    Map,
+    Set,
+    Date,
+  });
+  vm.runInContext(chartsCode, ctx);
+  const charts = mockWindow.AgyCharts;
+  assert.ok(charts, "AgyCharts must initialize cleanly in VM");
+
+  // 2A. Zero-reflow & 0 intra-datum DOM creations across 50 consecutive pointer moves
+  charts.showGlobalTooltip(
+    "2026-11-23",
+    "点击筛选",
+    [
+      { color: "#3b82f6", label: "Token", value: "350.0M", sensitive: true },
+      { color: "#10b981", label: "参考费用", value: "$165.39", sensitive: true },
+    ],
+    { clientX: 240, clientY: 180 },
+    "trend:daily:tokens:8:350000000"
+  );
+  assert.equal(globalTipNode.classList.contains("is-visible"), true, "Tooltip must become visible synchronously on frame 0");
+  assert.match(String(globalTipNode.style.transform || ""), /^translate3d\(/, "Tooltip must position via GPU translate3d");
+  assert.equal(globalTipNode.style.left, undefined, "Tooltip must never write layout-thrashing style.left");
+  assert.equal(tipGetRectCalls, 0, "Tooltip positioning must never trigger synchronous getBoundingClientRect reflow");
+
+  const createsBeforeSweep = domCreateCalls;
+  for (let x = 241; x <= 290; x++) {
+    charts.showGlobalTooltip(
+      "2026-11-23",
+      "点击筛选",
+      [
+        { color: "#3b82f6", label: "Token", value: "350.0M", sensitive: true },
+        { color: "#10b981", label: "参考费用", value: "$165.39", sensitive: true },
+      ],
+      { clientX: x, clientY: 180 },
+      "trend:daily:tokens:8:350000000"
+    );
+  }
+  assert.equal(domCreateCalls - createsBeforeSweep, 0, "50 same-bar pointermoves must create 0 DOM nodes");
+  assert.equal(tipGetRectCalls, 0, "50 same-bar pointermoves must trigger 0 getBoundingClientRect calls");
+
+  // 2B. Adaptive trend O(1) SVG delegation (0 per-bar listeners, continuous has-hover across adjacent bars)
+  const trendHost = new MockNode("div");
+  const buckets = Array.from({ length: 15 }, (_, i) => ({
+    date: `2026-11-${String(i + 15).padStart(2, "0")}`,
+    totalTokens: (i + 1) * 10_000_000,
+    costUsd: (i + 1) * 4.5,
+    turns: (i + 1) * 20,
+    sessions: 3,
+  }));
+  charts.renderAdaptiveTrend(trendHost, { mode: "daily", buckets }, { metric: "tokens" });
+  const trendSvg = trendHost.children[0].children[0];
+  const barCols = trendSvg.children.filter((c) => c.classList?.contains("bar-col"));
+  assert.equal(barCols.length, 15);
+  for (const col of barCols) {
+    assert.equal(col.listeners.size, 0, "Each .bar-col must have 0 individual event listeners");
+  }
+  trendSvg.dispatch("pointerenter", { clientX: 120, clientY: 80 });
+  trendSvg.dispatch("pointermove", { clientX: 120, clientY: 80 });
+  assert.equal(trendSvg.classList.contains("has-hover"), true);
+  assert.equal(globalTipNode.classList.contains("is-visible"), true);
+  // Sweep directly to adjacent bar: has-hover stays true without teardown
+  trendSvg.dispatch("pointermove", { clientX: 165, clientY: 80 });
+  assert.equal(trendSvg.classList.contains("has-hover"), true);
+  // Simulate scroll/click hiding tooltip while pointer remains over the SAME bar: next 1px move MUST re-show tooltip!
+  charts.hideGlobalTooltip();
+  assert.equal(globalTipNode.classList.contains("is-visible"), false);
+  trendSvg.dispatch("pointermove", { clientX: 166, clientY: 80 });
+  assert.equal(globalTipNode.classList.contains("is-visible"), true, "Wiggling within the same bar after scroll/click hide must re-show tooltip");
+  trendSvg.dispatch("pointerleave", {});
+  assert.equal(trendSvg.classList.contains("has-hover"), false);
+  assert.equal(globalTipNode.classList.contains("is-visible"), false);
+
+  // 2C. 8-week heatmap gapless coordinate snap (3px gap hit resolves nearest valid cell; .future cell hides tooltip)
+  const hmHost = new MockNode("div");
+  const hmCells = Array.from({ length: 56 }, (_, i) => ({
+    date: `2026-10-${String((i % 28) + 1).padStart(2, "0")}`,
+    totalTokens: i === 55 ? 0 : (i + 1) * 100_000,
+    costUsd: 1.2,
+    sessions: 2,
+    isFuture: i === 55,
+  }));
+  charts.renderHeatmap8w(hmHost, hmCells, "", () => {});
+  const hmGrid = hmHost.children[0].children[1].children[1];
+  hmGrid._rect = { left: 0, top: 0, width: 320, height: 123, right: 320, bottom: 123 };
+  hmGrid.dispatch("pointerenter", { clientX: 50, clientY: 30 });
+  // Simulate pointer directly over a 3px grid gap (target === hmGrid, NOT a button!)
+  hmGrid.dispatch("pointermove", { target: hmGrid, clientX: 50, clientY: 30 });
+  assert.equal(globalTipNode.classList.contains("is-visible"), true, "Pointer over 3px heatmap gap must snap to cell & show tooltip");
+  // Move onto bottom-right future cell (col 7, row 6 -> near 315, 118)
+  hmGrid.dispatch("pointermove", { target: hmGrid, clientX: 315, clientY: 118 });
+  assert.equal(globalTipNode.classList.contains("is-visible"), false, "Moving onto .future cell must immediately hide stale tooltip");
+
+  // 2D. Polar Donut hover & bidirectional row callback
+  const donutHost = new MockNode("div");
+  let hoveredDonutIdx = -2;
+  charts.renderDonut(donutHost, {
+    size: 92,
+    stroke: 10,
+    centerMain: "75h59m",
+    centerSub: "活跃时长",
+    segments: [
+      { label: "首字等待 (TTFT)", color: "#3b82f6", value: 30, pct: 30, subText: "23h46m · 18283 次" },
+      { label: "流式输出与思考", color: "#a855f7", value: 30, pct: 30, subText: "22h7m · 18283 块" },
+      { label: "工具执行", color: "#14b8a6", value: 40, pct: 40, subText: "30h4m · 33413 次" },
+    ],
+    onHoverSegment: (idx) => { hoveredDonutIdx = idx; },
+  });
+  const donutSvg = donutHost.children[0].children[0];
+  donutSvg._rect = { left: 0, top: 0, width: 92, height: 92, right: 92, bottom: 92 };
+  // Point at ~2 o'clock on radius 41 -> dx = +35, dy = -20 -> dist ≈ 40.3 -> hits segment 0!
+  donutSvg.dispatch("pointerenter", { clientX: 46 + 35, clientY: 46 - 20 });
+  donutSvg.dispatch("pointermove", { clientX: 46 + 35, clientY: 46 - 20 });
+  assert.equal(hoveredDonutIdx, 0, "Polar donut hover must resolve segment 0 and notify row highlight callback");
+  assert.equal(globalTipNode.classList.contains("is-visible"), true, "Donut arc hover must display #globalTooltip immediately");
+});

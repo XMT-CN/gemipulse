@@ -919,6 +919,7 @@ body.modal-body {
   background: var(--deck-bg);
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
+  will-change: transform;
   border-bottom: 1px solid var(--border-soft);
   padding: 8px 10px 7px;
   display: flex;
@@ -2074,17 +2075,30 @@ html[data-theme="light"] .tree-sub-tag {
   display: block;
 }
 
-.adaptive-svg .bar-col,
-.monthly-svg .month-col {
-  transition: opacity 120ms ease;
+.chart-hover-band {
+  fill: rgba(148, 163, 184, 0.09);
+  opacity: 0;
+  pointer-events: none;
+}
+
+html[data-theme="light"] .chart-hover-band {
+  fill: rgba(15, 23, 42, 0.045);
+}
+
+.chart-hover-band.is-visible {
+  opacity: 1;
 }
 
 .adaptive-svg.has-hover .bar-col:not(.is-hovered) {
-  opacity: 0.3;
+  opacity: 0.34;
 }
 
 .monthly-svg.has-hover .month-col:not(.is-hovered) {
-  opacity: 0.32;
+  opacity: 0.34;
+}
+
+.month-seg-rect.is-model-dimmed {
+  opacity: 0.18;
 }
 
 .chart-crosshair-line {
@@ -2196,6 +2210,14 @@ html[data-theme="light"] .tree-sub-tag {
 .em-hm-cell.is-pad {
   background: transparent !important;
   cursor: default;
+}
+
+.em-hm-cell.is-hovered:not(.is-pad) {
+  outline: 1.5px solid var(--blue);
+  outline-offset: 0.5px;
+  transform: scale(1.12);
+  position: relative;
+  z-index: 2;
 }
 
 .em-hm-cell.is-today {
@@ -2319,9 +2341,9 @@ html[data-theme="light"] .scale-sq {
   cursor: pointer;
 }
 
-.urank-row.clickable:hover {
-  border-color: rgba(99, 102, 241, 0.5);
-  filter: brightness(1.04);
+.urank-row:hover {
+  border-color: rgba(99, 102, 241, 0.48);
+  box-shadow: inset 0 0 0 1px rgba(99, 102, 241, 0.12);
 }
 
 .row-chevron {
@@ -3475,10 +3497,12 @@ html[data-theme="light"] .skin-preview .pet-custom-img {
    ========================================================= */
 .global-tooltip {
   position: fixed;
+  left: 0;
+  top: 0;
   z-index: 9999;
   pointer-events: none;
   min-width: 150px;
-  max-width: min(260px, calc(100vw - 20px));
+  max-width: min(268px, calc(100vw - 20px));
   background: var(--tooltip-bg);
   border: 1px solid var(--tooltip-border);
   border-radius: 8px;
@@ -3487,6 +3511,21 @@ html[data-theme="light"] .skin-preview .pet-custom-img {
   color: var(--text-primary);
   font-size: 11px;
   line-height: 1.38;
+  opacity: 0;
+  visibility: hidden;
+  transform: translate3d(-9999px, -9999px, 0);
+  will-change: transform, opacity;
+  contain: layout style paint;
+}
+
+.global-tooltip.is-visible {
+  opacity: 1;
+  visibility: visible;
+}
+
+.global-tooltip.is-compact {
+  min-width: 0;
+  padding: 5px 8px;
 }
 
 .gtip-head {
@@ -3499,12 +3538,25 @@ html[data-theme="light"] .skin-preview .pet-custom-img {
   border-bottom: 1px solid var(--border-soft);
 }
 
+.gtip-head.no-body {
+  padding-bottom: 0;
+  margin-bottom: 0;
+  border-bottom: none;
+}
+
 .gtip-title {
   font-weight: 600;
   color: var(--text-primary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.gtip-title.wrap-text {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  font-weight: 500;
 }
 
 .gtip-badge {
@@ -3657,6 +3709,7 @@ html[data-theme="light"] .acct-switch-banner {
 .bento-span-12 {
   grid-column: span 1;
   min-width: 0;
+  contain: layout style;
 }
 
 .is-wide .bento-span-5 { grid-column: span 5; }
@@ -3796,6 +3849,10 @@ html[data-theme="light"] .acct-switch-banner {
   display: block;
 }
 
+.donut-svg.has-hover .donut-arc:not(.is-hovered) {
+  opacity: 0.34;
+}
+
 .donut-center {
   position: absolute;
   inset: 0;
@@ -3838,17 +3895,17 @@ html[data-theme="light"] .acct-switch-banner {
   justify-content: space-between;
   gap: 6px;
   min-width: 0;
+  padding: 2px 4px;
+  margin: -2px -4px;
+  border-radius: 5px;
 }
 
 .donut-row.clickable {
   cursor: pointer;
-  padding: 2px 4px;
-  margin: -2px -4px;
-  border-radius: 5px;
-  transition: background 110ms ease;
 }
 
-.donut-row.clickable:hover {
+.donut-row:hover,
+.donut-row.is-hovered {
   background: var(--surface-hover);
 }
 
@@ -3949,14 +4006,14 @@ html[data-theme="light"] .acct-switch-banner {
   border: 1px solid rgba(255, 255, 255, 0.04);
   cursor: pointer;
   padding: 0;
-  transition: transform 90ms ease, border-color 90ms ease;
 }
 
 html[data-theme="light"] .heatmap-cell {
   border-color: rgba(15, 23, 42, 0.06);
 }
 
-.heatmap-cell:hover:not(.future) {
+.heatmap-cell:hover:not(.future),
+.heatmap-cell.is-hovered:not(.future) {
   transform: scale(1.08);
   border-color: var(--blue);
 }

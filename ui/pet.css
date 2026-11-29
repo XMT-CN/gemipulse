@@ -1185,6 +1185,45 @@ body.is-window-dragging .pet-hover-hud,
   font-weight: 500;
 }
 
+/* --- Zero-Latency Pet / Popover Instant Tooltip --- */
+.pet-instant-tooltip {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 9999;
+  max-width: min(296px, calc(100vw - 12px));
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: var(--tooltip-bg, rgba(13, 18, 30, 0.96));
+  border: 1px solid var(--tooltip-border, rgba(255, 255, 255, 0.16));
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.42);
+  color: var(--text-primary, #f8fafc);
+  font-size: 10.5px;
+  line-height: 1.35;
+  white-space: pre-line;
+  word-break: break-word;
+  pointer-events: none !important;
+  user-select: none;
+  -webkit-user-select: none;
+  opacity: 0;
+  visibility: hidden;
+  transform: translate3d(-9999px, -9999px, 0);
+  will-change: transform, opacity;
+  contain: layout style paint;
+}
+
+.pet-instant-tooltip.is-visible {
+  opacity: 1;
+  visibility: visible;
+}
+
+html[data-theme="light"] .pet-instant-tooltip {
+  background: rgba(255, 255, 255, 0.98);
+  border-color: rgba(15, 23, 42, 0.14);
+  color: #0f172a;
+  box-shadow: 0 8px 22px rgba(15, 23, 42, 0.16);
+}
+
 /* --- P2-A Popover Live Summary, Runway, 1-Click Calibration & Alerts --- */
 .popover-live-summary {
   display: flex;

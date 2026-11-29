@@ -1664,6 +1664,7 @@
   }
 
   function setPopoverOpen(nextOpen) {
+    hidePetTooltip();
     const target = Boolean(nextOpen);
     if (target && edgePeekSide) {
       exitEdgePeek('popover');
@@ -1802,6 +1803,172 @@
     return row;
   }
 
+  function setPetTip(el, text) {
+    if (!el) return;
+    if (el.hasAttribute?.('title')) el.removeAttribute('title');
+    const cleaned = String(text || '').trim();
+    if (!cleaned) {
+      if (el.dataset) delete el.dataset.ptip;
+      if (activePetTipTarget === el) hidePetTooltip();
+      return;
+    }
+    el.dataset.ptip = cleaned;
+    if (petTipVisible && activePetTipTarget === el && petTipEl && petTipEl.textContent !== cleaned) {
+      petTipEl.textContent = cleaned;
+      positionPetTooltip(lastPetTipX, lastPetTipY);
+    }
+  }
+
+  let petTipEl = null;
+  let petTipVisible = false;
+  let activePetTipTarget = null;
+  let lastPetTipX = 120;
+  let lastPetTipY = 80;
+  let petTipW = 160;
+  let petTipH = 32;
+  let petTipRoBound = false;
+  let lastNativePetPtrMs = 0;
+  let lastPetSynthTarget = null;
+
+  function ensurePetTooltipEl() {
+    if (petTipEl && document.body.contains(petTipEl)) return petTipEl;
+    petTipEl = document.getElementById('petTooltip');
+    if (!petTipEl) {
+      petTipEl = document.createElement('div');
+      petTipEl.id = 'petTooltip';
+      petTipEl.className = 'pet-instant-tooltip';
+      petTipEl.setAttribute('role', 'tooltip');
+      petTipEl.setAttribute('aria-hidden', 'true');
+      document.body.appendChild(petTipEl);
+    }
+    if (!petTipRoBound && typeof ResizeObserver === 'function') {
+      petTipRoBound = true;
+      const ro = new ResizeObserver((entries) => {
+        for (const entry of entries) {
+          const w = entry.borderBoxSize?.[0]?.inlineSize || (entry.contentRect.width + 16);
+          const h = entry.borderBoxSize?.[0]?.blockSize || (entry.contentRect.height + 10);
+          if (w > 16 && h > 10) {
+            const changed = Math.abs(w - petTipW) > 1.5 || Math.abs(h - petTipH) > 1.5;
+            petTipW = w;
+            petTipH = h;
+            if (changed && petTipVisible) positionPetTooltip(lastPetTipX, lastPetTipY);
+          }
+        }
+      });
+      ro.observe(petTipEl);
+    }
+    return petTipEl;
+  }
+
+  function positionPetTooltip(cx, cy) {
+    if (!petTipEl) return;
+    const pad = 6;
+    const vw = window.innerWidth || 340;
+    const vh = window.innerHeight || 250;
+    const tw = Math.min(petTipW || 160, Math.max(80, vw - pad * 2));
+    const th = petTipH || 30;
+    let left = Math.max(pad, Math.min(Math.max(pad, vw - tw - pad), cx - tw / 2));
+    let top = cy - th - 10;
+    if (top < pad) {
+      top = Math.min(Math.max(pad, vh - th - pad), cy + 14);
+    }
+    petTipEl.style.transform = `translate3d(${Math.round(left)}px, ${Math.round(top)}px, 0)`;
+  }
+
+  function showPetTooltipFor(target, ev) {
+    const raw = target?.dataset?.ptip;
+    if (!raw || edgePeekSide || isDraggingNative) {
+      hidePetTooltip();
+      return;
+    }
+    const tip = ensurePetTooltipEl();
+    if (ev && Number.isFinite(ev.clientX)) {
+      lastPetTipX = ev.clientX;
+      lastPetTipY = ev.clientY;
+    }
+    activePetTipTarget = target;
+    if (tip.textContent !== raw) {
+      tip.textContent = raw;
+      const chars = raw.length;
+      petTipW = Math.max(92, Math.min(288, Math.round(Math.min(chars, 32) * 7.8 + 18)));
+      petTipH = chars > 34 ? 46 : 26;
+    }
+    petTipVisible = true;
+    tip.classList.add('is-visible');
+    tip.setAttribute('aria-hidden', 'false');
+    positionPetTooltip(lastPetTipX, lastPetTipY);
+  }
+
+  function hidePetTooltip() {
+    activePetTipTarget = null;
+    if (!petTipEl || !petTipVisible) return;
+    petTipVisible = false;
+    petTipEl.classList.remove('is-visible');
+    petTipEl.setAttribute('aria-hidden', 'true');
+  }
+
+  document.addEventListener('pointerover', (ev) => {
+    if (ev.isTrusted) lastNativePetPtrMs = performance.now();
+    const t = ev.target?.closest?.('[data-ptip]');
+    if (!t) return;
+    showPetTooltipFor(t, ev);
+  }, { passive: true });
+
+  document.addEventListener('pointermove', (ev) => {
+    if (ev.isTrusted) lastNativePetPtrMs = performance.now();
+    if (!activePetTipTarget) {
+      if (!petTipVisible) {
+        const t = ev.target?.closest?.('[data-ptip]');
+        if (t) showPetTooltipFor(t, ev);
+      }
+      return;
+    }
+    if (!activePetTipTarget.isConnected) {
+      hidePetTooltip();
+      return;
+    }
+    lastPetTipX = ev.clientX;
+    lastPetTipY = ev.clientY;
+    positionPetTooltip(lastPetTipX, lastPetTipY);
+  }, { passive: true });
+
+  document.addEventListener('pointerout', (ev) => {
+    if (!activePetTipTarget) return;
+    const rel = ev.relatedTarget;
+    if (rel && activePetTipTarget.contains(rel)) return;
+    const next = rel?.closest?.('[data-ptip]');
+    if (next !== activePetTipTarget && !next) hidePetTooltip();
+  }, { passive: true });
+
+  document.addEventListener('pointerdown', () => {
+    if (petTipVisible) hidePetTooltip();
+  }, { passive: true });
+
+  window.__agyDispatchInactiveHover = (nx, ny, phase) => {
+    if (phase === 'leave') {
+      lastPetSynthTarget = null;
+      hidePetTooltip();
+      return;
+    }
+    if (performance.now() - lastNativePetPtrMs < 28) return;
+    const vw = window.innerWidth || 340;
+    const vh = window.innerHeight || 250;
+    const cx = Math.max(1, Math.min(vw - 1, Number(nx || 0) * vw));
+    const cy = Math.max(1, Math.min(vh - 1, Number(ny || 0) * vh));
+    const el = document.elementFromPoint(cx, cy);
+    if (!el) return;
+    const tipTarget = el.closest?.('[data-ptip]') || null;
+    if (tipTarget !== lastPetSynthTarget) {
+      lastPetSynthTarget = tipTarget;
+      if (tipTarget) showPetTooltipFor(tipTarget, { clientX: cx, clientY: cy });
+      else hidePetTooltip();
+    } else if (tipTarget && petTipVisible) {
+      lastPetTipX = cx;
+      lastPetTipY = cy;
+      positionPetTooltip(cx, cy);
+    }
+  };
+
   function renderPools(pools) {
     const list = Array.isArray(pools) ? pools : [];
     els.popoverPools.textContent = '';
@@ -1827,19 +1994,19 @@
         const estBadge = document.createElement('span');
         estBadge.className = 'pool-status-badge';
         estBadge.textContent = pool.trustMeta?.labelZh || `本地估算 ±1~2% (${tier})`;
-        if (pMeta.tooltip) estBadge.title = pMeta.tooltip;
+        if (pMeta.tooltip) setPetTip(estBadge, pMeta.tooltip);
         headRow.appendChild(estBadge);
       } else if (pool.sourceMode === 'snapshot') {
         const snapBadge = document.createElement('span');
         snapBadge.className = 'pool-status-badge snapshot';
         snapBadge.textContent = '快照';
-        if (pMeta.tooltip) snapBadge.title = pMeta.tooltip;
+        if (pMeta.tooltip) setPetTip(snapBadge, pMeta.tooltip);
         headRow.appendChild(snapBadge);
       } else if (pool.fiveHour?.stale || pool.weekly?.stale) {
         const stale = document.createElement('span');
         stale.className = 'stale-badge';
         stale.textContent = '建议更新校准';
-        if (pMeta.tooltip) stale.title = pMeta.tooltip;
+        if (pMeta.tooltip) setPetTip(stale, pMeta.tooltip);
         headRow.appendChild(stale);
       } else {
         const calBadge = document.createElement('span');
@@ -1847,7 +2014,7 @@
         calBadge.textContent = pMeta.isPassiveSwarm
           ? 'Swarm 对齐'
           : (pMeta.isLearned ? '已校准 · WLS' : '已校准');
-        if (pMeta.tooltip) calBadge.title = pMeta.tooltip;
+        if (pMeta.tooltip) setPetTip(calBadge, pMeta.tooltip);
         headRow.appendChild(calBadge);
       }
 
@@ -1857,7 +2024,7 @@
       sub.textContent = pMeta.shortSubParts.length > 0
         ? (baseSub ? `${baseSub} · ${pMeta.shortSubParts.join(' · ')}` : pMeta.shortSubParts.join(' · '))
         : baseSub;
-      if (pMeta.tooltip) sub.title = pMeta.tooltip;
+      if (pMeta.tooltip) setPetTip(sub, pMeta.tooltip);
       section.append(headRow, sub);
 
       section.append(createQuotaRow('5h', pool.fiveHour, isUsage), createQuotaRow('周', pool.weekly, isUsage));
@@ -1878,7 +2045,10 @@
       ? `本地估算 (${activeTier})`
       : (activeMeta.isPassiveSwarm ? 'Swarm 对齐' : (MODE_LABELS[mode] || '已校准'));
     els.popoverModeBadge.className = `mode-badge mode-${mode}`;
-    els.popoverModeBadge.title = activeMeta.tooltip || '';
+    setPetTip(els.popoverModeBadge, activeMeta.tooltip || '');
+    if (!activePetTipTarget || !activePetTipTarget.isConnected) {
+      hidePetTooltip();
+    }
     if (popoverOpen) measureAndReportLayout(false);
   }
 
@@ -1912,12 +2082,13 @@
       const acctLabel = typeof accountMeta?.label === 'string' ? accountMeta.label.trim() : '';
       if (acctLabel) {
         accountBadge.textContent = acctLabel;
-        accountBadge.title = accountMeta?.switchedAt
+        setPetTip(accountBadge, accountMeta?.switchedAt
           ? `当前账号：${acctLabel}（切换于 ${accountMeta.switchedAt}）`
-          : `当前账号：${acctLabel}`;
+          : `当前账号：${acctLabel}`);
         accountBadge.classList.remove('hidden');
       } else {
         accountBadge.textContent = '';
+        setPetTip(accountBadge, '');
         accountBadge.classList.add('hidden');
       }
     }
@@ -1935,12 +2106,12 @@
       const textEl = els.accountSwitchBanner.querySelector('.account-switch-text') || els.accountSwitchBanner;
       if (needsAccountCal) {
         textEl.textContent = '检测到账号切换，请确认档位并截屏 View Usage 对齐';
-        els.accountSwitchBanner.title = accountMeta?.label
+        setPetTip(els.accountSwitchBanner, accountMeta?.label
           ? `已切换至 ${accountMeta.label}，请确认档位并截屏 View Usage 对齐`
-          : '检测到账号切换，请确认档位并截屏 View Usage 对齐';
+          : '检测到账号切换，请确认档位并截屏 View Usage 对齐');
       } else {
         textEl.textContent = '疑似已切换账号或已重置';
-        els.accountSwitchBanner.title = '';
+        setPetTip(els.accountSwitchBanner, '');
       }
     }
     if (els.switchAccountResetBtn) {
@@ -2041,7 +2212,16 @@
     els.pill7dDot.className = `pill-dot${statusTier(dispPill7) ? ` ${statusTier(dispPill7)}` : ''}`;
     if (els.quotaPill) {
       const pillMeta = buildPoolPrecisionMeta(activePool, state);
-      els.quotaPill.title = pillMeta.tooltip ? `${poolLabel} · ${pillMeta.tooltip}` : '';
+      const dualSummary = pools.map((p) => {
+        const isCl = normalizePoolId(p.id) === 'claudeGpt';
+        const nm = isCl ? 'Claude+GPT' : 'Gemini';
+        const pfx = (p.sourceMode === 'calibrated' || p.sourceMode === 'snapshot') ? '' : '~';
+        const r5 = p.fiveHour?.remainingPct ?? p.fiveHour?.estimatedRemainingPct;
+        const r7 = p.weekly?.remainingPct ?? p.weekly?.estimatedRemainingPct;
+        return `${nm}: 5h ${r5 != null ? `${pfx}${Number(r5).toFixed(1)}%` : '--'} · 周 ${r7 != null ? `${pfx}${Number(r7).toFixed(1)}%` : '--'}`;
+      }).join('\n');
+      const tipBody = [dualSummary, pillMeta.tooltip || '点击展开详情 · 拖拽移动'].filter(Boolean).join('\n');
+      setPetTip(els.quotaPill, popoverOpen ? '点击收起额度面板' : tipBody);
     }
     if (els.pillSyncHint) {
       const needsSync = Boolean(
@@ -2064,9 +2244,9 @@
         } else if (hrs != null) {
           reason = `距上次对齐已 ${hrs}h`;
         }
-        els.pillSyncHint.title = needsAccountCal
+        setPetTip(els.pillSyncHint, needsAccountCal
           ? reason
-          : `${reason} · 截屏或复制官方 View Usage 可自动对齐`;
+          : `${reason} · 截屏或复制官方 View Usage 可自动对齐`);
       }
     }
 
@@ -2075,7 +2255,7 @@
       const today = state.today || {};
       const tps = Number(state.live?.tokPerSec ?? state.pet?.tokPerSec ?? 0);
       els.popoverWorkspaceLabel.textContent = wsName;
-      els.popoverWorkspaceLabel.title = wsName;
+      setPetTip(els.popoverWorkspaceLabel, wsName);
       els.popoverTodayLabel.textContent = `${formatUsd(today.costUsd)} · ${formatTokensShort(today.totalTokens)}`;
       if (tps > 0 && (state.live?.isActive || ['thinking', 'working', 'tool', 'swarm', 'high_burn'].includes(state.pet?.mood))) {
         els.popoverTpsLabel.textContent = `${Math.round(tps)} tok/s`;
@@ -2569,7 +2749,11 @@
     }, sec * 1000);
   }
 
-  function noteUserInteraction() {
+  let lastActivityBridgeMs = 0;
+  function noteUserInteraction({ throttled = false } = {}) {
+    const now = performance.now();
+    if (throttled && now - lastActivityBridgeMs < 1000) return;
+    lastActivityBridgeMs = now;
     resetIdlePeekTimer();
     postBridge({ action: 'petActivity' });
   }
@@ -3419,7 +3603,7 @@
       return;
     }
 
-    noteUserInteraction();
+    noteUserInteraction({ throttled: true });
 
     const rect = els.petStage.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;

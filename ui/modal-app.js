@@ -152,6 +152,26 @@
     return `${mb.toFixed(2)} MB`;
   }
 
+  function setTip(el, spec) {
+    if (!el) return;
+    if (window.AgyCharts?.setElementTooltip) {
+      window.AgyCharts.setElementTooltip(el, spec);
+      return;
+    }
+    if (el.hasAttribute?.('title')) el.removeAttribute('title');
+    if (!spec) {
+      if (el.dataset) delete el.dataset.gtip;
+      delete el.__gtip;
+      return;
+    }
+    if (typeof spec === 'string') {
+      el.dataset.gtip = spec;
+    } else {
+      el.__gtip = spec;
+      el.dataset.gtipRich = '1';
+    }
+  }
+
   function formatHHmm(ts) {
     if (!ts) return '--:--';
     const d = new Date(ts);
@@ -446,10 +466,11 @@
       if (!badge) continue;
       if (label) {
         badge.textContent = label;
-        badge.title = tooltip;
+        setTip(badge, tooltip);
         badge.classList.remove('hidden');
       } else {
         badge.textContent = '';
+        setTip(badge, null);
         badge.classList.add('hidden');
       }
     }
@@ -763,8 +784,13 @@
   let activeFetchController = null;
   let activeFetchIndicatorTimer = null;
   const lastTabRenderSig = { live: '', analytics: '', steps: '', settings: '' };
+  let lastAdaptiveTrendSig = '';
+  let lastDonutsSig = '';
   let lastMonthlyChartSig = '';
   let lastHeatmap8wSig = '';
+  let lastRankingSig = '';
+  let lastBehaviorSig = '';
+  let lastSessionsWallSig = '';
   let sseDebounce = null;
   let resetRefreshTimer = null;
   let pasteParseTimer = null;
@@ -875,7 +901,7 @@
     if (els.privacyBlurBtn) {
       els.privacyBlurBtn.classList.toggle('active', on);
       els.privacyBlurBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
-      els.privacyBlurBtn.title = on ? '关闭隐私打码模式' : '开启隐私打码模式（隐藏费用/路径/标题）';
+      setTip(els.privacyBlurBtn, on ? '关闭隐私打码模式' : '开启隐私打码模式（隐藏费用/路径/标题）');
     }
     if (els.settingsPrivacyBlurToggle) {
       els.settingsPrivacyBlurToggle.checked = on;
@@ -952,6 +978,8 @@
     if (!Number.isFinite(width) || width < 180) return;
     if (lastChartRenderWidth > 0 && Math.abs(width - lastChartRenderWidth) < 24) return;
     lastChartRenderWidth = width;
+    lastAdaptiveTrendSig = '';
+    lastMonthlyChartSig = '';
     clearTimeout(chartResizeTimer);
     chartResizeTimer = setTimeout(() => {
       if (uiState.sessionDrillId && lastSessionData) {
@@ -1416,20 +1444,30 @@
       }
     }
 
-    // Build rich dual-pool tooltip showing BOTH Gemini & Claude/GPT 5H/7D!
+    // Build rich dual-pool instant tooltip showing BOTH Gemini & Claude/GPT 5H/7D!
     if (els.liveStatusPill && pools.length) {
-      const tipLines = pools.map((p) => {
-        const name = p.id === 'claudeGpt' || p.id === 'claude_gpt' ? 'Claude+GPT' : 'Gemini';
+      const tipRows = pools.map((p) => {
+        const isCl = p.id === 'claudeGpt' || p.id === 'claude_gpt';
+        const name = isCl ? 'Claude+GPT' : 'Gemini';
         const isCal = p.sourceMode === 'calibrated' || p.sourceMode === 'snapshot';
         const pfx = isCal ? '' : '~';
         const r5 = p.fiveHour?.remainingPct ?? p.fiveHour?.estimatedRemainingPct;
         const r7 = p.weekly?.remainingPct ?? p.weekly?.estimatedRemainingPct;
-        const s5 = r5 != null ? `${pfx}${Math.round(Number(r5))}%` : '--';
-        const s7 = r7 != null ? `${pfx}${Math.round(Number(r7))}%` : '--';
-        const star = activePool && p.id === activePool.id ? '★ ' : '';
-        return `${star}${name}: 5H ${s5} · 7D ${s7}`;
+        const s5 = r5 != null ? `${pfx}${Number(r5).toFixed(1)}%` : '--';
+        const s7 = r7 != null ? `${pfx}${Number(r7).toFixed(1)}%` : '--';
+        const star = activePool && p.id === activePool.id ? ' ★' : '';
+        return {
+          color: isCl ? '#a855f7' : '#3b82f6',
+          label: `${name}${star}`,
+          value: `5h ${s5} · 周 ${s7}`,
+        };
       });
-      els.liveStatusPill.title = tipLines.join('\n');
+      setTip(els.liveStatusPill, {
+        key: `topPill:${tipRows.map((r) => `${r.label}=${r.value}`).join('|')}`,
+        title: '双模型池剩余估算',
+        badge: data?.live?.isActive ? '活跃输出中' : '实时跟踪',
+        rows: tipRows,
+      });
     }
 
     const isActive = Boolean(data?.live?.isActive);
@@ -1491,10 +1529,32 @@
 
     const isLivePing = Boolean(live.isActive);
     if (window.AgyCharts?.renderSparkline) {
-      window.AgyCharts.renderSparkline(els.sparkTps, sparks.tokPerSec || [], { color: '#38bdf8', ping: isLivePing });
-      window.AgyCharts.renderSparkline(els.sparkTtft, sparks.ttftSec || [], { color: '#f59e0b', ping: isLivePing });
-      window.AgyCharts.renderSparkline(els.sparkCost, sparks.costUsd || [], { color: '#10b981', ping: isLivePing });
-      window.AgyCharts.renderSparkline(els.sparkTokens, sparks.tokens || [], { color: '#8b5cf6', ping: isLivePing });
+      window.AgyCharts.renderSparkline(els.sparkTps, sparks.tokPerSec || [], {
+        color: '#38bdf8',
+        ping: isLivePing,
+        label: '实时吞吐 (tok/s)',
+        formatValue: (v) => `${Number(v || 0).toFixed(1)} tok/s`,
+      });
+      window.AgyCharts.renderSparkline(els.sparkTtft, sparks.ttftSec || [], {
+        color: '#f59e0b',
+        ping: isLivePing,
+        label: '首字延迟 (TTFT)',
+        formatValue: (v) => `${Number(v || 0).toFixed(2)}s`,
+      });
+      window.AgyCharts.renderSparkline(els.sparkCost, sparks.costUsd || [], {
+        color: '#10b981',
+        ping: isLivePing,
+        label: '单轮参考费用',
+        sensitive: true,
+        formatValue: (v) => formatUsd(v),
+      });
+      window.AgyCharts.renderSparkline(els.sparkTokens, sparks.tokens || [], {
+        color: '#8b5cf6',
+        ping: isLivePing,
+        label: '单轮 Token 用量',
+        sensitive: true,
+        formatValue: (v) => formatTokens(v),
+      });
     }
 
     // 2. Context Window Bar (Fixed 5-Slot DOM updated in-place!)
@@ -1600,7 +1660,7 @@
         const hasEstBar = (pool.fiveHour?.estimatedRemainingPct != null || pool.weekly?.estimatedRemainingPct != null);
         badge.textContent = hasEstBar ? '本地估算' : '本地实耗';
       }
-      if (pMeta.tooltip) badge.title = pMeta.tooltip;
+      if (pMeta.tooltip) setTip(badge, pMeta.tooltip);
       head.append(titleWrap, badge);
       card.appendChild(head);
 
@@ -1608,7 +1668,7 @@
         const metaSub = document.createElement('div');
         metaSub.className = 'pool-models-sub';
         metaSub.textContent = pMeta.subtitleText;
-        if (pMeta.tooltip) metaSub.title = pMeta.tooltip;
+        if (pMeta.tooltip) setTip(metaSub, pMeta.tooltip);
         card.appendChild(metaSub);
       }
 
@@ -1739,7 +1799,6 @@
         ? `${node.agentName} · ${node.title || ''}`
         : (node.title || node.conversationId || node.id || '未命名代理');
       title.textContent = displayName;
-      title.title = displayName;
 
       if (node.isSubagent || depth > 0) {
         const tag = document.createElement('span');
@@ -1785,6 +1844,17 @@
         row.classList.add('clickable');
         row.addEventListener('click', () => openSessionDrill(navId));
       }
+
+      setTip(row, {
+        key: `tree:${navId || displayName}:${node.tokens || node.totalTokens || 0}:${node.isActive ? 1 : 0}`,
+        title: displayName,
+        badge: navId ? '点击查看详情' : (node.isActive ? '运行中' : ''),
+        rows: [
+          ...(mdlLabel ? [{ color: '#6366f1', label: '模型', value: String(mdlLabel).replace(/^models\//, '') }] : []),
+          { color: '#3b82f6', label: '累计 Token', value: formatTokens(node.tokens || node.totalTokens || 0), sensitive: true },
+          { color: '#10b981', label: '参考费用', value: formatUsd(node.costUsd || 0), sensitive: true },
+        ],
+      });
 
       row.append(left, right);
       item.appendChild(row);
@@ -1834,9 +1904,9 @@
     if (els.rangeSpanBadge) {
       const spanText = formatRangeSpanText(data?.dateRange);
       els.rangeSpanBadge.textContent = spanText;
-      els.rangeSpanBadge.title = data?.dateRange?.start && data?.dateRange?.end
+      setTip(els.rangeSpanBadge, data?.dateRange?.start && data?.dateRange?.end
         ? `统计区间：${data.dateRange.start} ~ ${data.dateRange.end}`
-        : '';
+        : null);
       els.rangeSpanBadge.classList.toggle('hidden', !spanText);
     }
 
@@ -1870,10 +1940,14 @@
             btn.className = 'mini-seg-btn';
             btn.dataset.source = s.id;
             btn.textContent = s.label || s.id.toUpperCase();
-            btn.title = `${s.label || s.id}: ${s.calls || 0} 次调用`;
             els.clientSourceSeg.appendChild(btn);
           }
           bindClientSourceButtons();
+        }
+        const srcMap = new Map(srcs.map((s) => [s.id, s]));
+        for (const b of els.clientSourceSeg.querySelectorAll('button[data-source]')) {
+          const s = srcMap.get(b.dataset.source);
+          if (s) setTip(b, `${s.label || s.id}：${s.calls || 0} 次调用`);
         }
       }
       for (const b of els.clientSourceSeg.querySelectorAll('button')) {
@@ -1934,30 +2008,35 @@
     }
   }
 
-  function renderDonutRows(container, segments, onRowClick = null) {
-    if (!container) return;
+  function navigateDonutSegment(seg, onRowClick = null) {
+    if (!seg) return;
+    if (seg.model) {
+      uiState.stepModel = seg.model;
+      switchTab('steps');
+      switchStepsSub('list');
+      loadAnalytics({ preserveScroll: true });
+    } else if (typeof onRowClick === 'function') {
+      onRowClick(seg);
+    }
+  }
+
+  function renderDonutRows(container, segments, { onRowClick = null, donutHost = null, valueLabel = '数值明细', centerSub = '' } = {}) {
+    if (!container) return [];
     container.textContent = '';
     if (!segments.length) {
       const empty = document.createElement('div');
       empty.className = 'rank-empty';
       empty.textContent = '暂无统计数据';
       container.appendChild(empty);
-      return;
+      return [];
     }
-    for (const seg of segments) {
+    const rowEls = [];
+    segments.forEach((seg, idx) => {
       const row = document.createElement('div');
       const clickable = Boolean(seg.model || onRowClick);
       row.className = `donut-row${clickable ? ' clickable' : ''}`;
       if (clickable) {
-        row.addEventListener('click', () => {
-          if (seg.model) {
-            uiState.stepModel = seg.model;
-            switchTab('steps');
-            switchStepsSub('list');
-          } else if (onRowClick) {
-            onRowClick(seg);
-          }
-        });
+        row.addEventListener('click', () => navigateDonutSegment(seg, onRowClick));
       }
 
       const left = document.createElement('div');
@@ -1971,7 +2050,6 @@
       const lbl = document.createElement('div');
       lbl.className = 'donut-row-label';
       lbl.textContent = seg.label;
-      lbl.title = seg.label;
       const sub = document.createElement('div');
       sub.className = `donut-row-sub${seg.sensitive ? ' gp-sensitive' : ''}`;
       sub.textContent = seg.subText || '';
@@ -1982,18 +2060,54 @@
       pct.className = 'donut-row-pct';
       pct.textContent = `${Number(seg.pct || 0).toFixed(1)}%`;
 
+      setTip(row, {
+        key: `drow:${centerSub}:${idx}:${seg.label}:${seg.value}`,
+        title: seg.label,
+        badge: clickable ? '点击筛选明细' : centerSub,
+        rows: [
+          { color: seg.color || '#3b82f6', label: valueLabel, value: seg.subText || formatTokens(seg.value), sensitive: Boolean(seg.sensitive) },
+          { color: '#64748b', label: '区间占比', value: `${Number(seg.pct || 0).toFixed(1)}%` },
+        ],
+      });
+
+      row.addEventListener('pointerenter', () => {
+        donutHost?.__setDonutHoverIdx?.(idx);
+      }, { passive: true });
+      row.addEventListener('pointerleave', () => {
+        donutHost?.__setDonutHoverIdx?.(-1);
+      }, { passive: true });
+
       row.append(left, pct);
+      rowEls.push(row);
       container.appendChild(row);
-    }
+    });
+    return rowEls;
   }
 
-  function renderTokenAndTimingDonuts(data) {
+  function renderTokenAndTimingDonuts(data, force = false) {
     const charts = window.AgyCharts;
     if (!charts?.renderDonut) return;
     const ins = data?.insights || {};
     const kpi = data?.kpi || {};
     const tc = ins.tokenComposition || {};
     const timing = ins.timing || {};
+
+    const donutsSig = [
+      document.documentElement.getAttribute('data-theme') || '',
+      uiState.tokenMode,
+      kpi.totalTokens || 0,
+      tc.contextTotal || 0,
+      (data?.models || []).length,
+      timing.activeTimeSec ?? timing.activeDurationSec ?? 0,
+      timing.ttftSec || 0,
+      timing.streamingSec || 0,
+      timing.toolTimeSec || 0,
+      timing.decodeTps || 0,
+    ].join('|');
+    if (!force && donutsSig === lastDonutsSig && els.tokenDonut?.childElementCount > 0 && els.timingDonut?.childElementCount > 0) {
+      return;
+    }
+    lastDonutsSig = donutsSig;
 
     // M2: Token Statistics Donut
     let tokenSegs = [];
@@ -2060,14 +2174,26 @@
         b.classList.toggle('active', b.dataset.tmode === uiState.tokenMode);
       }
     }
+    let tokenRowEls = [];
     charts.renderDonut(els.tokenDonut, {
       size: 92,
       stroke: 10,
       centerMain: tokenCenter,
       centerSub: tokenSubLabel,
+      valueLabel: 'Token 用量',
       segments: tokenSegs,
+      onHoverSegment: (idx) => {
+        tokenRowEls.forEach((r, i) => r.classList.toggle('is-hovered', i === idx));
+      },
+      onSegmentClick: (seg) => {
+        if (seg?.model) navigateDonutSegment(seg);
+      },
     });
-    renderDonutRows(els.tokenBreakdown, tokenSegs);
+    tokenRowEls = renderDonutRows(els.tokenBreakdown, tokenSegs, {
+      donutHost: els.tokenDonut,
+      valueLabel: 'Token 用量',
+      centerSub: tokenSubLabel,
+    });
 
     // M3: Timing Statistics Donut
     const actSec = Number(timing.activeTimeSec ?? timing.activeDurationSec ?? 0);
@@ -2102,17 +2228,26 @@
         pct: sumSec > 0 ? (toolSec / sumSec) * 100 : 0,
       },
     ];
+    let timingRowEls = [];
     charts.renderDonut(els.timingDonut, {
       size: 92,
       stroke: 10,
       centerMain: formatDuration(actSec),
       centerSub: '活跃时长',
+      valueLabel: '累计耗时',
       segments: timingSegs,
+      onHoverSegment: (idx) => {
+        timingRowEls.forEach((r, i) => r.classList.toggle('is-hovered', i === idx));
+      },
     });
-    renderDonutRows(els.timingBreakdown, timingSegs);
+    timingRowEls = renderDonutRows(els.timingBreakdown, timingSegs, {
+      donutHost: els.timingDonut,
+      valueLabel: '累计耗时',
+      centerSub: '活跃时长',
+    });
   }
 
-  function renderBehaviorInsightsCard(data) {
+  function renderBehaviorInsightsCard(data, force = false) {
     const ins = data?.insights || {};
     const tab = uiState.behaviorTab;
     const cfgMap = {
@@ -2122,6 +2257,12 @@
     };
     const cfg = cfgMap[tab] || cfgMap.skills;
     const totalCount = cfg.items.reduce((acc, it) => acc + Number(it.count || 0), 0);
+
+    const bSig = `${tab}|${uiState.behaviorSort}|${uiState.behaviorSearch}|${uiState[cfg.stateKey] || ''}|${cfg.items.length}|${totalCount}`;
+    if (!force && bSig === lastBehaviorSig && els.behaviorRankList?.childElementCount > 0) {
+      return;
+    }
+    lastBehaviorSig = bSig;
 
     if (els.behaviorCountSub) {
       els.behaviorCountSub.textContent = `${cfg.items.length} ${cfg.unit} · ${totalCount} ${cfg.verb}`;
@@ -2149,10 +2290,17 @@
     });
   }
 
-  function renderWorkspaceSessionsWall(data) {
+  function renderWorkspaceSessionsWall(data, force = false) {
     const ins = data?.insights || {};
     const workspaces = Array.isArray(ins.workspaces) ? ins.workspaces : [];
     const allCards = Array.isArray(ins.sessionCards) ? ins.sessionCards : [];
+
+    const firstCard = allCards[0] || null;
+    const swSig = `${uiState.workspace}|${uiState.sessionSort}|${uiState.sessionSearch}|${workspaces.length}|${allCards.length}|${firstCard?.conversationId || ''}:${firstCard?.totalTokens || 0}`;
+    if (!force && swSig === lastSessionsWallSig && els.sessionsCardsGrid?.childElementCount > 0) {
+      return;
+    }
+    lastSessionsWallSig = swSig;
 
     // Workspace filter pills
     if (els.workspacePills) {
@@ -2172,7 +2320,7 @@
         btn.type = 'button';
         btn.className = `ws-pill gp-sensitive${uiState.workspace === ws.name ? ' active' : ''}`;
         btn.textContent = `${ws.name} ${ws.count}`;
-        btn.title = `${ws.name} (${ws.count} 会话)`;
+        setTip(btn, `${ws.name}（${ws.count} 个会话）`);
         btn.addEventListener('click', () => {
           uiState.workspace = uiState.workspace === ws.name ? '' : ws.name;
           loadAnalytics({ preserveScroll: true });
@@ -2218,15 +2366,17 @@
       const card = document.createElement('button');
       card.type = 'button';
       card.className = 'session-card';
-      card.title = '点击查看会话详情、上下文构成与调用时间线';
       card.addEventListener('click', () => openSessionDrill(c.drillConversationId || c.conversationId));
+
+      const fullTitle = c.title || c.conversationId || '未命名会话';
+      const wsName = c.workspace || 'default-workspace';
+      const pct = clamp(c.contextPct || 0, 0, 100, 0);
 
       const head = document.createElement('div');
       head.className = 'session-card-head';
       const title = document.createElement('div');
       title.className = 'session-card-title gp-sensitive';
-      title.textContent = c.title || c.conversationId || '未命名会话';
-      title.title = title.textContent;
+      title.textContent = fullTitle;
       const timeBox = document.createElement('div');
       timeBox.className = 'session-card-time tabular';
       timeBox.textContent = c.lastActiveRel || c.lastActiveDate || '';
@@ -2236,18 +2386,15 @@
       badges.className = 'session-card-badges';
       const wsTag = document.createElement('span');
       wsTag.className = 'ws-badge gp-sensitive';
-      wsTag.textContent = c.workspace || 'default-workspace';
-      wsTag.title = wsTag.textContent;
+      wsTag.textContent = wsName;
       badges.appendChild(wsTag);
       if (c.primaryModelDisplay) {
         const mdlTag = document.createElement('span');
         mdlTag.className = 'ws-badge';
         mdlTag.textContent = c.primaryModelDisplay;
-        mdlTag.title = c.primaryModelDisplay;
         badges.appendChild(mdlTag);
       }
 
-      const pct = clamp(c.contextPct || 0, 0, 100, 0);
       const barColor = pct >= 85 ? 'var(--rose)' : pct >= 60 ? 'var(--amber)' : '#14b8a6';
       const ctxRow = document.createElement('div');
       ctxRow.className = 'session-card-ctx-bar';
@@ -2273,16 +2420,44 @@
       mRight.textContent = formatUsd(c.estimatedCostUsd || 0);
       metrics.append(mLeft, mRight);
 
+      setTip(card, {
+        key: `scard:${c.conversationId || fullTitle}:${c.totalTokens || 0}:${pct.toFixed(0)}`,
+        title: fullTitle,
+        badge: '点击钻取详情',
+        rows: [
+          { color: '#6366f1', label: '工作区', value: wsName, sensitive: true },
+          ...(c.primaryModelDisplay ? [{ color: '#8b5cf6', label: '主模型', value: c.primaryModelDisplay }] : []),
+          { color: '#3b82f6', label: '累计消耗', value: `${formatTokens(c.totalTokens || 0)} (${c.turns || 0} 轮)`, sensitive: true },
+          { color: '#10b981', label: '参考费用', value: formatUsd(c.estimatedCostUsd || 0), sensitive: true },
+          { color: '#14b8a6', label: '上下文占用', value: `${pct.toFixed(1)}% (${formatTokens(c.contextUsed || 0)})`, sensitive: true },
+        ],
+      });
+
       card.append(head, badges, ctxRow, metrics);
       els.sessionsCardsGrid.appendChild(card);
     }
   }
 
-  function renderAdaptiveTrendCard(data) {
+  function buildAdaptiveTrendSig(trend) {
+    const buckets = Array.isArray(trend?.buckets) ? trend.buckets : [];
+    const lastB = buckets[buckets.length - 1] || null;
+    const tokSum = buckets.reduce((a, b) => a + Number(b?.totalTokens || 0), 0);
+    const costSum = buckets.reduce((a, b) => a + Number(b?.costUsd || 0), 0);
+    const w = els.adaptiveTrendChart ? Math.round(els.adaptiveTrendChart.clientWidth || 0) : 0;
+    const theme = document.documentElement.getAttribute('data-theme') || '';
+    return `${theme}|${w}|${trend?.mode || ''}|${buckets.length}|${lastB?.date || ''}:${lastB?.hour ?? ''}|${tokSum}|${costSum.toFixed(4)}|${uiState.trendMetric}|${uiState.day}`;
+  }
+
+  function renderAdaptiveTrendCard(data, force = false) {
     const trend = data?.adaptiveTrend || buildFallbackTrend(data);
     const modeTitles = { hourly: '分时消耗趋势', daily: '每日消耗趋势', heatmap: '活跃热力日历' };
     if (els.adaptiveTrendTitle) els.adaptiveTrendTitle.textContent = modeTitles[trend.mode] || '趋势概览';
     if (els.adaptiveTrendSub) els.adaptiveTrendSub.textContent = trend.granularityLabel || '';
+    const sig = buildAdaptiveTrendSig(trend);
+    if (!force && sig === lastAdaptiveTrendSig && els.adaptiveTrendChart?.childElementCount > 0) {
+      return;
+    }
+    lastAdaptiveTrendSig = sig;
     window.AgyCharts?.renderAdaptiveTrend?.(els.adaptiveTrendChart, trend, {
       metric: uiState.trendMetric,
       activeDay: uiState.day,
@@ -2408,9 +2583,25 @@
           els.agentSplitMeta.textContent = `${mainTurns} / ${subTurns} 轮`;
         }
       }
-      els.agentSplitStrip.title = tokSum > 0
-        ? `主代理: ${formatTokens(mainTok)} (${mainTurns} 轮 · ${formatUsd(mainCost)}) | 子代理: ${formatTokens(subTok)} (${subTurns} 轮 · ${formatUsd(subCost)})`
-        : `主代理 ${mainTurns} 轮 · 子代理 ${subTurns} 轮`;
+      setTip(els.agentSplitStrip, {
+        key: `asplit:${mainTok}:${subTok}:${mainTurns}:${subTurns}`,
+        title: '主代理 vs 子代理分流明细',
+        badge: `${turnSum} 轮调用`,
+        rows: [
+          {
+            color: '#3b82f6',
+            label: `主代理 (${mainPct}%)`,
+            value: tokSum > 0 ? `${formatTokens(mainTok)} · ${mainTurns} 轮 · ${formatUsd(mainCost)}` : `${mainTurns} 轮`,
+            sensitive: tokSum > 0,
+          },
+          {
+            color: '#a855f7',
+            label: `子代理 (${subPct}%)`,
+            value: tokSum > 0 ? `${formatTokens(subTok)} · ${subTurns} 轮 · ${formatUsd(subCost)}` : `${subTurns} 轮`,
+            sensitive: tokSum > 0,
+          },
+        ],
+      });
       if (els.agentSplitMainBar && els.agentSplitSubBar) {
         els.agentSplitMainBar.style.width = (tokSum === 0 && turnSum === 0) ? '0%' : `${mainPct}%`;
         els.agentSplitSubBar.style.width = (tokSum === 0 && turnSum === 0) ? '0%' : `${subPct}%`;
@@ -2460,13 +2651,20 @@
     return { mode: 'daily', granularityLabel: '', buckets: [] };
   }
 
-  function renderUnifiedRanking(data) {
+  function renderUnifiedRanking(data, force = false) {
     const host = els.rankingListHost;
     if (!host) return;
-    host.textContent = '';
 
     const dim = uiState.rankDim;
     const metric = uiState.rankMetric;
+    const kpi = data?.kpi || {};
+    const rSig = `${dim}|${metric}|${kpi.totalTokens || 0}|${kpi.totalTurns || 0}|${(data?.models || []).length}|${(data?.projectRankings || []).length}|${(data?.insights?.sessionCards || []).length}`;
+    if (!force && rSig === lastRankingSig && host.childElementCount > 0) {
+      return;
+    }
+    lastRankingSig = rSig;
+    host.textContent = '';
+
     let items = [];
 
     if (dim === 'models') {
@@ -2474,15 +2672,26 @@
       items = models.map((m) => {
         const poolLbl = m.poolName || (m.poolId === 'claudeGpt' ? 'Claude+GPT' : 'Gemini');
         const hitPct = normPct(m.cacheHitRate || 0);
-        const breakdownTip = `${m.modelDisplay || m.model}\n总计 ${formatTokens(m.totalTokens || 0)} = 新输入 ${formatTokens(m.inputTokens || 0)} + 缓存读取 ${formatTokens(m.cacheReadTokens || 0)} (${formatPct1(hitPct)}%) + 输出 ${formatTokens(m.outputTokens || 0)}\n${Number(m.totalTurns ?? m.calls ?? 0)} 轮 · 参考费用 ${formatUsd(m.estimatedCostUsd ?? m.costUsd ?? 0)}`;
+        const turnsCnt = Number(m.totalTurns ?? m.calls ?? 0);
+        const costVal = Number(m.estimatedCostUsd ?? m.costUsd ?? 0);
         return {
           id: m.model,
           label: m.modelDisplay || m.model,
           sub: `${poolLbl} · 缓存 ${formatPct1(hitPct)}%`,
-          tooltip: breakdownTip,
+          tipSpec: {
+            key: `urm:${m.model}:${m.totalTokens || 0}`,
+            title: m.modelDisplay || m.model,
+            badge: '点击筛选明细',
+            rows: [
+              { color: '#3b82f6', label: '总 Token', value: formatTokens(m.totalTokens || 0), sensitive: true },
+              { color: '#6366f1', label: '新输入 / 输出', value: `${formatTokens(m.inputTokens || 0)} / ${formatTokens(m.outputTokens || 0)}`, sensitive: true },
+              { color: '#14b8a6', label: '缓存读取', value: `${formatTokens(m.cacheReadTokens || 0)} (${formatPct1(hitPct)}%)`, sensitive: true },
+              { color: '#10b981', label: '轮次 · 费用', value: `${turnsCnt} 轮 · ${formatUsd(costVal)}`, sensitive: true },
+            ],
+          },
           tokens: Number(m.totalTokens || 0),
-          cost: Number(m.estimatedCostUsd ?? m.costUsd ?? 0),
-          calls: Number(m.totalTurns ?? m.calls ?? 0),
+          cost: costVal,
+          calls: turnsCnt,
           sensitive: false,
           onClick: () => {
             uiState.stepModel = m.model || '';
@@ -2494,31 +2703,67 @@
       });
     } else if (dim === 'projects') {
       const projs = Array.isArray(data?.projectRankings) ? data.projectRankings : [];
-      items = projs.map((p) => ({
-        id: p.workspace,
-        label: p.label || p.workspace || '未归类工作区',
-        sub: `${Number(p.sessions || 0)} 会话 · 缓存 ${formatPct1(p.cacheHitPct || 0)}%`,
-        tokens: Number(p.tokens || p.totalTokens || 0),
-        cost: Number(p.costUsd || p.estimatedCostUsd || 0),
-        calls: Number(p.calls || 0),
-        sensitive: true,
-        onClick: null,
-      }));
+      items = projs.map((p) => {
+        const lbl = p.label || p.workspace || '未归类工作区';
+        const tokVal = Number(p.tokens || p.totalTokens || 0);
+        const costVal = Number(p.costUsd || p.estimatedCostUsd || 0);
+        const callsVal = Number(p.calls || 0);
+        return {
+          id: p.workspace,
+          label: lbl,
+          sub: `${Number(p.sessions || 0)} 会话 · 缓存 ${formatPct1(p.cacheHitPct || 0)}%`,
+          tipSpec: {
+            key: `urp:${lbl}:${tokVal}`,
+            title: lbl,
+            badge: `${Number(p.sessions || 0)} 个会话`,
+            rows: [
+              { color: '#3b82f6', label: '累计 Token', value: formatTokens(tokVal), sensitive: true },
+              { color: '#10b981', label: '参考费用', value: formatUsd(costVal), sensitive: true },
+              { color: '#a855f7', label: '调用轮次', value: `${callsVal} 轮` },
+              { color: '#14b8a6', label: '缓存命中率', value: `${formatPct1(p.cacheHitPct || 0)}%` },
+            ],
+          },
+          tokens: tokVal,
+          cost: costVal,
+          calls: callsVal,
+          sensitive: true,
+          onClick: null,
+        };
+      });
     } else {
       // Prefer full data.insights.sessionCards (contains workspace + primaryModelDisplay!)
       const rawSess = Array.isArray(data?.insights?.sessionCards) && data.insights.sessionCards.length
         ? data.insights.sessionCards
         : (Array.isArray(data?.sessions?.items) ? data.sessions.items : (Array.isArray(data?.sessions) ? data.sessions : []));
-      items = rawSess.map((s) => ({
-        id: s.conversationId || s.id,
-        label: s.title || s.conversationId || '未命名会话',
-        sub: [s.workspace, s.primaryModelDisplay || s.model].filter(Boolean).join(' · '),
-        tokens: Number(s.totalTokens || s.tokens || 0),
-        cost: Number(s.estimatedCostUsd ?? s.costUsd ?? 0),
-        calls: Number(s.turns ?? s.calls ?? 0),
-        sensitive: true,
-        onClick: (s.drillConversationId || s.conversationId) ? () => openSessionDrill(s.drillConversationId || s.conversationId) : null,
-      }));
+      items = rawSess.map((s) => {
+        const lbl = s.title || s.conversationId || '未命名会话';
+        const tokVal = Number(s.totalTokens || s.tokens || 0);
+        const costVal = Number(s.estimatedCostUsd ?? s.costUsd ?? 0);
+        const callsVal = Number(s.turns ?? s.calls ?? 0);
+        const drillId = s.drillConversationId || s.conversationId;
+        return {
+          id: s.conversationId || s.id,
+          label: lbl,
+          sub: [s.workspace, s.primaryModelDisplay || s.model].filter(Boolean).join(' · '),
+          tipSpec: {
+            key: `urs:${drillId || lbl}:${tokVal}`,
+            title: lbl,
+            badge: drillId ? '点击钻取详情' : '',
+            rows: [
+              ...(s.workspace ? [{ color: '#6366f1', label: '工作区', value: s.workspace, sensitive: true }] : []),
+              ...((s.primaryModelDisplay || s.model) ? [{ color: '#8b5cf6', label: '主模型', value: s.primaryModelDisplay || s.model }] : []),
+              { color: '#3b82f6', label: '累计 Token', value: formatTokens(tokVal), sensitive: true },
+              { color: '#10b981', label: '参考费用', value: formatUsd(costVal), sensitive: true },
+              { color: '#a855f7', label: '调用轮次', value: `${callsVal} 轮` },
+            ],
+          },
+          tokens: tokVal,
+          cost: costVal,
+          calls: callsVal,
+          sensitive: true,
+          onClick: drillId ? () => openSessionDrill(drillId) : null,
+        };
+      });
     }
 
     const getVal = (it) => (metric === 'cost' ? it.cost : metric === 'calls' ? it.calls : it.tokens);
@@ -2562,8 +2807,6 @@
       const nameEl = document.createElement('span');
       nameEl.className = `urank-name${it.sensitive ? ' gp-sensitive' : ''}`;
       nameEl.textContent = it.label;
-      nameEl.title = it.tooltip || it.label;
-      if (it.tooltip) row.title = it.tooltip;
       txtWrap.appendChild(nameEl);
       if (it.sub) {
         const subEl = document.createElement('span');
@@ -2594,6 +2837,10 @@
         chev.setAttribute('aria-hidden', 'true');
         right.appendChild(chev);
         row.addEventListener('click', it.onClick);
+      }
+
+      if (it.tipSpec) {
+        setTip(row, it.tipSpec);
       }
 
       row.append(left, right);
@@ -2749,7 +2996,7 @@
       const mName = document.createElement('div');
       mName.className = 'step-model-name';
       mName.textContent = String(step.modelDisplay || step.model || '--').replace(/^models\//, '');
-      mName.title = step.modelDisplay || step.model || '';
+      setTip(mName, step.modelDisplay || step.model || '');
       tdModel.appendChild(mName);
       if (step.convTitle || stepRole.isSub) {
         const cTitle = document.createElement('div');
@@ -2758,7 +3005,7 @@
           ? (step.convTitle ? `${stepRole.label} · ${step.convTitle}` : stepRole.label)
           : step.convTitle;
         cTitle.textContent = subText;
-        cTitle.title = subText;
+        setTip(cTitle, subText);
         tdModel.appendChild(cTitle);
       }
       const inlineTime = document.createElement('div');
@@ -2854,9 +3101,15 @@
       if (p.val <= 0) continue;
       const seg = document.createElement('div');
       seg.className = 'wf-seg';
-      seg.style.width = `${Math.max(4, (p.val / timeSum) * 100).toFixed(1)}%`;
+      const pctVal = (p.val / timeSum) * 100;
+      seg.style.width = `${Math.max(4, pctVal).toFixed(1)}%`;
       seg.style.background = p.color;
-      seg.title = `${p.label}: ${formatDuration(p.val)}`;
+      setTip(seg, {
+        key: `wf:${p.key}:${p.val.toFixed(3)}`,
+        title: p.label === 'TTFT' ? '首字等待 (TTFT)' : p.label === 'Stream' ? '流式输出与思考' : '工具调用执行',
+        badge: `${pctVal.toFixed(1)}%`,
+        rows: [{ color: p.color, label: '阶段耗时', value: formatDuration(p.val) }],
+      });
       wfBar.appendChild(seg);
     }
 
@@ -3131,9 +3384,9 @@
     if (isManual) {
       badge.classList.add('is-manual');
       badge.textContent = '手动覆盖';
-      badge.title = pMeta.freshnessLabel
+      setTip(badge, pMeta.freshnessLabel
         ? `当前已手动锁定预算（${pMeta.freshnessLabel}），取消勾选并恢复估算可重新启用 WLS 自学习`
-        : '当前已手动锁定预算，取消勾选并恢复估算可重新启用 WLS 自学习';
+        : '当前已手动锁定预算，取消勾选并恢复估算可重新启用 WLS 自学习');
     } else if (isLearned) {
       const learnedWin = fiveSrc === 'learned' ? pool.fiveHour : pool.weekly;
       const samples = Number(learnedWin?.wlsSamples ?? 0);
@@ -3150,15 +3403,20 @@
       badge.textContent = parts.join(' · ');
       const b5 = Number(pool.fiveHour?.budgetUsd || 0);
       const b7 = Number(pool.weekly?.budgetUsd || 0);
-      const tipParts = ['quota_v3 贝叶斯 WLS 自学习预算（非手动锁定）'];
-      if (pMeta.freshnessLabel) tipParts.push(`锚点：${pMeta.freshnessLabel}`);
-      if (b5 > 0 || b7 > 0) tipParts.push(`当前有效预算：5h $${Math.round(b5)} / 周 $${Math.round(b7)}`);
-      if (cumDp !== null) tipParts.push(`累计观测降幅：${cumDp.toFixed(1)}%`);
-      badge.title = tipParts.join(' · ');
+      setTip(badge, {
+        key: `wls:${pool.id}:${b5.toFixed(1)}:${b7.toFixed(1)}:${samples}`,
+        title: 'quota_v3 贝叶斯 WLS 自学习预算',
+        badge: pMeta.freshnessLabel || '',
+        rows: [
+          ...(b5 > 0 || b7 > 0 ? [{ color: '#10b981', label: '当前有效预算', value: `5h $${Math.round(b5)} · 周 $${Math.round(b7)}`, sensitive: true }] : []),
+          ...(cumDp !== null ? [{ color: '#3b82f6', label: '累计观测降幅', value: `${cumDp.toFixed(1)}%` }] : []),
+          ...(rmse !== null ? [{ color: '#a855f7', label: '拟合残差 RMSE', value: `${rmse.toFixed(2)}%` }] : []),
+        ],
+      });
     } else {
       badge.classList.add('is-preset');
       badge.textContent = pMeta.freshnessLabel ? `档位预设 · ${pMeta.freshnessLabel}` : '档位预设';
-      badge.title = '使用当前套餐档位的 quota_v3 默认预算（模型家族 + 0.5x 缓存读 + 推理档位加权），累积观测 >= 6% 后自动启用 WLS 自学习';
+      setTip(badge, '使用当前套餐档位的 quota_v3 默认预算（模型家族 + 0.5x 缓存读 + 推理档位加权），累积观测 >= 6% 后自动启用 WLS 自学习');
     }
   }
 
@@ -3343,9 +3601,15 @@
       if (c.bytes <= 0) continue;
       const seg = document.createElement('div');
       seg.className = 'wf-seg';
-      seg.style.width = `${Math.max(2, (c.bytes / catSum) * 100).toFixed(1)}%`;
+      const pctVal = (c.bytes / catSum) * 100;
+      seg.style.width = `${Math.max(2, pctVal).toFixed(1)}%`;
       seg.style.background = c.color;
-      seg.title = `${c.label}: ${formatBytesMB(c.bytes)}`;
+      setTip(seg, {
+        key: `braincat:${c.label}:${c.bytes}`,
+        title: c.label,
+        badge: `${pctVal.toFixed(1)}%`,
+        rows: [{ color: c.color, label: '磁盘占用', value: formatBytesMB(c.bytes) }],
+      });
       bar.appendChild(seg);
     }
     host.appendChild(bar);
@@ -3375,7 +3639,7 @@
         const title = document.createElement('span');
         title.className = 'brain-sess-title gp-sensitive';
         title.textContent = s.title || s.id || '未命名会话';
-        title.title = s.title || s.path || '';
+        setTip(title, s.title || s.path || '');
         const sz = document.createElement('span');
         sz.className = 'brain-sess-size tabular';
         const sessBytes = Number(s.totalBytes ?? s.bytes ?? (Number(s.totalMB ?? s.mb ?? 0) * 1024 * 1024));
@@ -3469,7 +3733,7 @@
       const vEl = document.createElement('span');
       vEl.className = `doctor-v tabular${sensitive ? ' gp-sensitive' : ''}`;
       vEl.textContent = String(v);
-      vEl.title = String(v);
+      setTip(vEl, String(v));
       item.append(kEl, vEl);
       host.appendChild(item);
     }
@@ -3589,7 +3853,7 @@
       subLine.className = 'step-conv-sub';
       const toolsStr = Array.isArray(step.tools) && step.tools.length ? ` · ${step.tools.slice(0, 3).join(', ')}` : '';
       subLine.textContent = `${roleInfo.label}${toolsStr}`;
-      subLine.title = subLine.textContent;
+      setTip(subLine, subLine.textContent);
       tdModel.appendChild(subLine);
       const inlineT = document.createElement('div');
       inlineT.className = 'step-inline-time tabular';
@@ -3695,6 +3959,7 @@
     }
     window.AgyCharts?.renderSessionTimeline?.(els.sessionTimelineChart, timeline);
     renderSessionCallsTable(data);
+    window.AgyCharts?.reconcileGlobalTooltipAnchor?.();
   }
 
   function renderAllViews(data) {
@@ -3713,6 +3978,7 @@
       if (uiState.settingsSub === 'calibration') syncManualCalFields(data, { fromAutoRefresh: true });
       else if (uiState.settingsSub === 'appearance' && data?.doctor && !lastDoctorData) renderDoctorCard(data.doctor);
     }
+    window.AgyCharts?.reconcileGlobalTooltipAnchor?.();
   }
 
   // =========================================================

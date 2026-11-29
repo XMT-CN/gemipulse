@@ -926,6 +926,7 @@ body.modal-body {
   background: var(--deck-bg);
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
+  will-change: transform;
   border-bottom: 1px solid var(--border-soft);
   padding: 8px 10px 7px;
   display: flex;
@@ -2081,17 +2082,30 @@ html[data-theme="light"] .tree-sub-tag {
   display: block;
 }
 
-.adaptive-svg .bar-col,
-.monthly-svg .month-col {
-  transition: opacity 120ms ease;
+.chart-hover-band {
+  fill: rgba(148, 163, 184, 0.09);
+  opacity: 0;
+  pointer-events: none;
+}
+
+html[data-theme="light"] .chart-hover-band {
+  fill: rgba(15, 23, 42, 0.045);
+}
+
+.chart-hover-band.is-visible {
+  opacity: 1;
 }
 
 .adaptive-svg.has-hover .bar-col:not(.is-hovered) {
-  opacity: 0.3;
+  opacity: 0.34;
 }
 
 .monthly-svg.has-hover .month-col:not(.is-hovered) {
-  opacity: 0.32;
+  opacity: 0.34;
+}
+
+.month-seg-rect.is-model-dimmed {
+  opacity: 0.18;
 }
 
 .chart-crosshair-line {
@@ -2203,6 +2217,14 @@ html[data-theme="light"] .tree-sub-tag {
 .em-hm-cell.is-pad {
   background: transparent !important;
   cursor: default;
+}
+
+.em-hm-cell.is-hovered:not(.is-pad) {
+  outline: 1.5px solid var(--blue);
+  outline-offset: 0.5px;
+  transform: scale(1.12);
+  position: relative;
+  z-index: 2;
 }
 
 .em-hm-cell.is-today {
@@ -2326,9 +2348,9 @@ html[data-theme="light"] .scale-sq {
   cursor: pointer;
 }
 
-.urank-row.clickable:hover {
-  border-color: rgba(99, 102, 241, 0.5);
-  filter: brightness(1.04);
+.urank-row:hover {
+  border-color: rgba(99, 102, 241, 0.48);
+  box-shadow: inset 0 0 0 1px rgba(99, 102, 241, 0.12);
 }
 
 .row-chevron {
@@ -3482,10 +3504,12 @@ html[data-theme="light"] .skin-preview .pet-custom-img {
    ========================================================= */
 .global-tooltip {
   position: fixed;
+  left: 0;
+  top: 0;
   z-index: 9999;
   pointer-events: none;
   min-width: 150px;
-  max-width: min(260px, calc(100vw - 20px));
+  max-width: min(268px, calc(100vw - 20px));
   background: var(--tooltip-bg);
   border: 1px solid var(--tooltip-border);
   border-radius: 8px;
@@ -3494,6 +3518,21 @@ html[data-theme="light"] .skin-preview .pet-custom-img {
   color: var(--text-primary);
   font-size: 11px;
   line-height: 1.38;
+  opacity: 0;
+  visibility: hidden;
+  transform: translate3d(-9999px, -9999px, 0);
+  will-change: transform, opacity;
+  contain: layout style paint;
+}
+
+.global-tooltip.is-visible {
+  opacity: 1;
+  visibility: visible;
+}
+
+.global-tooltip.is-compact {
+  min-width: 0;
+  padding: 5px 8px;
 }
 
 .gtip-head {
@@ -3506,12 +3545,25 @@ html[data-theme="light"] .skin-preview .pet-custom-img {
   border-bottom: 1px solid var(--border-soft);
 }
 
+.gtip-head.no-body {
+  padding-bottom: 0;
+  margin-bottom: 0;
+  border-bottom: none;
+}
+
 .gtip-title {
   font-weight: 600;
   color: var(--text-primary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.gtip-title.wrap-text {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  font-weight: 500;
 }
 
 .gtip-badge {
@@ -3664,6 +3716,7 @@ html[data-theme="light"] .acct-switch-banner {
 .bento-span-12 {
   grid-column: span 1;
   min-width: 0;
+  contain: layout style;
 }
 
 .is-wide .bento-span-5 { grid-column: span 5; }
@@ -3803,6 +3856,10 @@ html[data-theme="light"] .acct-switch-banner {
   display: block;
 }
 
+.donut-svg.has-hover .donut-arc:not(.is-hovered) {
+  opacity: 0.34;
+}
+
 .donut-center {
   position: absolute;
   inset: 0;
@@ -3845,17 +3902,17 @@ html[data-theme="light"] .acct-switch-banner {
   justify-content: space-between;
   gap: 6px;
   min-width: 0;
+  padding: 2px 4px;
+  margin: -2px -4px;
+  border-radius: 5px;
 }
 
 .donut-row.clickable {
   cursor: pointer;
-  padding: 2px 4px;
-  margin: -2px -4px;
-  border-radius: 5px;
-  transition: background 110ms ease;
 }
 
-.donut-row.clickable:hover {
+.donut-row:hover,
+.donut-row.is-hovered {
   background: var(--surface-hover);
 }
 
@@ -3956,14 +4013,14 @@ html[data-theme="light"] .acct-switch-banner {
   border: 1px solid rgba(255, 255, 255, 0.04);
   cursor: pointer;
   padding: 0;
-  transition: transform 90ms ease, border-color 90ms ease;
 }
 
 html[data-theme="light"] .heatmap-cell {
   border-color: rgba(15, 23, 42, 0.06);
 }
 
-.heatmap-cell:hover:not(.future) {
+.heatmap-cell:hover:not(.future),
+.heatmap-cell.is-hovered:not(.future) {
   transform: scale(1.08);
   border-color: var(--blue);
 }
@@ -5830,6 +5887,45 @@ body.is-window-dragging .pet-hover-hud,
   font-weight: 500;
 }
 
+/* --- Zero-Latency Pet / Popover Instant Tooltip --- */
+.pet-instant-tooltip {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 9999;
+  max-width: min(296px, calc(100vw - 12px));
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: var(--tooltip-bg, rgba(13, 18, 30, 0.96));
+  border: 1px solid var(--tooltip-border, rgba(255, 255, 255, 0.16));
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.42);
+  color: var(--text-primary, #f8fafc);
+  font-size: 10.5px;
+  line-height: 1.35;
+  white-space: pre-line;
+  word-break: break-word;
+  pointer-events: none !important;
+  user-select: none;
+  -webkit-user-select: none;
+  opacity: 0;
+  visibility: hidden;
+  transform: translate3d(-9999px, -9999px, 0);
+  will-change: transform, opacity;
+  contain: layout style paint;
+}
+
+.pet-instant-tooltip.is-visible {
+  opacity: 1;
+  visibility: visible;
+}
+
+html[data-theme="light"] .pet-instant-tooltip {
+  background: rgba(255, 255, 255, 0.98);
+  border-color: rgba(15, 23, 42, 0.14);
+  color: #0f172a;
+  box-shadow: 0 8px 22px rgba(15, 23, 42, 0.16);
+}
+
 /* --- P2-A Popover Live Summary, Runway, 1-Click Calibration & Alerts --- */
 .popover-live-summary {
   display: flex;
@@ -6310,29 +6406,29 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
       <!-- Row 1: Brand, Active-Pool Status Pill, Crisp SVG Actions -->
       <div class="deck-row-1">
         <div class="deck-brand-group">
-          <button id="backOverviewBtn" class="back-btn hidden" type="button" title="返回 (⌘W)" aria-label="返回">
+          <button id="backOverviewBtn" class="back-btn hidden" type="button" data-gtip="返回 (⌘W)" aria-label="返回">
             <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3.5L5.5 8l4.5 4.5"/></svg>
           </button>
           <span class="brand-badge" aria-hidden="true">✦</span>
           <h1 id="modalTitle" class="brand-title">GemiPulse</h1>
           <span class="ver-pill">v3.3.1</span>
-          <span id="liveStatusPill" class="live-status-pill tabular" title="活跃池剩余估算（悬停查看双池详情）">
+          <span id="liveStatusPill" class="live-status-pill tabular" data-gtip="活跃池剩余估算（悬停查看双池详情）" aria-label="活跃池剩余估算">
             <i class="live-dot" aria-hidden="true"></i>
             <span id="liveStatusText">--</span>
           </span>
         </div>
 
         <div class="deck-actions">
-          <button id="privacyBlurBtn" class="deck-icon-btn" type="button" title="隐私打码模式（隐藏费用/路径/标题）" aria-label="隐私打码" aria-pressed="false">
+          <button id="privacyBlurBtn" class="deck-icon-btn" type="button" data-gtip="隐私打码模式（隐藏费用/路径/标题）" aria-label="隐私打码" aria-pressed="false">
             <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.5 8s2.4-4.2 6.5-4.2S14.5 8 14.5 8s-2.4 4.2-6.5 4.2S1.5 8 1.5 8z"/><circle cx="8" cy="8" r="1.9"/></svg>
           </button>
-          <button id="copyReportBtn" class="deck-icon-btn" type="button" title="复制当前区间 Markdown 简报" aria-label="复制简报">
+          <button id="copyReportBtn" class="deck-icon-btn" type="button" data-gtip="复制当前区间 Markdown 简报" aria-label="复制简报">
             <span id="copyReportIcon" class="deck-svg-slot" aria-hidden="true">
               <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="4.5" width="7.5" height="9" rx="1.4"/><path d="M3.5 11.5V3.4A1.4 1.4 0 0 1 4.9 2h5.6"/></svg>
             </span>
           </button>
           <div class="export-menu-wrap">
-            <button id="exportMenuBtn" class="deck-icon-btn" type="button" title="导出报表 (Markdown / CSV / Excel)" aria-label="导出" aria-expanded="false">
+            <button id="exportMenuBtn" class="deck-icon-btn" type="button" data-gtip="导出报表 (Markdown / CSV / Excel)" aria-label="导出" aria-expanded="false">
               <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.5v7.5m0 0l-2.8-2.8M8 10l2.8-2.8M2.5 12.8h11"/></svg>
             </button>
             <div id="exportDropdown" class="export-dropdown hidden" role="menu">
@@ -6341,10 +6437,10 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
               <button class="export-opt" type="button" data-format="xlsx" role="menuitem">Excel 5-Sheet 工作簿 (.xlsx)</button>
             </div>
           </div>
-          <button id="refreshBtn" class="deck-icon-btn" type="button" title="立即刷新 (快捷键 R)" aria-label="刷新">
+          <button id="refreshBtn" class="deck-icon-btn" type="button" data-gtip="立即刷新 (快捷键 R)" aria-label="刷新">
             <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 1 1-1.4-3.5M13.2 2.8v2.6h-2.6"/></svg>
           </button>
-          <button id="closeBtn" class="deck-icon-btn" type="button" title="关闭面板 (⌘W)" aria-label="关闭">
+          <button id="closeBtn" class="deck-icon-btn" type="button" data-gtip="关闭面板 (⌘W)" aria-label="关闭">
             <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
           </button>
         </div>
@@ -6783,7 +6879,7 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
           <textarea id="pasteUsageInput" class="studio-textarea paste-usage-textarea" rows="5" placeholder="粘贴 Antigravity 官方 View Usage 原文，例如：&#10;Gemini Models&#10;5-hour limit: 84% remaining · resets in 3h 12m&#10;Weekly limit: 62% remaining · resets in 4d 18h&#10;Claude and GPT models&#10;5-hour limit: 91% remaining · resets in 4h 5m"></textarea>
 
           <div class="paste-actions-row">
-            <button id="pasteClipboardBtn" class="btn-xs" type="button" title="支持读取剪贴板文本或 View Usage 截图（原生 Vision 识图）">从剪贴板粘贴 / 识图</button>
+            <button id="pasteClipboardBtn" class="btn-xs" type="button" data-gtip="支持读取剪贴板文本或 View Usage 截图（原生 Vision 识图）" aria-label="从剪贴板粘贴或识图">从剪贴板粘贴 / 识图</button>
             <button id="pasteClearBtn" class="btn-xs" type="button">清空</button>
             <span id="pasteCalStatus" class="cal-status"></span>
             <button id="pasteApplyBtn" class="btn-xs primary" type="button" disabled>一键应用全部校准</button>
@@ -7051,7 +7147,7 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
   <div id="modalToast" class="modal-toast hidden" role="status" aria-live="polite"></div>
 
   <!-- Single Fixed Clamped Global Tooltip -->
-  <div id="globalTooltip" class="global-tooltip hidden" role="tooltip" aria-hidden="true"></div>
+  <div id="globalTooltip" class="global-tooltip" role="tooltip" aria-hidden="true"></div>
 
   <script>
 (() => {
@@ -7145,51 +7241,125 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
   }
 
   // =========================================================
-  // SINGLE FIXED GLOBAL TOOLTIP (CLAMPED [10px, innerWidth-10px])
+  // ZERO-REFLOW COMPOSITED GLOBAL TOOLTIP + DELEGATED [data-gtip]
   // =========================================================
   let globalTipEl = null;
+  let tipHeadEl = null;
+  let tipTitleEl = null;
+  let tipBadgeEl = null;
+  let tipBodyEl = null;
+  const tipRowPool = [];
+  let activeTipKey = '';
+  let tipVisible = false;
+  let cachedTipW = 188;
+  let cachedTipH = 72;
+  let viewportW = typeof window !== 'undefined' ? (window.innerWidth || 360) : 360;
+  let viewportH = typeof window !== 'undefined' ? (window.innerHeight || 600) : 600;
+  let lastTipClientX = 180;
+  let lastTipClientY = 120;
+  let tipMoveRaf = 0;
+  let tipResizeObserverBound = false;
+  let activeHoverAnchorEl = null;
+  let activeDelegatedTarget = null;
+  let delegatedTipsBound = false;
+  let lastNativePointerMs = 0;
+  let lastSynthTarget = null;
+
+  function syncViewportDims() {
+    if (typeof window === 'undefined') return;
+    viewportW = window.innerWidth || 360;
+    viewportH = window.innerHeight || 600;
+  }
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener('resize', syncViewportDims, { passive: true });
+  }
+
+  function ensureTipRowSlot(idx) {
+    while (tipRowPool.length <= idx) {
+      const row = document.createElement('div');
+      row.className = 'gtip-row';
+      const left = document.createElement('span');
+      left.className = 'gtip-key';
+      const dot = document.createElement('i');
+      dot.className = 'gtip-dot';
+      const labelNode = document.createTextNode('');
+      left.append(dot, labelNode);
+      const right = document.createElement('span');
+      right.className = 'gtip-val tabular';
+      row.append(left, right);
+      tipBodyEl.appendChild(row);
+      tipRowPool.push({ row, dot, labelNode, right });
+    }
+    return tipRowPool[idx];
+  }
 
   function ensureGlobalTooltip() {
-    if (globalTipEl && document.body.contains(globalTipEl)) return globalTipEl;
+    if (globalTipEl && tipTitleEl && document.body.contains(globalTipEl)) return globalTipEl;
     globalTipEl = document.getElementById('globalTooltip');
     if (!globalTipEl) {
       globalTipEl = document.createElement('div');
       globalTipEl.id = 'globalTooltip';
-      globalTipEl.className = 'global-tooltip hidden';
+      globalTipEl.className = 'global-tooltip';
       globalTipEl.setAttribute('role', 'tooltip');
       globalTipEl.setAttribute('aria-hidden', 'true');
       document.body.appendChild(globalTipEl);
+    } else {
+      globalTipEl.classList.remove('hidden');
     }
+
+    clearEl(globalTipEl);
+    tipRowPool.length = 0;
+
+    tipHeadEl = document.createElement('div');
+    tipHeadEl.className = 'gtip-head';
+    tipTitleEl = document.createElement('span');
+    tipTitleEl.className = 'gtip-title';
+    tipBadgeEl = document.createElement('span');
+    tipBadgeEl.className = 'gtip-badge tabular hidden';
+    tipHeadEl.append(tipTitleEl, tipBadgeEl);
+
+    tipBodyEl = document.createElement('div');
+    tipBodyEl.className = 'gtip-body hidden';
+
+    globalTipEl.append(tipHeadEl, tipBodyEl);
+
+    if (!tipResizeObserverBound && typeof ResizeObserver === 'function') {
+      tipResizeObserverBound = true;
+      const ro = new ResizeObserver((entries) => {
+        for (const entry of entries) {
+          let w = 0;
+          let h = 0;
+          if (entry.borderBoxSize && entry.borderBoxSize[0]) {
+            w = entry.borderBoxSize[0].inlineSize;
+            h = entry.borderBoxSize[0].blockSize;
+          } else if (entry.contentRect) {
+            w = entry.contentRect.width + 20;
+            h = entry.contentRect.height + 16;
+          }
+          if (w > 20 && h > 12) {
+            const changed = Math.abs(w - cachedTipW) > 1.5 || Math.abs(h - cachedTipH) > 1.5;
+            cachedTipW = w;
+            cachedTipH = h;
+            if (changed && tipVisible) {
+              applyTooltipTransform(lastTipClientX, lastTipClientY);
+            }
+          }
+        }
+      });
+      ro.observe(globalTipEl);
+    }
+
     return globalTipEl;
   }
 
-  function buildTipRow(color, label, value, sensitive = false) {
-    const row = document.createElement('div');
-    row.className = 'gtip-row';
-    const left = document.createElement('span');
-    left.className = 'gtip-key';
-    if (color) {
-      const dot = document.createElement('i');
-      dot.className = 'gtip-dot';
-      dot.style.background = color;
-      left.appendChild(dot);
-    }
-    left.appendChild(document.createTextNode(label));
-    const right = document.createElement('span');
-    right.className = `gtip-val tabular${sensitive ? ' gp-sensitive' : ''}`;
-    right.textContent = value;
-    row.append(left, right);
-    return row;
-  }
-
-  function positionGlobalTooltip(clientX, clientY) {
-    const tip = ensureGlobalTooltip();
+  function applyTooltipTransform(clientX, clientY) {
+    if (!globalTipEl) return;
     const pad = 10;
-    const vw = window.innerWidth || 360;
-    const vh = window.innerHeight || 600;
-    const rect = tip.getBoundingClientRect();
-    const tw = Math.min(rect.width || 180, Math.max(120, vw - pad * 2));
-    const th = rect.height || 64;
+    const vw = viewportW || 360;
+    const vh = viewportH || 600;
+    const tw = Math.min(cachedTipW || 188, Math.max(96, vw - pad * 2));
+    const th = cachedTipH || 48;
 
     let left = clientX - tw / 2;
     const maxLeft = Math.max(pad, vw - tw - pad);
@@ -7197,53 +7367,441 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
 
     let top = clientY - th - 14;
     if (top < pad) {
-      top = Math.min(vh - th - pad, clientY + 14);
+      top = Math.min(vh - th - pad, clientY + 16);
     }
     top = Math.max(pad, Math.min(Math.max(pad, vh - th - pad), top));
 
-    tip.style.left = `${Math.round(left)}px`;
-    tip.style.top = `${Math.round(top)}px`;
+    globalTipEl.style.transform = `translate3d(${Math.round(left)}px, ${Math.round(top)}px, 0)`;
   }
 
-  function showGlobalTooltip(title, badgeText, rows, evOrCoords) {
-    const tip = ensureGlobalTooltip();
-    clearEl(tip);
-
-    const head = document.createElement('div');
-    head.className = 'gtip-head';
-    const tEl = document.createElement('span');
-    tEl.className = 'gtip-title';
-    tEl.textContent = title || '';
-    head.appendChild(tEl);
-    if (badgeText) {
-      const bEl = document.createElement('span');
-      bEl.className = 'gtip-badge tabular';
-      bEl.textContent = badgeText;
-      head.appendChild(bEl);
-    }
-    tip.appendChild(head);
-
-    if (Array.isArray(rows) && rows.length) {
-      const body = document.createElement('div');
-      body.className = 'gtip-body';
-      for (const r of rows) {
-        body.appendChild(buildTipRow(r.color, r.label, r.value, Boolean(r.sensitive)));
+  function buildAutoTipKey(title, badgeText, rows) {
+    let k = `${title || ''}\x1f${badgeText || ''}`;
+    if (Array.isArray(rows)) {
+      for (let i = 0; i < rows.length; i++) {
+        const r = rows[i];
+        k += `\x1f${r.label || ''}:${r.value ?? ''}:${r.sensitive ? 1 : 0}`;
       }
-      tip.appendChild(body);
+    }
+    return k;
+  }
+
+  function estimateTooltipDims(title, badgeText, rows, compactMode) {
+    const rowCount = Array.isArray(rows) ? rows.length : 0;
+    const titleChars = String(title || '').length + (badgeText ? String(badgeText).length + 2 : 0);
+    let maxRowChars = titleChars;
+    if (rowCount > 0) {
+      for (let i = 0; i < rowCount; i++) {
+        const r = rows[i];
+        const len = String(r.label || '').length + String(r.value ?? '').length + 4;
+        if (len > maxRowChars) maxRowChars = len;
+      }
+    }
+    const estW = compactMode
+      ? Math.max(84, Math.min(260, Math.round(titleChars * 7.8 + 22)))
+      : Math.max(150, Math.min(268, Math.round(maxRowChars * 7.4 + 28)));
+    const estH = compactMode
+      ? (titleChars > 30 ? 44 : 28)
+      : (30 + rowCount * 18.5);
+    cachedTipW = estW;
+    cachedTipH = estH;
+  }
+
+  function moveGlobalTooltip(evOrCoords, immediate = false) {
+    if (!tipVisible || !globalTipEl) return;
+    if (evOrCoords) {
+      if (Number.isFinite(evOrCoords.clientX)) lastTipClientX = evOrCoords.clientX;
+      else if (Number.isFinite(evOrCoords.x)) lastTipClientX = evOrCoords.x;
+      if (Number.isFinite(evOrCoords.clientY)) lastTipClientY = evOrCoords.clientY;
+      else if (Number.isFinite(evOrCoords.y)) lastTipClientY = evOrCoords.y;
+    }
+    if (immediate || typeof requestAnimationFrame !== 'function') {
+      if (tipMoveRaf) {
+        cancelAnimationFrame(tipMoveRaf);
+        tipMoveRaf = 0;
+      }
+      applyTooltipTransform(lastTipClientX, lastTipClientY);
+      return;
+    }
+    if (tipMoveRaf) return;
+    tipMoveRaf = requestAnimationFrame(() => {
+      tipMoveRaf = 0;
+      if (tipVisible) applyTooltipTransform(lastTipClientX, lastTipClientY);
+    });
+  }
+
+  function showGlobalTooltip(title, badgeText, rows, evOrCoords, cacheKey = '', opts = {}) {
+    const tip = ensureGlobalTooltip();
+    if (opts.anchorEl !== undefined) {
+      activeHoverAnchorEl = opts.anchorEl || null;
+    }
+    if (!opts.fromDelegated) {
+      activeDelegatedTarget = null;
     }
 
-    tip.classList.remove('hidden');
-    tip.setAttribute('aria-hidden', 'false');
+    if (evOrCoords) {
+      if (Number.isFinite(evOrCoords.clientX)) lastTipClientX = evOrCoords.clientX;
+      else if (Number.isFinite(evOrCoords.x)) lastTipClientX = evOrCoords.x;
+      if (Number.isFinite(evOrCoords.clientY)) lastTipClientY = evOrCoords.clientY;
+      else if (Number.isFinite(evOrCoords.y)) lastTipClientY = evOrCoords.y;
+    }
 
-    const cx = Number(evOrCoords?.clientX ?? evOrCoords?.x ?? (window.innerWidth / 2));
-    const cy = Number(evOrCoords?.clientY ?? evOrCoords?.y ?? 100);
-    positionGlobalTooltip(cx, cy);
+    const rowList = Array.isArray(rows) ? rows : [];
+    const compactMode = Boolean(opts.compact) || (!rowList.length && !badgeText);
+    const nextKey = cacheKey || buildAutoTipKey(title, badgeText, rowList);
+
+    if (tipVisible && nextKey === activeTipKey) {
+      moveGlobalTooltip(null, false);
+      return;
+    }
+
+    const wasVisible = tipVisible;
+    activeTipKey = nextKey;
+
+    tip.classList.toggle('is-compact', compactMode);
+    tipHeadEl.classList.toggle('no-body', rowList.length === 0);
+    tipTitleEl.classList.toggle('wrap-text', compactMode);
+    tipTitleEl.textContent = title || '';
+
+    if (badgeText) {
+      tipBadgeEl.textContent = badgeText;
+      tipBadgeEl.classList.remove('hidden');
+    } else {
+      tipBadgeEl.textContent = '';
+      tipBadgeEl.classList.add('hidden');
+    }
+
+    if (rowList.length > 0) {
+      tipBodyEl.classList.remove('hidden');
+      for (let i = 0; i < rowList.length; i++) {
+        const r = rowList[i];
+        const slot = ensureTipRowSlot(i);
+        slot.row.classList.remove('hidden');
+        if (r.color) {
+          slot.dot.style.display = '';
+          slot.dot.style.background = r.color;
+        } else {
+          slot.dot.style.display = 'none';
+        }
+        const hasVal = r.value !== undefined && r.value !== null && r.value !== '';
+        slot.labelNode.nodeValue = r.label || '';
+        slot.right.textContent = hasVal ? String(r.value) : '';
+        slot.right.classList.toggle('hidden', !hasVal);
+        slot.right.classList.toggle('gp-sensitive', Boolean(r.sensitive));
+      }
+      for (let j = rowList.length; j < tipRowPool.length; j++) {
+        tipRowPool[j].row.classList.add('hidden');
+      }
+    } else {
+      tipBodyEl.classList.add('hidden');
+      for (let j = 0; j < tipRowPool.length; j++) {
+        tipRowPool[j].row.classList.add('hidden');
+      }
+    }
+
+    estimateTooltipDims(title, badgeText, rowList, compactMode);
+    tipVisible = true;
+    tip.classList.add('is-visible');
+    tip.setAttribute('aria-hidden', 'false');
+    // Immediate synchronous transform on initial appear / datum change for 0ms visual latency!
+    moveGlobalTooltip(null, !wasVisible || true);
   }
 
   function hideGlobalTooltip() {
-    if (!globalTipEl) return;
-    globalTipEl.classList.add('hidden');
+    activeTipKey = '';
+    activeHoverAnchorEl = null;
+    activeDelegatedTarget = null;
+    if (tipMoveRaf) {
+      cancelAnimationFrame(tipMoveRaf);
+      tipMoveRaf = 0;
+    }
+    if (!globalTipEl || !tipVisible) return;
+    tipVisible = false;
+    globalTipEl.classList.remove('is-visible');
     globalTipEl.setAttribute('aria-hidden', 'true');
+  }
+
+  function reconcileGlobalTooltipAnchor() {
+    if (!tipVisible) return;
+    if (activeDelegatedTarget && !activeDelegatedTarget.isConnected) {
+      hideGlobalTooltip();
+      return;
+    }
+    if (activeHoverAnchorEl && !activeHoverAnchorEl.isConnected) {
+      hideGlobalTooltip();
+    }
+  }
+
+  function parsePlainTextGtip(rawText) {
+    const cleaned = String(rawText || '').trim();
+    if (!cleaned) return null;
+    const lines = cleaned.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    if (!lines.length) return null;
+    if (lines.length === 1) {
+      return {
+        title: lines[0],
+        badge: '',
+        rows: [],
+        compact: true,
+        key: `txt:${lines[0]}`,
+      };
+    }
+    const rows = lines.slice(1).map((line) => {
+      const sepIdx = line.indexOf(': ');
+      const zhSepIdx = line.indexOf('：');
+      if (sepIdx > 0 && sepIdx <= 18) {
+        return { color: null, label: line.slice(0, sepIdx).trim(), value: line.slice(sepIdx + 2).trim() };
+      }
+      if (zhSepIdx > 0 && zhSepIdx <= 14) {
+        return { color: null, label: line.slice(0, zhSepIdx).trim(), value: line.slice(zhSepIdx + 1).trim() };
+      }
+      return { color: '#6366f1', label: line, value: '' };
+    });
+    return {
+      title: lines[0],
+      badge: '',
+      rows,
+      compact: false,
+      key: `mtxt:${cleaned}`,
+    };
+  }
+
+  function setElementTooltip(el, spec) {
+    if (!el) return;
+    if (el.hasAttribute && el.hasAttribute('title')) {
+      const oldTitle = el.getAttribute('title');
+      if (oldTitle && !el.hasAttribute('aria-label')) {
+        el.setAttribute('aria-label', oldTitle.split(/\r?\n/)[0]);
+      }
+      el.removeAttribute('title');
+    }
+    if (!spec) {
+      delete el.__gtip;
+      if (el.dataset) delete el.dataset.gtip;
+      if (activeDelegatedTarget === el) hideGlobalTooltip();
+      return;
+    }
+    if (typeof spec === 'string') {
+      delete el.__gtip;
+      el.dataset.gtip = spec;
+      if (!el.hasAttribute('aria-label')) {
+        el.setAttribute('aria-label', spec.split(/\r?\n/)[0]);
+      }
+    } else if (typeof spec === 'function' || typeof spec === 'object') {
+      el.__gtip = spec;
+      el.dataset.gtipRich = '1';
+      if (typeof spec === 'object' && spec.title && !el.hasAttribute('aria-label')) {
+        el.setAttribute('aria-label', String(spec.title));
+      }
+    }
+    // Live in-place refresh if user is currently hovering this element during an SSE poll!
+    if (tipVisible && activeDelegatedTarget === el) {
+      showTooltipForDelegatedTarget(el, null);
+    }
+  }
+
+  function resolveDelegatedTarget(startNode) {
+    if (!startNode || typeof startNode.closest !== 'function') return null;
+    // Upgrade any residual native [title] attribute on first contact so OS 1000ms tooltip never fires!
+    const titled = startNode.closest('[title]');
+    if (titled && titled.getAttribute('title')) {
+      const raw = titled.getAttribute('title');
+      if (!titled.hasAttribute('aria-label')) {
+        titled.setAttribute('aria-label', raw.split(/\r?\n/)[0]);
+      }
+      titled.removeAttribute('title');
+      if (!titled.__gtip && !titled.dataset.gtip) {
+        titled.dataset.gtip = raw;
+      }
+    }
+    let cur = startNode;
+    while (cur && cur !== document.body && cur !== document.documentElement) {
+      if (cur.__gtip || (cur.dataset && cur.dataset.gtip)) return cur;
+      cur = cur.parentElement;
+    }
+    return null;
+  }
+
+  function showTooltipForDelegatedTarget(targetEl, ev) {
+    if (!targetEl) return;
+    let spec = typeof targetEl.__gtip === 'function' ? targetEl.__gtip() : targetEl.__gtip;
+    if (!spec && targetEl.dataset?.gtip) {
+      spec = parsePlainTextGtip(targetEl.dataset.gtip);
+    }
+    if (typeof spec === 'string') {
+      spec = parsePlainTextGtip(spec);
+    }
+    if (!spec || (!spec.title && !(spec.rows && spec.rows.length))) {
+      if (activeDelegatedTarget === targetEl) hideGlobalTooltip();
+      return;
+    }
+    activeDelegatedTarget = targetEl;
+    showGlobalTooltip(
+      spec.title || '',
+      spec.badge || '',
+      spec.rows || [],
+      ev,
+      spec.key || '',
+      {
+        compact: Boolean(spec.compact),
+        anchorEl: targetEl,
+        fromDelegated: true,
+      }
+    );
+  }
+
+  function bindInstantTooltips() {
+    if (delegatedTipsBound || typeof document === 'undefined') return;
+    delegatedTipsBound = true;
+
+    const migrateStaticTitles = (root = document) => {
+      if (!root?.querySelectorAll) return;
+      const nodes = root.querySelectorAll('[title]');
+      for (const node of nodes) {
+        const raw = node.getAttribute('title');
+        if (raw) {
+          if (!node.hasAttribute('aria-label')) {
+            node.setAttribute('aria-label', raw.split(/\r?\n/)[0]);
+          }
+          if (!node.__gtip && !node.dataset.gtip) {
+            node.dataset.gtip = raw;
+          }
+        }
+        node.removeAttribute('title');
+      }
+    };
+
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', () => migrateStaticTitles(document), { once: true });
+    } else {
+      migrateStaticTitles(document);
+    }
+
+    document.addEventListener('pointerover', (ev) => {
+      if (ev.isTrusted) lastNativePointerMs = performance.now();
+      const target = resolveDelegatedTarget(ev.target);
+      if (!target) return;
+      showTooltipForDelegatedTarget(target, ev);
+    }, { passive: true });
+
+    document.addEventListener('pointermove', (ev) => {
+      if (ev.isTrusted) lastNativePointerMs = performance.now();
+      if (!activeDelegatedTarget) {
+        if (!tipVisible) {
+          const recovered = resolveDelegatedTarget(ev.target);
+          if (recovered) showTooltipForDelegatedTarget(recovered, ev);
+        }
+        return;
+      }
+      if (!activeDelegatedTarget.isConnected) {
+        hideGlobalTooltip();
+        return;
+      }
+      moveGlobalTooltip(ev, false);
+    }, { passive: true });
+
+    document.addEventListener('pointerout', (ev) => {
+      if (!activeDelegatedTarget) return;
+      const rel = ev.relatedTarget;
+      if (rel && activeDelegatedTarget.contains(rel)) return;
+      const nextTarget = rel ? resolveDelegatedTarget(rel) : null;
+      if (nextTarget === activeDelegatedTarget) return;
+      if (!nextTarget) hideGlobalTooltip();
+    }, { passive: true });
+
+    document.addEventListener('pointerdown', () => {
+      if (tipVisible) hideGlobalTooltip();
+    }, { passive: true });
+
+    document.addEventListener('scroll', () => {
+      if (tipVisible) hideGlobalTooltip();
+    }, { capture: true, passive: true });
+
+    window.addEventListener('blur', () => {
+      if (tipVisible && !lastSynthTarget) hideGlobalTooltip();
+    }, { passive: true });
+  }
+
+  function collectAncestorChain(el) {
+    const chain = [];
+    let cur = el;
+    while (cur && cur !== document && cur !== window) {
+      chain.push(cur);
+      cur = cur.parentElement || cur.parentNode;
+    }
+    return chain;
+  }
+
+  function dispatchHoverEventPair(el, pointerType, mouseType, clientX, clientY, bubbles, relatedTarget = null) {
+    if (!el || typeof el.dispatchEvent !== 'function') return;
+    const init = {
+      bubbles,
+      cancelable: false,
+      clientX,
+      clientY,
+      relatedTarget,
+      view: window,
+    };
+    if (typeof PointerEvent === 'function') {
+      el.dispatchEvent(new PointerEvent(pointerType, { ...init, pointerId: 1, pointerType: 'mouse', isPrimary: true }));
+    }
+    el.dispatchEvent(new MouseEvent(mouseType, init));
+  }
+
+  if (typeof window !== 'undefined') {
+    bindInstantTooltips();
+
+    // Invoked by AlwaysHoverWKWebView in GemiPulseOverlay.swift when NSApp is inactive so
+    // hovering the floating GemiPulse window responds in <16ms without stealing Antigravity focus!
+    window.__agyDispatchInactiveHover = (nx, ny, phase) => {
+      const now = performance.now();
+      if (phase === 'leave') {
+        if (lastSynthTarget) {
+          const prev = lastSynthTarget;
+          const chain = collectAncestorChain(prev);
+          lastSynthTarget = null;
+          dispatchHoverEventPair(prev, 'pointerout', 'mouseout', lastTipClientX, lastTipClientY, true, null);
+          for (const node of chain) {
+            dispatchHoverEventPair(node, 'pointerleave', 'mouseleave', lastTipClientX, lastTipClientY, false, null);
+          }
+        }
+        hideGlobalTooltip();
+        return;
+      }
+
+      if (now - lastNativePointerMs < 28) return;
+      syncViewportDims();
+      const clientX = Math.max(1, Math.min(viewportW - 1, Number(nx || 0) * viewportW));
+      const clientY = Math.max(1, Math.min(viewportH - 1, Number(ny || 0) * viewportH));
+      const nextTarget = document.elementFromPoint(clientX, clientY);
+      if (!nextTarget) return;
+
+      if (nextTarget !== lastSynthTarget) {
+        const prevTarget = lastSynthTarget;
+        lastSynthTarget = nextTarget;
+        const prevChain = collectAncestorChain(prevTarget);
+        const nextChain = collectAncestorChain(nextTarget);
+        const nextSet = new Set(nextChain);
+        const prevSet = new Set(prevChain);
+
+        if (prevTarget) {
+          dispatchHoverEventPair(prevTarget, 'pointerout', 'mouseout', clientX, clientY, true, nextTarget);
+          for (const node of prevChain) {
+            if (!nextSet.has(node)) {
+              dispatchHoverEventPair(node, 'pointerleave', 'mouseleave', clientX, clientY, false, nextTarget);
+            }
+          }
+        }
+        dispatchHoverEventPair(nextTarget, 'pointerover', 'mouseover', clientX, clientY, true, prevTarget);
+        for (let i = nextChain.length - 1; i >= 0; i--) {
+          const node = nextChain[i];
+          if (!prevSet.has(node)) {
+            dispatchHoverEventPair(node, 'pointerenter', 'mouseenter', clientX, clientY, false, prevTarget);
+          }
+        }
+      }
+
+      dispatchHoverEventPair(nextTarget, 'pointermove', 'mousemove', clientX, clientY, true, null);
+    };
   }
 
   // =========================================================
@@ -7335,14 +7893,53 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
         })
       );
     }
-    svg.appendChild(
-      svgEl('circle', {
-        cx: last[0].toFixed(1),
-        cy: last[1].toFixed(1),
-        r: 2.2,
-        fill: color,
-      })
-    );
+    const activeDot = svgEl('circle', {
+      cx: last[0].toFixed(1),
+      cy: last[1].toFixed(1),
+      r: 2.2,
+      fill: color,
+    });
+    svg.appendChild(activeDot);
+
+    if (raw.length > 0 && opts.tooltip !== false) {
+      let spRect = null;
+      let spIdx = -1;
+      const fmtVal = typeof opts.formatValue === 'function'
+        ? opts.formatValue
+        : (v) => (v >= 1000 ? formatTokensCompact(v) : (Number.isInteger(v) ? String(v) : v.toFixed(1)));
+      svg.style.cursor = 'crosshair';
+      svg.addEventListener('pointerenter', () => {
+        spRect = svg.getBoundingClientRect();
+      }, { passive: true });
+      svg.addEventListener('pointermove', (ev) => {
+        if (!spRect || !spRect.width) spRect = svg.getBoundingClientRect();
+        if (!spRect.width) return;
+        const frac = Math.max(0, Math.min(1, (ev.clientX - spRect.left) / spRect.width));
+        const idx = Math.min(raw.length - 1, Math.max(0, Math.round(frac * (raw.length - 1))));
+        if (idx !== spIdx || !tipVisible || activeHoverAnchorEl !== svg) {
+          spIdx = idx;
+          const srcItem = Array.isArray(values) ? values[idx] : null;
+          const ptLabel = (srcItem && typeof srcItem === 'object' && (srcItem.label || srcItem.time))
+            ? String(srcItem.label || srcItem.time)
+            : `样本 #${idx + 1}/${raw.length}`;
+          showGlobalTooltip(
+            opts.label || '趋势采样',
+            ptLabel,
+            [{ color, label: '数值', value: fmtVal(raw[idx]), sensitive: Boolean(opts.sensitive) }],
+            ev,
+            `spark:${opts.label || ''}:${idx}:${raw[idx]}`,
+            { anchorEl: svg }
+          );
+        } else {
+          moveGlobalTooltip(ev, false);
+        }
+      }, { passive: true });
+      svg.addEventListener('pointerleave', () => {
+        spIdx = -1;
+        spRect = null;
+        hideGlobalTooltip();
+      }, { passive: true });
+    }
 
     el.appendChild(svg);
   }
@@ -7412,19 +8009,43 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     const hasBreakdown = sum > 0;
     const totalOnlyMode = !hasBreakdown && used > 0;
 
-    // Update fixed 5 category slots + neutral total fallback slot in-place
+    // Update fixed 5 category slots + neutral total fallback slot in-place with instant 0ms tooltips
     for (const s of vals) {
       const seg = track.querySelector(`.ctx-fixed-seg[data-slot="${s.key}"]`);
-      if (!seg) continue;
       const widthPct = hasBreakdown ? Math.min(100, (s.val / limit) * 100) : 0;
-      seg.style.setProperty('--seg-w', `${widthPct.toFixed(2)}%`);
-      seg.title = `${s.label}: ${formatTokensCompact(hasBreakdown ? s.val : 0)}`;
+      const usedPct = hasBreakdown && sum > 0 ? (s.val / sum) * 100 : 0;
+      const tipSpec = {
+        key: `ctx:${s.key}:${s.val}:${limit}`,
+        title: s.label,
+        badge: `${widthPct.toFixed(1)}% 窗口`,
+        rows: [
+          { color: s.color, label: 'Token 占用', value: formatTokensCompact(hasBreakdown ? s.val : 0), sensitive: true },
+          { color: '#64748b', label: '占已用上下文', value: `${usedPct.toFixed(1)}%` },
+          { color: '#475569', label: '窗口上限', value: formatTokensCompact(limit) },
+        ],
+      };
+      if (seg) {
+        seg.style.setProperty('--seg-w', `${widthPct.toFixed(2)}%`);
+        setElementTooltip(seg, tipSpec);
+      }
+      const legItem = legend?.querySelector(`.ctx-legend-item[data-slot="${s.key}"]`);
+      if (legItem) {
+        setElementTooltip(legItem, tipSpec);
+      }
     }
     const totalSeg = track.querySelector('.ctx-fixed-seg[data-slot="total"]');
     if (totalSeg) {
       const totalW = totalOnlyMode ? Math.min(100, (used / limit) * 100) : 0;
       totalSeg.style.setProperty('--seg-w', `${totalW.toFixed(2)}%`);
-      totalSeg.title = totalOnlyMode ? `总占用: ${formatTokensCompact(used)} (无细分明细)` : '';
+      setElementTooltip(totalSeg, totalOnlyMode ? {
+        key: `ctx:total:${used}:${limit}`,
+        title: '上下文总占用',
+        badge: `${totalW.toFixed(1)}% 窗口`,
+        rows: [
+          { color: '#6366f1', label: '已用 Token', value: formatTokensCompact(used), sensitive: true },
+          { color: '#475569', label: '窗口上限', value: formatTokensCompact(limit) },
+        ],
+      } : null);
     }
 
     if (fallbackNote) {
@@ -7558,6 +8179,17 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
       ? (rawStep <= 12 ? 12 : 24)
       : rawStep;
 
+    const hoverBand = svgEl('rect', {
+      x: padL.toFixed(1),
+      y: (padT - 2).toFixed(1),
+      width: Math.max(2, colW).toFixed(1),
+      height: (plotH + 4).toFixed(1),
+      rx: '3',
+      class: 'chart-hover-band',
+    });
+    svg.appendChild(hoverBand);
+
+    const barEls = [];
     buckets.forEach((b, idx) => {
       const cx = padL + colW * idx + colW / 2;
       const val = getVal(b);
@@ -7566,7 +8198,6 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
 
       const g = svgEl('g', {
         class: `bar-col${isSelected ? ' is-selected' : ''}`,
-        style: isHourly ? 'cursor:crosshair' : 'cursor:pointer',
       });
 
       const barW = Math.max(2.2, Math.min(20, colW * (dense ? 0.72 : 0.56)));
@@ -7644,46 +8275,96 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
         g.appendChild(xl);
       }
 
-      // Full-column hit target
-      g.appendChild(
-        svgEl('rect', {
-          x: (padL + colW * idx).toFixed(1),
-          y: '0',
-          width: Math.max(2, colW).toFixed(1),
-          height: String(H),
-          fill: 'transparent',
-        })
-      );
-
-      const showTip = (ev) => {
-        svg.classList.add('has-hover');
-        g.classList.add('is-hovered');
-        const title = isHourly
-          ? `${b.date ? `${b.date.slice(5)} ` : ''}${String(b.hour ?? b.label ?? idx).padStart(2, '0')}:00`
-          : `${b.date || b.label || ''}${!hasData ? ' (无记录)' : ''}`;
-        const rows = [
-          { color: '#3b82f6', label: 'Token', value: formatTokensCompact(b.totalTokens), sensitive: true },
-          { color: '#10b981', label: '参考费用', value: formatUsd(b.costUsd), sensitive: true },
-          { color: '#a855f7', label: '调用轮次', value: `${Number(b.turns || b.calls || 0)} 轮` },
-        ];
-        if (b.sessions != null) rows.push({ color: '#f59e0b', label: '活跃会话', value: `${Number(b.sessions)} 个` });
-        showGlobalTooltip(title, !isHourly && onSelectDay ? '点击筛选' : '', rows, ev);
-      };
-
-      g.addEventListener('mouseenter', showTip);
-      g.addEventListener('mousemove', showTip);
-      g.addEventListener('mouseleave', () => {
-        g.classList.remove('is-hovered');
-        svg.classList.remove('has-hover');
-        hideGlobalTooltip();
-      });
-
-      if (!isHourly && onSelectDay && b.date) {
-        g.addEventListener('click', () => onSelectDay(b.date));
-      }
-
+      barEls.push(g);
       svg.appendChild(g);
     });
+
+    // O(1) single-SVG delegated hover & click (0 per-bar closures, 0 gap flicker, 0 intra-bar DOM rebuilds)
+    svg.style.cursor = isHourly ? 'crosshair' : (onSelectDay ? 'pointer' : 'default');
+    let cachedSvgRect = null;
+    let cachedRectAt = 0;
+    let hoveredIdx = -1;
+
+    const clearTrendHover = () => {
+      if (hoveredIdx >= 0 && barEls[hoveredIdx]) {
+        barEls[hoveredIdx].classList.remove('is-hovered');
+      }
+      hoveredIdx = -1;
+      svg.classList.remove('has-hover');
+      hoverBand.classList.remove('is-visible');
+      hideGlobalTooltip();
+    };
+
+    const resolveTrendIdx = (ev) => {
+      const now = performance.now();
+      if (!cachedSvgRect || !cachedSvgRect.width || now - cachedRectAt > 400) {
+        cachedSvgRect = svg.getBoundingClientRect();
+        cachedRectAt = now;
+      }
+      if (!cachedSvgRect.width) return -1;
+      const svgX = ((ev.clientX - cachedSvgRect.left) / cachedSvgRect.width) * W;
+      if (svgX < padL - 2 || svgX > W - padR + 2) return -1;
+      return Math.min(buckets.length - 1, Math.max(0, Math.floor((svgX - padL) / colW)));
+    };
+
+    svg.addEventListener('pointerenter', () => {
+      cachedSvgRect = svg.getBoundingClientRect();
+      cachedRectAt = performance.now();
+    }, { passive: true });
+
+    svg.addEventListener('pointermove', (ev) => {
+      const idx = resolveTrendIdx(ev);
+      if (idx < 0) {
+        if (hoveredIdx >= 0) clearTrendHover();
+        return;
+      }
+      if (idx === hoveredIdx && tipVisible && activeHoverAnchorEl === svg) {
+        moveGlobalTooltip(ev, false);
+        return;
+      }
+      if (hoveredIdx >= 0 && barEls[hoveredIdx]) {
+        barEls[hoveredIdx].classList.remove('is-hovered');
+      }
+      hoveredIdx = idx;
+      svg.classList.add('has-hover');
+      barEls[idx]?.classList.add('is-hovered');
+      hoverBand.setAttribute('x', (padL + colW * idx).toFixed(1));
+      hoverBand.classList.add('is-visible');
+
+      const b = buckets[idx];
+      const val = getVal(b);
+      const hasData = b.hasData !== undefined ? Boolean(b.hasData) : (val > 0 || Number(b.turns || 0) > 0);
+      const title = isHourly
+        ? `${b.date ? `${b.date.slice(5)} ` : ''}${String(b.hour ?? b.label ?? idx).padStart(2, '0')}:00`
+        : `${b.date || b.label || ''}${!hasData ? ' (无记录)' : ''}`;
+      const rows = [
+        { color: '#3b82f6', label: 'Token', value: formatTokensCompact(b.totalTokens), sensitive: true },
+        { color: '#10b981', label: '参考费用', value: formatUsd(b.costUsd), sensitive: true },
+        { color: '#a855f7', label: '调用轮次', value: `${Number(b.turns || b.calls || 0)} 轮` },
+      ];
+      if (b.sessions != null) rows.push({ color: '#f59e0b', label: '活跃会话', value: `${Number(b.sessions)} 个` });
+      showGlobalTooltip(
+        title,
+        !isHourly && onSelectDay ? '点击筛选' : '',
+        rows,
+        ev,
+        `trend:${mode}:${metric}:${idx}:${b.totalTokens || 0}`,
+        { anchorEl: svg }
+      );
+    }, { passive: true });
+
+    svg.addEventListener('pointerleave', () => {
+      cachedSvgRect = null;
+      clearTrendHover();
+    }, { passive: true });
+
+    if (!isHourly && onSelectDay) {
+      svg.addEventListener('click', (ev) => {
+        const idx = resolveTrendIdx(ev);
+        const b = idx >= 0 ? buckets[idx] : null;
+        if (b?.date) onSelectDay(b.date);
+      });
+    }
 
     // Clamped Peak Pill for daily mode ([12%, 88%] horizontal clamp)
     if (!isHourly && peakIdx >= 0 && peakV > 0) {
@@ -7826,6 +8507,7 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
   }
 
   function attachHeatmapScaleLegend(scaleEl, levelColors, legendMeta, highlightTargetEl) {
+    const sqEls = [];
     scaleEl.appendChild(document.createTextNode('少 '));
     levelColors.forEach((col, lvl) => {
       const sq = document.createElement('span');
@@ -7836,16 +8518,50 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
       if (meta) {
         sq.setAttribute('aria-label', `${meta.title} ${meta.rangeText}`);
       }
+      sqEls.push(sq);
       scaleEl.appendChild(sq);
     });
     scaleEl.appendChild(document.createTextNode(' 多'));
 
+    let activeLvl = -1;
+    let scaleRect = null;
+    const clearLegendHover = () => {
+      activeLvl = -1;
+      if (highlightTargetEl) {
+        delete highlightTargetEl.dataset.highlightLevel;
+      }
+      hideGlobalTooltip();
+    };
+
+    const resolveScaleSq = (ev) => {
+      const direct = ev.target?.closest?.('.scale-sq[data-scale-level]');
+      if (direct) return direct;
+      if (!scaleRect || !scaleRect.width) scaleRect = scaleEl.getBoundingClientRect();
+      if (!sqEls.length) return null;
+      const firstRect = sqEls[0].getBoundingClientRect();
+      const lastRect = sqEls[sqEls.length - 1].getBoundingClientRect();
+      if (ev.clientX < firstRect.left - 2 || ev.clientX > lastRect.right + 2) return null;
+      const idx = Math.min(
+        sqEls.length - 1,
+        Math.max(0, Math.floor(((ev.clientX - firstRect.left) / Math.max(1, lastRect.right - firstRect.left)) * sqEls.length))
+      );
+      return sqEls[idx] || null;
+    };
+
     const handleLegendHover = (ev) => {
-      const sq = ev.target?.closest?.('.scale-sq[data-scale-level]');
-      if (!sq) return;
+      const sq = resolveScaleSq(ev);
+      if (!sq) {
+        if (activeLvl >= 0) clearLegendHover();
+        return;
+      }
       const lvl = Number(sq.dataset.scaleLevel);
+      if (lvl === activeLvl && tipVisible && activeHoverAnchorEl === scaleEl) {
+        moveGlobalTooltip(ev, false);
+        return;
+      }
       const meta = legendMeta[lvl];
       if (!meta) return;
+      activeLvl = lvl;
       if (highlightTargetEl) {
         highlightTargetEl.dataset.highlightLevel = String(lvl);
       }
@@ -7853,16 +8569,16 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
         { color: levelColors[lvl], label: meta.metricLabel, value: meta.rangeText, sensitive: lvl > 0 },
         { color: '#64748b', label: '命中天数', value: `${meta.days} 天` },
       ];
-      showGlobalTooltip(meta.title, meta.badge, rows, ev);
+      showGlobalTooltip(meta.title, meta.badge, rows, ev, `hmscale:${lvl}:${meta.rangeText}:${meta.days}`, { anchorEl: scaleEl });
     };
-    scaleEl.addEventListener('mouseover', handleLegendHover);
-    scaleEl.addEventListener('mousemove', handleLegendHover);
-    scaleEl.addEventListener('mouseleave', () => {
-      if (highlightTargetEl) {
-        delete highlightTargetEl.dataset.highlightLevel;
-      }
-      hideGlobalTooltip();
-    });
+    scaleEl.addEventListener('pointerenter', () => {
+      scaleRect = scaleEl.getBoundingClientRect();
+    }, { passive: true });
+    scaleEl.addEventListener('pointermove', handleLegendHover, { passive: true });
+    scaleEl.addEventListener('pointerleave', () => {
+      scaleRect = null;
+      clearLegendHover();
+    }, { passive: true });
   }
 
   // Emerald Calendar Heatmap (>90d)
@@ -7953,11 +8669,13 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     const levels = ['var(--em-hm-0)', 'var(--em-hm-1)', 'var(--em-hm-2)', 'var(--em-hm-3)', 'var(--em-hm-4)'];
     const bucketByDate = new Map();
     const countsByLevel = [0, 0, 0, 0, 0];
+    const emGridCells = [];
     const frag = document.createDocumentFragment();
 
     weeks.forEach((wk) => {
       const col = document.createElement('div');
       col.className = 'em-hm-col';
+      const colCells = [];
       for (let d = 0; d < 7; d++) {
         const b = wk[d];
         const cell = document.createElement('button');
@@ -7979,33 +8697,85 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
           if (b.date === todayStr) cell.classList.add('is-today');
           if (activeDay && b.date === activeDay) cell.classList.add('is-active');
         }
+        colCells.push(cell);
         col.appendChild(cell);
       }
+      emGridCells.push(colCells);
       frag.appendChild(col);
     });
     colsWrap.appendChild(frag);
 
-    // Event delegation: 3 listeners total instead of ~1,484 per-cell closures!
+    // Gapless O(1) coordinate + delegated hover (eliminates 2px dead gaps & per-pixel DOM writes)
+    let emColsRect = null;
+    let emRectAt = 0;
+    let hoveredEmCell = null;
+    let hoveredEmDate = '';
+
+    const clearEmHover = () => {
+      if (hoveredEmCell) hoveredEmCell.classList.remove('is-hovered');
+      hoveredEmCell = null;
+      hoveredEmDate = '';
+      rightReadout.textContent = activeDay ? `已筛选 ${activeDay} (再点取消)` : defaultReadout;
+      hideGlobalTooltip();
+    };
+
+    const resolveEmCell = (ev) => {
+      const direct = ev.target?.closest?.('.em-hm-cell');
+      if (direct) return direct;
+      if (!emGridCells.length) return null;
+      const now = performance.now();
+      if (!emColsRect || !emColsRect.width || now - emRectAt > 300) {
+        emColsRect = colsWrap.getBoundingClientRect();
+        emRectAt = now;
+      }
+      if (!emColsRect.width || !emColsRect.height) return null;
+      const rx = ev.clientX - emColsRect.left;
+      const ry = ev.clientY - emColsRect.top;
+      if (rx < -2 || ry < -2 || rx > emColsRect.width + 2 || ry > emColsRect.height + 2) return null;
+      const cIdx = Math.min(emGridCells.length - 1, Math.max(0, Math.floor((rx / emColsRect.width) * emGridCells.length)));
+      const rIdx = Math.min(6, Math.max(0, Math.floor((ry / emColsRect.height) * 7)));
+      return emGridCells[cIdx]?.[rIdx] || null;
+    };
+
     const handleCellHover = (ev) => {
-      const cell = ev.target?.closest?.('.em-hm-cell[data-date]');
-      if (!cell) return;
-      const b = bucketByDate.get(cell.dataset.date);
+      const cell = resolveEmCell(ev);
+      if (!cell || cell.classList.contains('is-pad') || !cell.dataset.date) {
+        if (hoveredEmDate) clearEmHover();
+        return;
+      }
+      const dateStr = cell.dataset.date;
+      if (dateStr === hoveredEmDate && tipVisible && activeHoverAnchorEl === colsWrap) {
+        moveGlobalTooltip(ev, false);
+        return;
+      }
+      const b = bucketByDate.get(dateStr);
       if (!b) return;
+      if (hoveredEmCell) hoveredEmCell.classList.remove('is-hovered');
+      hoveredEmCell = cell;
+      hoveredEmDate = dateStr;
+      cell.classList.add('is-hovered');
       rightReadout.textContent = `${b.date} · ${formatTokensCompact(b.totalTokens)} · ${formatUsd(b.costUsd)}`;
       showGlobalTooltip(b.date, `${Number(b.turns || b.calls || 0)} 轮`, [
         { color: '#10b981', label: 'Token', value: formatTokensCompact(b.totalTokens), sensitive: true },
         { color: '#f59e0b', label: '费用', value: formatUsd(b.costUsd), sensitive: true },
-      ], ev);
+      ], ev, `emhm:${b.date}:${b.totalTokens}`, { anchorEl: colsWrap });
     };
-    colsWrap.addEventListener('mouseover', handleCellHover);
-    colsWrap.addEventListener('mousemove', handleCellHover);
-    colsWrap.addEventListener('mouseleave', () => {
-      rightReadout.textContent = activeDay ? `已筛选 ${activeDay} (再点取消)` : defaultReadout;
-      hideGlobalTooltip();
-    });
+
+    colsWrap.addEventListener('pointerenter', () => {
+      emColsRect = colsWrap.getBoundingClientRect();
+      emRectAt = performance.now();
+    }, { passive: true });
+    colsWrap.addEventListener('pointermove', handleCellHover, { passive: true });
+    colsWrap.addEventListener('pointerleave', () => {
+      emColsRect = null;
+      clearEmHover();
+    }, { passive: true });
+    scrollArea.addEventListener('scroll', () => {
+      emColsRect = null;
+    }, { passive: true });
     if (onSelectDay) {
       colsWrap.addEventListener('click', (ev) => {
-        const cell = ev.target?.closest?.('.em-hm-cell[data-date]');
+        const cell = resolveEmCell(ev);
         if (cell?.dataset?.date) onSelectDay(cell.dataset.date);
       });
     }
@@ -8140,12 +8910,24 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     const maxMonthLabels = Math.max(4, Math.floor(plotW / 34));
     const monthLabelStep = list.length > maxMonthLabels ? Math.ceil(list.length / maxMonthLabels) : 1;
 
+    if (activeModel) svg.dataset.activeModel = activeModel;
+
+    const monthHoverBand = svgEl('rect', {
+      x: padL.toFixed(1),
+      y: (padT - 2).toFixed(1),
+      width: Math.max(4, colW).toFixed(1),
+      height: (plotH + 4).toFixed(1),
+      rx: '3',
+      class: 'chart-hover-band',
+    });
+    svg.appendChild(monthHoverBand);
+
+    const monthColEls = [];
     list.forEach((m, idx) => {
       const cx = padL + colW * idx + colW / 2;
       const isSelected = Boolean(activeMonth && m.month === activeMonth);
       const g = svgEl('g', {
         class: `month-col${isSelected ? ' is-selected' : ''}`,
-        style: 'cursor:pointer',
       });
 
       if (isSelected) {
@@ -8186,7 +8968,7 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
           'data-model-key': key,
           class: 'month-seg-rect',
         });
-        if (activeModel && activeModel !== key) rect.style.opacity = '0.18';
+        if (activeModel && activeModel !== key) rect.classList.add('is-model-dimmed');
         g.appendChild(rect);
       }
 
@@ -8206,83 +8988,145 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
         g.appendChild(xl);
       }
 
-      // Hit target
-      g.appendChild(
-        svgEl('rect', {
-          x: (padL + colW * idx).toFixed(1),
-          y: '0',
-          width: Math.max(4, colW).toFixed(1),
-          height: String(H),
-          fill: 'transparent',
-        })
-      );
-
-      const onHover = (ev) => {
-        svg.classList.add('has-hover');
-        g.classList.add('is-hovered');
-        const rows = [];
-        for (const seg of (m.segments || [])) {
-          const val = isCost ? Number(seg.costUsd || 0) : Number(seg.tokens || 0);
-          if (val <= 0) continue;
-          const k = seg.model || 'other';
-          rows.push({
-            color: colorMap.get(k),
-            label: modelLabels.get(k) || k,
-            value: isCost ? formatUsd(seg.costUsd) : formatTokensCompact(seg.tokens),
-            sensitive: true,
-          });
-        }
-        rows.unshift({
-          color: null,
-          label: '月度合计',
-          value: `${formatTokensCompact(m.totalTokens)} · ${formatUsd(m.totalCostUsd)}`,
-          sensitive: true,
-        });
-        showGlobalTooltip(m.month, `${Number(m.totalCalls || 0)} 轮 · 点击筛选`, rows.slice(0, 7), ev);
-      };
-
-      g.addEventListener('mouseenter', onHover);
-      g.addEventListener('mousemove', onHover);
-      g.addEventListener('mouseleave', () => {
-        g.classList.remove('is-hovered');
-        svg.classList.remove('has-hover');
-        hideGlobalTooltip();
-      });
-      g.addEventListener('click', () => {
-        if (onSelectMonth && m.month) onSelectMonth(m.month);
-      });
-
+      monthColEls.push(g);
       svg.appendChild(g);
     });
 
+    svg.style.cursor = onSelectMonth ? 'pointer' : 'default';
+    let mSvgRect = null;
+    let mRectAt = 0;
+    let hoveredMonthIdx = -1;
+
+    const clearMonthHover = () => {
+      if (hoveredMonthIdx >= 0 && monthColEls[hoveredMonthIdx]) {
+        monthColEls[hoveredMonthIdx].classList.remove('is-hovered');
+      }
+      hoveredMonthIdx = -1;
+      svg.classList.remove('has-hover');
+      monthHoverBand.classList.remove('is-visible');
+      hideGlobalTooltip();
+    };
+
+    const resolveMonthIdx = (ev) => {
+      const now = performance.now();
+      if (!mSvgRect || !mSvgRect.width || now - mRectAt > 400) {
+        mSvgRect = svg.getBoundingClientRect();
+        mRectAt = now;
+      }
+      if (!mSvgRect.width) return -1;
+      const svgX = ((ev.clientX - mSvgRect.left) / mSvgRect.width) * W;
+      if (svgX < padL - 2 || svgX > W - padR + 2) return -1;
+      return Math.min(list.length - 1, Math.max(0, Math.floor((svgX - padL) / colW)));
+    };
+
+    svg.addEventListener('pointerenter', () => {
+      mSvgRect = svg.getBoundingClientRect();
+      mRectAt = performance.now();
+    }, { passive: true });
+
+    svg.addEventListener('pointermove', (ev) => {
+      const idx = resolveMonthIdx(ev);
+      if (idx < 0) {
+        if (hoveredMonthIdx >= 0) clearMonthHover();
+        return;
+      }
+      if (idx === hoveredMonthIdx && tipVisible && activeHoverAnchorEl === svg) {
+        moveGlobalTooltip(ev, false);
+        return;
+      }
+      if (hoveredMonthIdx >= 0 && monthColEls[hoveredMonthIdx]) {
+        monthColEls[hoveredMonthIdx].classList.remove('is-hovered');
+      }
+      hoveredMonthIdx = idx;
+      svg.classList.add('has-hover');
+      monthColEls[idx]?.classList.add('is-hovered');
+      monthHoverBand.setAttribute('x', (padL + colW * idx).toFixed(1));
+      monthHoverBand.classList.add('is-visible');
+
+      const m = list[idx];
+      const rows = [{
+        color: null,
+        label: '月度合计',
+        value: `${formatTokensCompact(m.totalTokens)} · ${formatUsd(m.totalCostUsd)}`,
+        sensitive: true,
+      }];
+      for (const seg of (m.segments || [])) {
+        const val = isCost ? Number(seg.costUsd || 0) : Number(seg.tokens || 0);
+        if (val <= 0) continue;
+        const k = seg.model || 'other';
+        rows.push({
+          color: colorMap.get(k),
+          label: modelLabels.get(k) || k,
+          value: isCost ? formatUsd(seg.costUsd) : formatTokensCompact(seg.tokens),
+          sensitive: true,
+        });
+      }
+      showGlobalTooltip(
+        m.month,
+        `${Number(m.totalCalls || 0)} 轮 · 点击筛选`,
+        rows.slice(0, 7),
+        ev,
+        `monthly:${metric}:${m.month}:${m.totalTokens || 0}`,
+        { anchorEl: svg }
+      );
+    }, { passive: true });
+
+    svg.addEventListener('pointerleave', () => {
+      mSvgRect = null;
+      clearMonthHover();
+    }, { passive: true });
+
+    if (onSelectMonth) {
+      svg.addEventListener('click', (ev) => {
+        const idx = resolveMonthIdx(ev);
+        const m = idx >= 0 ? list[idx] : null;
+        if (m?.month) onSelectMonth(m.month);
+      });
+    }
+
     wrap.appendChild(svg);
 
-    // Interactive legend (click highlights/filters model across all 12 months; hover previews)
+    // Interactive legend (click highlights/filters model across all 12 months; hover previews + instant tooltip)
+    const grandTotal = [...modelTotals.values()].reduce((a, b) => a + b, 0);
     const legend = document.createElement('div');
     legend.className = 'monthly-legend';
     for (const key of orderedKeys) {
       const item = document.createElement('button');
       item.type = 'button';
       item.className = `monthly-legend-item${activeModel === key ? ' is-selected' : (activeModel ? ' is-dimmed' : '')}`;
+      const col = colorMap.get(key);
+      const labelTxt = modelLabels.get(key) || key;
+      const totVal = modelTotals.get(key) || 0;
+      const sharePct = grandTotal > 0 ? (totVal / grandTotal) * 100 : 0;
       const dot = document.createElement('i');
-      dot.style.background = colorMap.get(key);
+      dot.style.background = col;
       const txt = document.createElement('span');
-      txt.textContent = modelLabels.get(key) || key;
+      txt.textContent = labelTxt;
       item.append(dot, txt);
 
-      item.addEventListener('mouseenter', () => {
-        svg.querySelectorAll('.month-seg-rect').forEach((r) => {
-          r.style.opacity = r.getAttribute('data-model-key') === key ? '1' : '0.18';
-        });
+      setElementTooltip(item, {
+        key: `mleg:${metric}:${key}:${totVal.toFixed(2)}`,
+        title: labelTxt,
+        badge: activeModel === key ? '点击取消高亮' : '点击跨月筛选',
+        rows: [
+          { color: col, label: isCost ? '12个月费用' : '12个月 Token', value: isCost ? formatUsd(totVal) : formatTokensCompact(totVal), sensitive: true },
+          { color: '#64748b', label: '年度占比', value: `${sharePct.toFixed(1)}%` },
+        ],
       });
-      item.addEventListener('mouseleave', () => {
+
+      const applyModelPreview = (hoverKey) => {
         svg.querySelectorAll('.month-seg-rect').forEach((r) => {
-          r.style.opacity = activeModel ? (r.getAttribute('data-model-key') === activeModel ? '1' : '0.18') : '';
+          const rk = r.getAttribute('data-model-key');
+          const dimmed = hoverKey ? rk !== hoverKey : (activeModel ? rk !== activeModel : false);
+          r.classList.toggle('is-model-dimmed', dimmed);
         });
-      });
+      };
+
+      item.addEventListener('pointerenter', () => applyModelPreview(key), { passive: true });
+      item.addEventListener('pointerleave', () => applyModelPreview(''), { passive: true });
       item.addEventListener('click', () => {
         if (onSelectModel) {
-          onSelectModel(activeModel === key ? '' : key, modelLabels.get(key) || key);
+          onSelectModel(activeModel === key ? '' : key, labelTxt);
         }
       });
       legend.appendChild(item);
@@ -8561,7 +9405,34 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
       }
     }
 
-    // Hover crosshair + interactive readout overlay
+    // Precompute sorted curve bounds once at render time (eliminates 280-point double scan per mousemove)
+    const preparedCurves = visibleModels
+      .filter((m) => Array.isArray(m.curve) && m.curve.length > 0)
+      .map((m) => {
+        const sorted = [...m.curve].sort((a, b) => Number(a.x || 0) - Number(b.x || 0));
+        return {
+          model: m,
+          sorted,
+          mMin: Number(sorted[0].x || 0),
+          mMax: Number(sorted[sorted.length - 1].x || 0),
+        };
+      });
+
+    const findNearestCurvePt = (sorted, targetX) => {
+      let lo = 0;
+      let hi = sorted.length - 1;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (Number(sorted[mid].x || 0) < targetX) lo = mid + 1;
+        else hi = mid;
+      }
+      if (lo > 0 && Math.abs(Number(sorted[lo - 1].x || 0) - targetX) < Math.abs(Number(sorted[lo].x || 0) - targetX)) {
+        return sorted[lo - 1];
+      }
+      return sorted[lo];
+    };
+
+    // Hover crosshair + interactive readout overlay (cached svgRect + quantized bucket key)
     const crosshair = svgEl('line', {
       x1: padL,
       y1: padT,
@@ -8580,42 +9451,47 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
       style: 'cursor:crosshair',
     });
 
-    overlay.addEventListener('mousemove', (ev) => {
-      const rect = svg.getBoundingClientRect();
-      if (!rect.width) return;
-      const relX = ((ev.clientX - rect.left) / rect.width) * W;
-      const clampedX = Math.max(padL, Math.min(W - padR, relX));
-      const dataX = minX + ((clampedX - padL) / plotW) * (maxX - minX);
+    let loessRect = null;
+    let loessRectAt = 0;
+    let lastQuantSlot = -1;
 
+    overlay.addEventListener('pointerenter', () => {
+      loessRect = svg.getBoundingClientRect();
+      loessRectAt = performance.now();
+    }, { passive: true });
+
+    overlay.addEventListener('pointermove', (ev) => {
+      const now = performance.now();
+      if (!loessRect || !loessRect.width || now - loessRectAt > 400) {
+        loessRect = svg.getBoundingClientRect();
+        loessRectAt = now;
+      }
+      if (!loessRect.width) return;
+      const relX = ((ev.clientX - loessRect.left) / loessRect.width) * W;
+      const clampedX = Math.max(padL, Math.min(W - padR, relX));
       crosshair.setAttribute('x1', clampedX.toFixed(1));
       crosshair.setAttribute('x2', clampedX.toFixed(1));
       crosshair.classList.add('visible');
 
+      const quantSlot = Math.round(((clampedX - padL) / Math.max(1, plotW)) * 84);
+      if (quantSlot === lastQuantSlot && tipVisible && activeHoverAnchorEl === svg) {
+        moveGlobalTooltip(ev, false);
+        return;
+      }
+      lastQuantSlot = quantSlot;
+
+      const dataX = minX + ((clampedX - padL) / plotW) * (maxX - minX);
       const rows = [];
       const xTol = (maxX - minX) * 0.05;
-      for (const m of visibleModels) {
-        if (!m.curve.length) continue;
-        let mMin = Infinity;
-        let mMax = -Infinity;
-        for (const c of m.curve) {
-          const cx = Number(c.x ?? 0);
-          if (cx < mMin) mMin = cx;
-          if (cx > mMax) mMax = cx;
-        }
-        // Do NOT snap tooltip to out-of-range model curves!
-        if (dataX < mMin - xTol || dataX > mMax + xTol) continue;
-        let nearest = m.curve[0];
-        let bestDist = Math.abs(nearest.x - dataX);
-        for (const c of m.curve) {
-          const d = Math.abs(c.x - dataX);
-          if (d < bestDist) { bestDist = d; nearest = c; }
-        }
+      for (const entry of preparedCurves) {
+        if (dataX < entry.mMin - xTol || dataX > entry.mMax + xTol) continue;
+        const nearest = findNearestCurvePt(entry.sorted, dataX);
         const ciStr = (nearest.ciLow != null && nearest.ciHigh != null)
           ? ` [${formatY(Math.max(0, nearest.ciLow))}~${formatY(nearest.ciHigh)}]`
           : '';
         rows.push({
-          color: m.color,
-          label: m.label,
+          color: entry.model.color,
+          label: entry.model.label,
           value: `${formatYFull(nearest.y)}${ciStr}`,
         });
       }
@@ -8623,13 +9499,15 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
         hideGlobalTooltip();
         return;
       }
-      showGlobalTooltip(`上下文 ≈ ${formatTokensCompact(dataX)}`, '95% CI', rows, ev);
-    });
+      showGlobalTooltip(`上下文 ≈ ${formatTokensCompact(dataX)}`, '95% CI', rows, ev, `loess:${metricKey}:${quantSlot}`, { anchorEl: svg });
+    }, { passive: true });
 
-    overlay.addEventListener('mouseleave', () => {
+    overlay.addEventListener('pointerleave', () => {
+      loessRect = null;
+      lastQuantSlot = -1;
       crosshair.classList.remove('visible');
       hideGlobalTooltip();
-    });
+    }, { passive: true });
 
     svg.appendChild(overlay);
     wrap.appendChild(svg);
@@ -8637,7 +9515,7 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
   }
 
   // =========================================================
-  // LEGACY COMPATIBILITY CHARTS (Session Detail View, etc.)
+  // INTERACTIVE POLAR DONUT CHART (Bidirectional Arc <-> Row Hover)
   // =========================================================
   function renderDonut(el, opts = {}) {
     clearEl(el);
@@ -8659,23 +9537,31 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
       cx: size / 2, cy: size / 2, r: radius, fill: 'none', stroke: 'var(--chart-track)', 'stroke-width': stroke,
     }));
 
+    const arcEntries = [];
     if (total > 0) {
       let offset = 0;
-      const gap = segments.filter((s) => Number(s.value || s.tokens || 0) > 0).length > 1 ? 1.5 : 0;
-      for (const seg of segments) {
+      const nonZeroCount = segments.filter((s) => Number(s.value || s.tokens || 0) > 0).length;
+      const gap = nonZeroCount > 1 ? 1.5 : 0;
+      segments.forEach((seg, segIdx) => {
         const val = Math.max(0, Number(seg.value || seg.tokens || 0));
-        if (val <= 0) continue;
-        const arc = (val / total) * circumference;
+        if (val <= 0) return;
+        const fracSpan = val / total;
+        const arc = fracSpan * circumference;
         const drawLen = Math.max(1.5, arc - gap);
-        svg.appendChild(svgEl('circle', {
+        const startFrac = offset / circumference;
+        const endFrac = (offset + arc) / circumference;
+        const circle = svgEl('circle', {
           cx: size / 2, cy: size / 2, r: radius, fill: 'none', stroke: seg.color || '#3b82f6',
           'stroke-width': stroke, 'stroke-linecap': 'butt',
           'stroke-dasharray': `${drawLen.toFixed(2)} ${(circumference - drawLen).toFixed(2)}`,
           'stroke-dashoffset': (-offset).toFixed(2),
           transform: `rotate(-90 ${size / 2} ${size / 2})`,
-        }));
+          class: 'donut-arc',
+        });
+        svg.appendChild(circle);
+        arcEntries.push({ segIdx, seg, circle, startFrac, endFrac });
         offset += arc;
-      }
+      });
     }
     wrap.appendChild(svg);
 
@@ -8692,6 +9578,96 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
       center.appendChild(sub);
     }
     wrap.appendChild(center);
+
+    const setActiveArc = (activeSegIdx) => {
+      const hasActive = activeSegIdx >= 0;
+      svg.classList.toggle('has-hover', hasActive);
+      for (const entry of arcEntries) {
+        const isHit = entry.segIdx === activeSegIdx;
+        entry.circle.classList.toggle('is-hovered', isHit);
+        entry.circle.setAttribute('stroke-width', String(isHit ? stroke + 1.8 : stroke));
+      }
+    };
+    el.__setDonutHoverIdx = setActiveArc;
+
+    if (arcEntries.length > 0) {
+      let dRect = null;
+      let dRectAt = 0;
+      let hoveredEntry = null;
+
+      const resolveArcAtPointer = (ev) => {
+        const now = performance.now();
+        if (!dRect || !dRect.width || now - dRectAt > 400) {
+          dRect = svg.getBoundingClientRect();
+          dRectAt = now;
+        }
+        if (!dRect.width) return null;
+        const sx = ((ev.clientX - dRect.left) / dRect.width) * size - size / 2;
+        const sy = ((ev.clientY - dRect.top) / dRect.height) * size - size / 2;
+        const dist = Math.hypot(sx, sy);
+        if (dist < Math.max(6, radius - stroke * 1.45) || dist > radius + stroke * 1.35) return null;
+        const angle = (Math.atan2(sy, sx) + Math.PI / 2 + Math.PI * 2) % (Math.PI * 2);
+        const frac = angle / (Math.PI * 2);
+        return arcEntries.find((e) => frac >= e.startFrac && frac <= e.endFrac + 1e-6) || arcEntries[arcEntries.length - 1];
+      };
+
+      const clearDonutHover = () => {
+        if (!hoveredEntry) return;
+        hoveredEntry = null;
+        svg.style.cursor = '';
+        setActiveArc(-1);
+        opts.onHoverSegment?.(-1, null);
+        hideGlobalTooltip();
+      };
+
+      svg.addEventListener('pointerenter', () => {
+        dRect = svg.getBoundingClientRect();
+        dRectAt = performance.now();
+      }, { passive: true });
+
+      svg.addEventListener('pointermove', (ev) => {
+        const hit = resolveArcAtPointer(ev);
+        if (!hit) {
+          if (hoveredEntry) clearDonutHover();
+          return;
+        }
+        if (hit === hoveredEntry && tipVisible && activeHoverAnchorEl === svg) {
+          moveGlobalTooltip(ev, false);
+          return;
+        }
+        hoveredEntry = hit;
+        const { seg, segIdx } = hit;
+        svg.style.cursor = (seg.model || opts.onSegmentClick) ? 'pointer' : 'default';
+        setActiveArc(segIdx);
+        opts.onHoverSegment?.(segIdx, seg);
+        const rows = [
+          { color: seg.color || '#3b82f6', label: opts.valueLabel || '数值明细', value: seg.subText || formatTokensCompact(seg.value), sensitive: Boolean(seg.sensitive) },
+          { color: '#64748b', label: '区间占比', value: `${Number(seg.pct || 0).toFixed(1)}%` },
+        ];
+        showGlobalTooltip(
+          seg.label,
+          (seg.model || opts.onSegmentClick) ? '点击筛选明细' : (opts.centerSub || ''),
+          rows,
+          ev,
+          `donut:${opts.centerSub || ''}:${segIdx}:${seg.value}`,
+          { anchorEl: svg }
+        );
+      }, { passive: true });
+
+      svg.addEventListener('pointerleave', () => {
+        dRect = null;
+        clearDonutHover();
+      }, { passive: true });
+
+      svg.addEventListener('click', (ev) => {
+        const hit = resolveArcAtPointer(ev);
+        if (!hit) return;
+        if (typeof opts.onSegmentClick === 'function') {
+          opts.onSegmentClick(hit.seg, hit.segIdx);
+        }
+      });
+    }
+
     el.appendChild(wrap);
   }
 
@@ -8763,6 +9739,7 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     const hmScale = computeHeatmapScale(cells.filter((c) => !c.isFuture).map((c) => c.totalTokens));
     const countsByLevel = [0, 0, 0, 0, 0];
     const cellByDate = new Map();
+    const hmCellEls = [];
     const frag = document.createDocumentFragment();
     for (const c of cells) {
       const btn = document.createElement('button');
@@ -8778,27 +9755,80 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
         btn.dataset.level = String(lvl);
         cellByDate.set(c.date, c);
       }
+      hmCellEls.push(btn);
       frag.appendChild(btn);
     }
     grid.appendChild(frag);
+
+    // Gapless O(1) coordinate + delegated hover (eliminates 3px gap dead zones, .future stale tooltips & per-pixel reflows)
+    const numCols = Math.max(1, Math.ceil(hmCellEls.length / 7));
+    let hmGridRect = null;
+    let hmRectAt = 0;
+    let hoveredHmBtn = null;
+    let hoveredHmDate = '';
+
+    const clearHmHover = () => {
+      if (hoveredHmBtn) hoveredHmBtn.classList.remove('is-hovered');
+      hoveredHmBtn = null;
+      hoveredHmDate = '';
+      hideGlobalTooltip();
+    };
+
+    const resolveHmCell = (ev) => {
+      const direct = ev.target?.closest?.('.heatmap-cell');
+      if (direct) return direct;
+      if (!hmCellEls.length) return null;
+      const now = performance.now();
+      if (!hmGridRect || !hmGridRect.width || now - hmRectAt > 350) {
+        hmGridRect = grid.getBoundingClientRect();
+        hmRectAt = now;
+      }
+      if (!hmGridRect.width || !hmGridRect.height) return null;
+      const rx = ev.clientX - hmGridRect.left;
+      const ry = ev.clientY - hmGridRect.top;
+      if (rx < -2 || ry < -2 || rx > hmGridRect.width + 2 || ry > hmGridRect.height + 2) return null;
+      const cIdx = Math.min(numCols - 1, Math.max(0, Math.floor((rx / hmGridRect.width) * numCols)));
+      const rIdx = Math.min(6, Math.max(0, Math.floor((ry / hmGridRect.height) * 7)));
+      return hmCellEls[cIdx * 7 + rIdx] || null;
+    };
+
     const handleHmHover = (ev) => {
-      const btn = ev.target?.closest?.('.heatmap-cell[data-date]');
-      if (!btn) return;
-      const c = cellByDate.get(btn.dataset.date);
+      const btn = resolveHmCell(ev);
+      if (!btn || btn.classList.contains('future') || !btn.dataset.date) {
+        if (hoveredHmDate) clearHmHover();
+        return;
+      }
+      const dateStr = btn.dataset.date;
+      if (dateStr === hoveredHmDate && tipVisible && activeHoverAnchorEl === grid) {
+        moveGlobalTooltip(ev, false);
+        return;
+      }
+      const c = cellByDate.get(dateStr);
       if (!c) return;
+      if (hoveredHmBtn) hoveredHmBtn.classList.remove('is-hovered');
+      hoveredHmBtn = btn;
+      hoveredHmDate = dateStr;
+      btn.classList.add('is-hovered');
       const rows = [
         { color: '#3b82f6', label: 'Token', value: formatTokensCompact(c.totalTokens), sensitive: true },
         { color: '#10b981', label: '费用', value: formatUsd(c.costUsd), sensitive: true },
         { color: '#f59e0b', label: '会话', value: `${Number(c.sessions || 0)} 个` },
       ];
-      showGlobalTooltip(c.date, '点击按日筛选', rows, ev);
+      showGlobalTooltip(c.date, '点击按日筛选', rows, ev, `hm8w:${c.date}:${c.totalTokens}`, { anchorEl: grid });
     };
-    grid.addEventListener('mouseover', handleHmHover);
-    grid.addEventListener('mousemove', handleHmHover);
-    grid.addEventListener('mouseleave', hideGlobalTooltip);
+
+    grid.addEventListener('pointerenter', () => {
+      hmGridRect = grid.getBoundingClientRect();
+      hmRectAt = performance.now();
+    }, { passive: true });
+    grid.addEventListener('pointermove', handleHmHover, { passive: true });
+    grid.addEventListener('pointerleave', () => {
+      hmGridRect = null;
+      clearHmHover();
+    }, { passive: true });
     if (typeof onSelectDay === 'function') {
       grid.addEventListener('click', (ev) => {
-        const btn = ev.target?.closest?.('.heatmap-cell[data-date]');
+        const btn = resolveHmCell(ev);
         if (btn?.dataset?.date) onSelectDay(btn.dataset.date);
       });
     }
@@ -8851,6 +9881,8 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
 
     const maxCount = Math.max(1, ...list.map((it) => Number(it.count || 0)));
 
+    const totalCount = Math.max(1, list.reduce((acc, it) => acc + Number(it.count || 0), 0));
+
     list.forEach((item, idx) => {
       const color = colors[idx % colors.length];
       const row = document.createElement('button');
@@ -8871,7 +9903,6 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
       const name = document.createElement('span');
       name.className = 'rank-name';
       name.textContent = item.name;
-      name.title = item.name;
       left.append(dot, name);
 
       const right = document.createElement('div');
@@ -8895,6 +9926,17 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
       barFill.style.width = `${Math.max(4, Math.min(100, (Number(item.count || 0) / maxCount) * 100)).toFixed(1)}%`;
       barTrack.appendChild(barFill);
       row.appendChild(barTrack);
+
+      const sharePct = (Number(item.count || 0) / totalCount) * 100;
+      setElementTooltip(row, {
+        key: `rank:${item.name}:${item.count}:${opts.activeKey === item.name ? 1 : 0}`,
+        title: item.name,
+        badge: opts.activeKey === item.name ? '点击取消筛选' : (typeof opts.onSelect === 'function' ? '点击筛选' : ''),
+        rows: [
+          { color, label: '触发次数', value: `${Number(item.count || 0)} 次 (${sharePct.toFixed(1)}%)` },
+          ...(item.lastUsedRel ? [{ color: '#64748b', label: '最近触发', value: item.lastUsedRel }] : []),
+        ],
+      });
 
       row.addEventListener('click', () => {
         if (typeof opts.onSelect === 'function') opts.onSelect(item.name);
@@ -8953,9 +9995,19 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     const maxStepLabels = Math.max(3, Math.floor(plotW / 54));
     const labelStep = steps.length > maxStepLabels ? Math.max(1, Math.ceil(steps.length / maxStepLabels)) : 1;
 
+    const tlHoverBand = svgEl('rect', {
+      x: padL.toFixed(1),
+      y: (padT - 2).toFixed(1),
+      width: Math.max(2, stepW).toFixed(1),
+      height: (plotH + 4).toFixed(1),
+      rx: '2',
+      class: 'chart-hover-band',
+    });
+    svg.appendChild(tlHoverBand);
+
     steps.forEach((s, i) => {
       const x = padL + i * stepW + (stepW - barW) / 2;
-      const g = svgEl('g', { style: 'cursor:pointer' });
+      const g = svgEl('g');
       let yCursor = padT + plotH;
       const parts = [
         [Number(s.cacheReadTokens || 0), '#14b8a6'],
@@ -8990,21 +10042,66 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
         g.appendChild(xl);
       }
 
-      g.appendChild(svgEl('rect', { x: (padL + i * stepW).toFixed(1), y: '0', width: Math.max(2, stepW).toFixed(1), height: String(H), fill: 'transparent' }));
-      const onHover = (ev) => {
-        const rawCr = Number(s.cacheRate || 0);
-        const cachePct = Number.isFinite(rawCr) ? (rawCr <= 1 ? rawCr * 100 : rawCr) : 0;
-        showGlobalTooltip(`第 ${s.idx ?? (i + 1)} 步 (${s.time || ''})`, s.modelDisplay || '', [
+      svg.appendChild(g);
+    });
+
+    svg.style.cursor = 'crosshair';
+    let tlRect = null;
+    let tlRectAt = 0;
+    let hoveredStepIdx = -1;
+
+    svg.addEventListener('pointerenter', () => {
+      tlRect = svg.getBoundingClientRect();
+      tlRectAt = performance.now();
+    }, { passive: true });
+
+    svg.addEventListener('pointermove', (ev) => {
+      const now = performance.now();
+      if (!tlRect || !tlRect.width || now - tlRectAt > 400) {
+        tlRect = svg.getBoundingClientRect();
+        tlRectAt = now;
+      }
+      if (!tlRect.width) return;
+      const svgX = ((ev.clientX - tlRect.left) / tlRect.width) * W;
+      if (svgX < padL - 2 || svgX > W - padR + 2) {
+        if (hoveredStepIdx >= 0) {
+          hoveredStepIdx = -1;
+          tlHoverBand.classList.remove('is-visible');
+          hideGlobalTooltip();
+        }
+        return;
+      }
+      const idx = Math.min(steps.length - 1, Math.max(0, Math.floor((svgX - padL) / stepW)));
+      if (idx === hoveredStepIdx && tipVisible && activeHoverAnchorEl === svg) {
+        moveGlobalTooltip(ev, false);
+        return;
+      }
+      hoveredStepIdx = idx;
+      tlHoverBand.setAttribute('x', (padL + idx * stepW).toFixed(1));
+      tlHoverBand.classList.add('is-visible');
+      const s = steps[idx];
+      const rawCr = Number(s.cacheRate || 0);
+      const cachePct = Number.isFinite(rawCr) ? (rawCr <= 1 ? rawCr * 100 : rawCr) : 0;
+      showGlobalTooltip(
+        `第 ${s.idx ?? (idx + 1)} 步 (${s.time || ''})`,
+        s.modelDisplay || '',
+        [
           { color: '#3b82f6', label: '上下文', value: formatTokensCompact(s.contextTokens), sensitive: true },
           { color: '#14b8a6', label: '缓存命中', value: `${Math.max(0, Math.min(100, cachePct)).toFixed(1)}%` },
           { color: '#a855f7', label: '输出', value: formatTokensCompact(s.outputTokens), sensitive: true },
-        ], ev);
-      };
-      g.addEventListener('mouseenter', onHover);
-      g.addEventListener('mousemove', onHover);
-      g.addEventListener('mouseleave', hideGlobalTooltip);
-      svg.appendChild(g);
-    });
+        ],
+        ev,
+        `tl:${idx}:${s.contextTokens || 0}`,
+        { anchorEl: svg }
+      );
+    }, { passive: true });
+
+    svg.addEventListener('pointerleave', () => {
+      tlRect = null;
+      hoveredStepIdx = -1;
+      tlHoverBand.classList.remove('is-visible');
+      hideGlobalTooltip();
+    }, { passive: true });
 
     wrap.appendChild(svg);
 
@@ -9037,7 +10134,11 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     formatUsdCompact,
     formatMonthDayZh,
     showGlobalTooltip,
+    moveGlobalTooltip,
     hideGlobalTooltip,
+    reconcileGlobalTooltipAnchor,
+    setElementTooltip,
+    bindInstantTooltips,
     renderSparkline,
     updateContextBarInPlace,
     renderAdaptiveTrend,
@@ -10978,8 +12079,13 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
           min,
           max,
           value: String(draft[k]),
-          title,
         });
+        inp.setAttribute('aria-label', title);
+        if (window.AgyCharts?.setElementTooltip) {
+          window.AgyCharts.setElementTooltip(inp, title);
+        } else {
+          inp.dataset.gtip = title;
+        }
         inp.addEventListener('input', () => { draft[k] = Number(inp.value) || (k === 'fps' ? 8 : 64); });
         spRow.appendChild(inp);
       }
@@ -11768,6 +12874,26 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     return `${mb.toFixed(2)} MB`;
   }
 
+  function setTip(el, spec) {
+    if (!el) return;
+    if (window.AgyCharts?.setElementTooltip) {
+      window.AgyCharts.setElementTooltip(el, spec);
+      return;
+    }
+    if (el.hasAttribute?.('title')) el.removeAttribute('title');
+    if (!spec) {
+      if (el.dataset) delete el.dataset.gtip;
+      delete el.__gtip;
+      return;
+    }
+    if (typeof spec === 'string') {
+      el.dataset.gtip = spec;
+    } else {
+      el.__gtip = spec;
+      el.dataset.gtipRich = '1';
+    }
+  }
+
   function formatHHmm(ts) {
     if (!ts) return '--:--';
     const d = new Date(ts);
@@ -12062,10 +13188,11 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
       if (!badge) continue;
       if (label) {
         badge.textContent = label;
-        badge.title = tooltip;
+        setTip(badge, tooltip);
         badge.classList.remove('hidden');
       } else {
         badge.textContent = '';
+        setTip(badge, null);
         badge.classList.add('hidden');
       }
     }
@@ -12379,8 +13506,13 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
   let activeFetchController = null;
   let activeFetchIndicatorTimer = null;
   const lastTabRenderSig = { live: '', analytics: '', steps: '', settings: '' };
+  let lastAdaptiveTrendSig = '';
+  let lastDonutsSig = '';
   let lastMonthlyChartSig = '';
   let lastHeatmap8wSig = '';
+  let lastRankingSig = '';
+  let lastBehaviorSig = '';
+  let lastSessionsWallSig = '';
   let sseDebounce = null;
   let resetRefreshTimer = null;
   let pasteParseTimer = null;
@@ -12491,7 +13623,7 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     if (els.privacyBlurBtn) {
       els.privacyBlurBtn.classList.toggle('active', on);
       els.privacyBlurBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
-      els.privacyBlurBtn.title = on ? '关闭隐私打码模式' : '开启隐私打码模式（隐藏费用/路径/标题）';
+      setTip(els.privacyBlurBtn, on ? '关闭隐私打码模式' : '开启隐私打码模式（隐藏费用/路径/标题）');
     }
     if (els.settingsPrivacyBlurToggle) {
       els.settingsPrivacyBlurToggle.checked = on;
@@ -12568,6 +13700,8 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     if (!Number.isFinite(width) || width < 180) return;
     if (lastChartRenderWidth > 0 && Math.abs(width - lastChartRenderWidth) < 24) return;
     lastChartRenderWidth = width;
+    lastAdaptiveTrendSig = '';
+    lastMonthlyChartSig = '';
     clearTimeout(chartResizeTimer);
     chartResizeTimer = setTimeout(() => {
       if (uiState.sessionDrillId && lastSessionData) {
@@ -13032,20 +14166,30 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
       }
     }
 
-    // Build rich dual-pool tooltip showing BOTH Gemini & Claude/GPT 5H/7D!
+    // Build rich dual-pool instant tooltip showing BOTH Gemini & Claude/GPT 5H/7D!
     if (els.liveStatusPill && pools.length) {
-      const tipLines = pools.map((p) => {
-        const name = p.id === 'claudeGpt' || p.id === 'claude_gpt' ? 'Claude+GPT' : 'Gemini';
+      const tipRows = pools.map((p) => {
+        const isCl = p.id === 'claudeGpt' || p.id === 'claude_gpt';
+        const name = isCl ? 'Claude+GPT' : 'Gemini';
         const isCal = p.sourceMode === 'calibrated' || p.sourceMode === 'snapshot';
         const pfx = isCal ? '' : '~';
         const r5 = p.fiveHour?.remainingPct ?? p.fiveHour?.estimatedRemainingPct;
         const r7 = p.weekly?.remainingPct ?? p.weekly?.estimatedRemainingPct;
-        const s5 = r5 != null ? `${pfx}${Math.round(Number(r5))}%` : '--';
-        const s7 = r7 != null ? `${pfx}${Math.round(Number(r7))}%` : '--';
-        const star = activePool && p.id === activePool.id ? '★ ' : '';
-        return `${star}${name}: 5H ${s5} · 7D ${s7}`;
+        const s5 = r5 != null ? `${pfx}${Number(r5).toFixed(1)}%` : '--';
+        const s7 = r7 != null ? `${pfx}${Number(r7).toFixed(1)}%` : '--';
+        const star = activePool && p.id === activePool.id ? ' ★' : '';
+        return {
+          color: isCl ? '#a855f7' : '#3b82f6',
+          label: `${name}${star}`,
+          value: `5h ${s5} · 周 ${s7}`,
+        };
       });
-      els.liveStatusPill.title = tipLines.join('\n');
+      setTip(els.liveStatusPill, {
+        key: `topPill:${tipRows.map((r) => `${r.label}=${r.value}`).join('|')}`,
+        title: '双模型池剩余估算',
+        badge: data?.live?.isActive ? '活跃输出中' : '实时跟踪',
+        rows: tipRows,
+      });
     }
 
     const isActive = Boolean(data?.live?.isActive);
@@ -13107,10 +14251,32 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
 
     const isLivePing = Boolean(live.isActive);
     if (window.AgyCharts?.renderSparkline) {
-      window.AgyCharts.renderSparkline(els.sparkTps, sparks.tokPerSec || [], { color: '#38bdf8', ping: isLivePing });
-      window.AgyCharts.renderSparkline(els.sparkTtft, sparks.ttftSec || [], { color: '#f59e0b', ping: isLivePing });
-      window.AgyCharts.renderSparkline(els.sparkCost, sparks.costUsd || [], { color: '#10b981', ping: isLivePing });
-      window.AgyCharts.renderSparkline(els.sparkTokens, sparks.tokens || [], { color: '#8b5cf6', ping: isLivePing });
+      window.AgyCharts.renderSparkline(els.sparkTps, sparks.tokPerSec || [], {
+        color: '#38bdf8',
+        ping: isLivePing,
+        label: '实时吞吐 (tok/s)',
+        formatValue: (v) => `${Number(v || 0).toFixed(1)} tok/s`,
+      });
+      window.AgyCharts.renderSparkline(els.sparkTtft, sparks.ttftSec || [], {
+        color: '#f59e0b',
+        ping: isLivePing,
+        label: '首字延迟 (TTFT)',
+        formatValue: (v) => `${Number(v || 0).toFixed(2)}s`,
+      });
+      window.AgyCharts.renderSparkline(els.sparkCost, sparks.costUsd || [], {
+        color: '#10b981',
+        ping: isLivePing,
+        label: '单轮参考费用',
+        sensitive: true,
+        formatValue: (v) => formatUsd(v),
+      });
+      window.AgyCharts.renderSparkline(els.sparkTokens, sparks.tokens || [], {
+        color: '#8b5cf6',
+        ping: isLivePing,
+        label: '单轮 Token 用量',
+        sensitive: true,
+        formatValue: (v) => formatTokens(v),
+      });
     }
 
     // 2. Context Window Bar (Fixed 5-Slot DOM updated in-place!)
@@ -13216,7 +14382,7 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
         const hasEstBar = (pool.fiveHour?.estimatedRemainingPct != null || pool.weekly?.estimatedRemainingPct != null);
         badge.textContent = hasEstBar ? '本地估算' : '本地实耗';
       }
-      if (pMeta.tooltip) badge.title = pMeta.tooltip;
+      if (pMeta.tooltip) setTip(badge, pMeta.tooltip);
       head.append(titleWrap, badge);
       card.appendChild(head);
 
@@ -13224,7 +14390,7 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
         const metaSub = document.createElement('div');
         metaSub.className = 'pool-models-sub';
         metaSub.textContent = pMeta.subtitleText;
-        if (pMeta.tooltip) metaSub.title = pMeta.tooltip;
+        if (pMeta.tooltip) setTip(metaSub, pMeta.tooltip);
         card.appendChild(metaSub);
       }
 
@@ -13355,7 +14521,6 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
         ? `${node.agentName} · ${node.title || ''}`
         : (node.title || node.conversationId || node.id || '未命名代理');
       title.textContent = displayName;
-      title.title = displayName;
 
       if (node.isSubagent || depth > 0) {
         const tag = document.createElement('span');
@@ -13401,6 +14566,17 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
         row.classList.add('clickable');
         row.addEventListener('click', () => openSessionDrill(navId));
       }
+
+      setTip(row, {
+        key: `tree:${navId || displayName}:${node.tokens || node.totalTokens || 0}:${node.isActive ? 1 : 0}`,
+        title: displayName,
+        badge: navId ? '点击查看详情' : (node.isActive ? '运行中' : ''),
+        rows: [
+          ...(mdlLabel ? [{ color: '#6366f1', label: '模型', value: String(mdlLabel).replace(/^models\//, '') }] : []),
+          { color: '#3b82f6', label: '累计 Token', value: formatTokens(node.tokens || node.totalTokens || 0), sensitive: true },
+          { color: '#10b981', label: '参考费用', value: formatUsd(node.costUsd || 0), sensitive: true },
+        ],
+      });
 
       row.append(left, right);
       item.appendChild(row);
@@ -13450,9 +14626,9 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     if (els.rangeSpanBadge) {
       const spanText = formatRangeSpanText(data?.dateRange);
       els.rangeSpanBadge.textContent = spanText;
-      els.rangeSpanBadge.title = data?.dateRange?.start && data?.dateRange?.end
+      setTip(els.rangeSpanBadge, data?.dateRange?.start && data?.dateRange?.end
         ? `统计区间：${data.dateRange.start} ~ ${data.dateRange.end}`
-        : '';
+        : null);
       els.rangeSpanBadge.classList.toggle('hidden', !spanText);
     }
 
@@ -13486,10 +14662,14 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
             btn.className = 'mini-seg-btn';
             btn.dataset.source = s.id;
             btn.textContent = s.label || s.id.toUpperCase();
-            btn.title = `${s.label || s.id}: ${s.calls || 0} 次调用`;
             els.clientSourceSeg.appendChild(btn);
           }
           bindClientSourceButtons();
+        }
+        const srcMap = new Map(srcs.map((s) => [s.id, s]));
+        for (const b of els.clientSourceSeg.querySelectorAll('button[data-source]')) {
+          const s = srcMap.get(b.dataset.source);
+          if (s) setTip(b, `${s.label || s.id}：${s.calls || 0} 次调用`);
         }
       }
       for (const b of els.clientSourceSeg.querySelectorAll('button')) {
@@ -13550,30 +14730,35 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     }
   }
 
-  function renderDonutRows(container, segments, onRowClick = null) {
-    if (!container) return;
+  function navigateDonutSegment(seg, onRowClick = null) {
+    if (!seg) return;
+    if (seg.model) {
+      uiState.stepModel = seg.model;
+      switchTab('steps');
+      switchStepsSub('list');
+      loadAnalytics({ preserveScroll: true });
+    } else if (typeof onRowClick === 'function') {
+      onRowClick(seg);
+    }
+  }
+
+  function renderDonutRows(container, segments, { onRowClick = null, donutHost = null, valueLabel = '数值明细', centerSub = '' } = {}) {
+    if (!container) return [];
     container.textContent = '';
     if (!segments.length) {
       const empty = document.createElement('div');
       empty.className = 'rank-empty';
       empty.textContent = '暂无统计数据';
       container.appendChild(empty);
-      return;
+      return [];
     }
-    for (const seg of segments) {
+    const rowEls = [];
+    segments.forEach((seg, idx) => {
       const row = document.createElement('div');
       const clickable = Boolean(seg.model || onRowClick);
       row.className = `donut-row${clickable ? ' clickable' : ''}`;
       if (clickable) {
-        row.addEventListener('click', () => {
-          if (seg.model) {
-            uiState.stepModel = seg.model;
-            switchTab('steps');
-            switchStepsSub('list');
-          } else if (onRowClick) {
-            onRowClick(seg);
-          }
-        });
+        row.addEventListener('click', () => navigateDonutSegment(seg, onRowClick));
       }
 
       const left = document.createElement('div');
@@ -13587,7 +14772,6 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
       const lbl = document.createElement('div');
       lbl.className = 'donut-row-label';
       lbl.textContent = seg.label;
-      lbl.title = seg.label;
       const sub = document.createElement('div');
       sub.className = `donut-row-sub${seg.sensitive ? ' gp-sensitive' : ''}`;
       sub.textContent = seg.subText || '';
@@ -13598,18 +14782,54 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
       pct.className = 'donut-row-pct';
       pct.textContent = `${Number(seg.pct || 0).toFixed(1)}%`;
 
+      setTip(row, {
+        key: `drow:${centerSub}:${idx}:${seg.label}:${seg.value}`,
+        title: seg.label,
+        badge: clickable ? '点击筛选明细' : centerSub,
+        rows: [
+          { color: seg.color || '#3b82f6', label: valueLabel, value: seg.subText || formatTokens(seg.value), sensitive: Boolean(seg.sensitive) },
+          { color: '#64748b', label: '区间占比', value: `${Number(seg.pct || 0).toFixed(1)}%` },
+        ],
+      });
+
+      row.addEventListener('pointerenter', () => {
+        donutHost?.__setDonutHoverIdx?.(idx);
+      }, { passive: true });
+      row.addEventListener('pointerleave', () => {
+        donutHost?.__setDonutHoverIdx?.(-1);
+      }, { passive: true });
+
       row.append(left, pct);
+      rowEls.push(row);
       container.appendChild(row);
-    }
+    });
+    return rowEls;
   }
 
-  function renderTokenAndTimingDonuts(data) {
+  function renderTokenAndTimingDonuts(data, force = false) {
     const charts = window.AgyCharts;
     if (!charts?.renderDonut) return;
     const ins = data?.insights || {};
     const kpi = data?.kpi || {};
     const tc = ins.tokenComposition || {};
     const timing = ins.timing || {};
+
+    const donutsSig = [
+      document.documentElement.getAttribute('data-theme') || '',
+      uiState.tokenMode,
+      kpi.totalTokens || 0,
+      tc.contextTotal || 0,
+      (data?.models || []).length,
+      timing.activeTimeSec ?? timing.activeDurationSec ?? 0,
+      timing.ttftSec || 0,
+      timing.streamingSec || 0,
+      timing.toolTimeSec || 0,
+      timing.decodeTps || 0,
+    ].join('|');
+    if (!force && donutsSig === lastDonutsSig && els.tokenDonut?.childElementCount > 0 && els.timingDonut?.childElementCount > 0) {
+      return;
+    }
+    lastDonutsSig = donutsSig;
 
     // M2: Token Statistics Donut
     let tokenSegs = [];
@@ -13676,14 +14896,26 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
         b.classList.toggle('active', b.dataset.tmode === uiState.tokenMode);
       }
     }
+    let tokenRowEls = [];
     charts.renderDonut(els.tokenDonut, {
       size: 92,
       stroke: 10,
       centerMain: tokenCenter,
       centerSub: tokenSubLabel,
+      valueLabel: 'Token 用量',
       segments: tokenSegs,
+      onHoverSegment: (idx) => {
+        tokenRowEls.forEach((r, i) => r.classList.toggle('is-hovered', i === idx));
+      },
+      onSegmentClick: (seg) => {
+        if (seg?.model) navigateDonutSegment(seg);
+      },
     });
-    renderDonutRows(els.tokenBreakdown, tokenSegs);
+    tokenRowEls = renderDonutRows(els.tokenBreakdown, tokenSegs, {
+      donutHost: els.tokenDonut,
+      valueLabel: 'Token 用量',
+      centerSub: tokenSubLabel,
+    });
 
     // M3: Timing Statistics Donut
     const actSec = Number(timing.activeTimeSec ?? timing.activeDurationSec ?? 0);
@@ -13718,17 +14950,26 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
         pct: sumSec > 0 ? (toolSec / sumSec) * 100 : 0,
       },
     ];
+    let timingRowEls = [];
     charts.renderDonut(els.timingDonut, {
       size: 92,
       stroke: 10,
       centerMain: formatDuration(actSec),
       centerSub: '活跃时长',
+      valueLabel: '累计耗时',
       segments: timingSegs,
+      onHoverSegment: (idx) => {
+        timingRowEls.forEach((r, i) => r.classList.toggle('is-hovered', i === idx));
+      },
     });
-    renderDonutRows(els.timingBreakdown, timingSegs);
+    timingRowEls = renderDonutRows(els.timingBreakdown, timingSegs, {
+      donutHost: els.timingDonut,
+      valueLabel: '累计耗时',
+      centerSub: '活跃时长',
+    });
   }
 
-  function renderBehaviorInsightsCard(data) {
+  function renderBehaviorInsightsCard(data, force = false) {
     const ins = data?.insights || {};
     const tab = uiState.behaviorTab;
     const cfgMap = {
@@ -13738,6 +14979,12 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     };
     const cfg = cfgMap[tab] || cfgMap.skills;
     const totalCount = cfg.items.reduce((acc, it) => acc + Number(it.count || 0), 0);
+
+    const bSig = `${tab}|${uiState.behaviorSort}|${uiState.behaviorSearch}|${uiState[cfg.stateKey] || ''}|${cfg.items.length}|${totalCount}`;
+    if (!force && bSig === lastBehaviorSig && els.behaviorRankList?.childElementCount > 0) {
+      return;
+    }
+    lastBehaviorSig = bSig;
 
     if (els.behaviorCountSub) {
       els.behaviorCountSub.textContent = `${cfg.items.length} ${cfg.unit} · ${totalCount} ${cfg.verb}`;
@@ -13765,10 +15012,17 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     });
   }
 
-  function renderWorkspaceSessionsWall(data) {
+  function renderWorkspaceSessionsWall(data, force = false) {
     const ins = data?.insights || {};
     const workspaces = Array.isArray(ins.workspaces) ? ins.workspaces : [];
     const allCards = Array.isArray(ins.sessionCards) ? ins.sessionCards : [];
+
+    const firstCard = allCards[0] || null;
+    const swSig = `${uiState.workspace}|${uiState.sessionSort}|${uiState.sessionSearch}|${workspaces.length}|${allCards.length}|${firstCard?.conversationId || ''}:${firstCard?.totalTokens || 0}`;
+    if (!force && swSig === lastSessionsWallSig && els.sessionsCardsGrid?.childElementCount > 0) {
+      return;
+    }
+    lastSessionsWallSig = swSig;
 
     // Workspace filter pills
     if (els.workspacePills) {
@@ -13788,7 +15042,7 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
         btn.type = 'button';
         btn.className = `ws-pill gp-sensitive${uiState.workspace === ws.name ? ' active' : ''}`;
         btn.textContent = `${ws.name} ${ws.count}`;
-        btn.title = `${ws.name} (${ws.count} 会话)`;
+        setTip(btn, `${ws.name}（${ws.count} 个会话）`);
         btn.addEventListener('click', () => {
           uiState.workspace = uiState.workspace === ws.name ? '' : ws.name;
           loadAnalytics({ preserveScroll: true });
@@ -13834,15 +15088,17 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
       const card = document.createElement('button');
       card.type = 'button';
       card.className = 'session-card';
-      card.title = '点击查看会话详情、上下文构成与调用时间线';
       card.addEventListener('click', () => openSessionDrill(c.drillConversationId || c.conversationId));
+
+      const fullTitle = c.title || c.conversationId || '未命名会话';
+      const wsName = c.workspace || 'default-workspace';
+      const pct = clamp(c.contextPct || 0, 0, 100, 0);
 
       const head = document.createElement('div');
       head.className = 'session-card-head';
       const title = document.createElement('div');
       title.className = 'session-card-title gp-sensitive';
-      title.textContent = c.title || c.conversationId || '未命名会话';
-      title.title = title.textContent;
+      title.textContent = fullTitle;
       const timeBox = document.createElement('div');
       timeBox.className = 'session-card-time tabular';
       timeBox.textContent = c.lastActiveRel || c.lastActiveDate || '';
@@ -13852,18 +15108,15 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
       badges.className = 'session-card-badges';
       const wsTag = document.createElement('span');
       wsTag.className = 'ws-badge gp-sensitive';
-      wsTag.textContent = c.workspace || 'default-workspace';
-      wsTag.title = wsTag.textContent;
+      wsTag.textContent = wsName;
       badges.appendChild(wsTag);
       if (c.primaryModelDisplay) {
         const mdlTag = document.createElement('span');
         mdlTag.className = 'ws-badge';
         mdlTag.textContent = c.primaryModelDisplay;
-        mdlTag.title = c.primaryModelDisplay;
         badges.appendChild(mdlTag);
       }
 
-      const pct = clamp(c.contextPct || 0, 0, 100, 0);
       const barColor = pct >= 85 ? 'var(--rose)' : pct >= 60 ? 'var(--amber)' : '#14b8a6';
       const ctxRow = document.createElement('div');
       ctxRow.className = 'session-card-ctx-bar';
@@ -13889,16 +15142,44 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
       mRight.textContent = formatUsd(c.estimatedCostUsd || 0);
       metrics.append(mLeft, mRight);
 
+      setTip(card, {
+        key: `scard:${c.conversationId || fullTitle}:${c.totalTokens || 0}:${pct.toFixed(0)}`,
+        title: fullTitle,
+        badge: '点击钻取详情',
+        rows: [
+          { color: '#6366f1', label: '工作区', value: wsName, sensitive: true },
+          ...(c.primaryModelDisplay ? [{ color: '#8b5cf6', label: '主模型', value: c.primaryModelDisplay }] : []),
+          { color: '#3b82f6', label: '累计消耗', value: `${formatTokens(c.totalTokens || 0)} (${c.turns || 0} 轮)`, sensitive: true },
+          { color: '#10b981', label: '参考费用', value: formatUsd(c.estimatedCostUsd || 0), sensitive: true },
+          { color: '#14b8a6', label: '上下文占用', value: `${pct.toFixed(1)}% (${formatTokens(c.contextUsed || 0)})`, sensitive: true },
+        ],
+      });
+
       card.append(head, badges, ctxRow, metrics);
       els.sessionsCardsGrid.appendChild(card);
     }
   }
 
-  function renderAdaptiveTrendCard(data) {
+  function buildAdaptiveTrendSig(trend) {
+    const buckets = Array.isArray(trend?.buckets) ? trend.buckets : [];
+    const lastB = buckets[buckets.length - 1] || null;
+    const tokSum = buckets.reduce((a, b) => a + Number(b?.totalTokens || 0), 0);
+    const costSum = buckets.reduce((a, b) => a + Number(b?.costUsd || 0), 0);
+    const w = els.adaptiveTrendChart ? Math.round(els.adaptiveTrendChart.clientWidth || 0) : 0;
+    const theme = document.documentElement.getAttribute('data-theme') || '';
+    return `${theme}|${w}|${trend?.mode || ''}|${buckets.length}|${lastB?.date || ''}:${lastB?.hour ?? ''}|${tokSum}|${costSum.toFixed(4)}|${uiState.trendMetric}|${uiState.day}`;
+  }
+
+  function renderAdaptiveTrendCard(data, force = false) {
     const trend = data?.adaptiveTrend || buildFallbackTrend(data);
     const modeTitles = { hourly: '分时消耗趋势', daily: '每日消耗趋势', heatmap: '活跃热力日历' };
     if (els.adaptiveTrendTitle) els.adaptiveTrendTitle.textContent = modeTitles[trend.mode] || '趋势概览';
     if (els.adaptiveTrendSub) els.adaptiveTrendSub.textContent = trend.granularityLabel || '';
+    const sig = buildAdaptiveTrendSig(trend);
+    if (!force && sig === lastAdaptiveTrendSig && els.adaptiveTrendChart?.childElementCount > 0) {
+      return;
+    }
+    lastAdaptiveTrendSig = sig;
     window.AgyCharts?.renderAdaptiveTrend?.(els.adaptiveTrendChart, trend, {
       metric: uiState.trendMetric,
       activeDay: uiState.day,
@@ -14024,9 +15305,25 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
           els.agentSplitMeta.textContent = `${mainTurns} / ${subTurns} 轮`;
         }
       }
-      els.agentSplitStrip.title = tokSum > 0
-        ? `主代理: ${formatTokens(mainTok)} (${mainTurns} 轮 · ${formatUsd(mainCost)}) | 子代理: ${formatTokens(subTok)} (${subTurns} 轮 · ${formatUsd(subCost)})`
-        : `主代理 ${mainTurns} 轮 · 子代理 ${subTurns} 轮`;
+      setTip(els.agentSplitStrip, {
+        key: `asplit:${mainTok}:${subTok}:${mainTurns}:${subTurns}`,
+        title: '主代理 vs 子代理分流明细',
+        badge: `${turnSum} 轮调用`,
+        rows: [
+          {
+            color: '#3b82f6',
+            label: `主代理 (${mainPct}%)`,
+            value: tokSum > 0 ? `${formatTokens(mainTok)} · ${mainTurns} 轮 · ${formatUsd(mainCost)}` : `${mainTurns} 轮`,
+            sensitive: tokSum > 0,
+          },
+          {
+            color: '#a855f7',
+            label: `子代理 (${subPct}%)`,
+            value: tokSum > 0 ? `${formatTokens(subTok)} · ${subTurns} 轮 · ${formatUsd(subCost)}` : `${subTurns} 轮`,
+            sensitive: tokSum > 0,
+          },
+        ],
+      });
       if (els.agentSplitMainBar && els.agentSplitSubBar) {
         els.agentSplitMainBar.style.width = (tokSum === 0 && turnSum === 0) ? '0%' : `${mainPct}%`;
         els.agentSplitSubBar.style.width = (tokSum === 0 && turnSum === 0) ? '0%' : `${subPct}%`;
@@ -14076,13 +15373,20 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     return { mode: 'daily', granularityLabel: '', buckets: [] };
   }
 
-  function renderUnifiedRanking(data) {
+  function renderUnifiedRanking(data, force = false) {
     const host = els.rankingListHost;
     if (!host) return;
-    host.textContent = '';
 
     const dim = uiState.rankDim;
     const metric = uiState.rankMetric;
+    const kpi = data?.kpi || {};
+    const rSig = `${dim}|${metric}|${kpi.totalTokens || 0}|${kpi.totalTurns || 0}|${(data?.models || []).length}|${(data?.projectRankings || []).length}|${(data?.insights?.sessionCards || []).length}`;
+    if (!force && rSig === lastRankingSig && host.childElementCount > 0) {
+      return;
+    }
+    lastRankingSig = rSig;
+    host.textContent = '';
+
     let items = [];
 
     if (dim === 'models') {
@@ -14090,15 +15394,26 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
       items = models.map((m) => {
         const poolLbl = m.poolName || (m.poolId === 'claudeGpt' ? 'Claude+GPT' : 'Gemini');
         const hitPct = normPct(m.cacheHitRate || 0);
-        const breakdownTip = `${m.modelDisplay || m.model}\n总计 ${formatTokens(m.totalTokens || 0)} = 新输入 ${formatTokens(m.inputTokens || 0)} + 缓存读取 ${formatTokens(m.cacheReadTokens || 0)} (${formatPct1(hitPct)}%) + 输出 ${formatTokens(m.outputTokens || 0)}\n${Number(m.totalTurns ?? m.calls ?? 0)} 轮 · 参考费用 ${formatUsd(m.estimatedCostUsd ?? m.costUsd ?? 0)}`;
+        const turnsCnt = Number(m.totalTurns ?? m.calls ?? 0);
+        const costVal = Number(m.estimatedCostUsd ?? m.costUsd ?? 0);
         return {
           id: m.model,
           label: m.modelDisplay || m.model,
           sub: `${poolLbl} · 缓存 ${formatPct1(hitPct)}%`,
-          tooltip: breakdownTip,
+          tipSpec: {
+            key: `urm:${m.model}:${m.totalTokens || 0}`,
+            title: m.modelDisplay || m.model,
+            badge: '点击筛选明细',
+            rows: [
+              { color: '#3b82f6', label: '总 Token', value: formatTokens(m.totalTokens || 0), sensitive: true },
+              { color: '#6366f1', label: '新输入 / 输出', value: `${formatTokens(m.inputTokens || 0)} / ${formatTokens(m.outputTokens || 0)}`, sensitive: true },
+              { color: '#14b8a6', label: '缓存读取', value: `${formatTokens(m.cacheReadTokens || 0)} (${formatPct1(hitPct)}%)`, sensitive: true },
+              { color: '#10b981', label: '轮次 · 费用', value: `${turnsCnt} 轮 · ${formatUsd(costVal)}`, sensitive: true },
+            ],
+          },
           tokens: Number(m.totalTokens || 0),
-          cost: Number(m.estimatedCostUsd ?? m.costUsd ?? 0),
-          calls: Number(m.totalTurns ?? m.calls ?? 0),
+          cost: costVal,
+          calls: turnsCnt,
           sensitive: false,
           onClick: () => {
             uiState.stepModel = m.model || '';
@@ -14110,31 +15425,67 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
       });
     } else if (dim === 'projects') {
       const projs = Array.isArray(data?.projectRankings) ? data.projectRankings : [];
-      items = projs.map((p) => ({
-        id: p.workspace,
-        label: p.label || p.workspace || '未归类工作区',
-        sub: `${Number(p.sessions || 0)} 会话 · 缓存 ${formatPct1(p.cacheHitPct || 0)}%`,
-        tokens: Number(p.tokens || p.totalTokens || 0),
-        cost: Number(p.costUsd || p.estimatedCostUsd || 0),
-        calls: Number(p.calls || 0),
-        sensitive: true,
-        onClick: null,
-      }));
+      items = projs.map((p) => {
+        const lbl = p.label || p.workspace || '未归类工作区';
+        const tokVal = Number(p.tokens || p.totalTokens || 0);
+        const costVal = Number(p.costUsd || p.estimatedCostUsd || 0);
+        const callsVal = Number(p.calls || 0);
+        return {
+          id: p.workspace,
+          label: lbl,
+          sub: `${Number(p.sessions || 0)} 会话 · 缓存 ${formatPct1(p.cacheHitPct || 0)}%`,
+          tipSpec: {
+            key: `urp:${lbl}:${tokVal}`,
+            title: lbl,
+            badge: `${Number(p.sessions || 0)} 个会话`,
+            rows: [
+              { color: '#3b82f6', label: '累计 Token', value: formatTokens(tokVal), sensitive: true },
+              { color: '#10b981', label: '参考费用', value: formatUsd(costVal), sensitive: true },
+              { color: '#a855f7', label: '调用轮次', value: `${callsVal} 轮` },
+              { color: '#14b8a6', label: '缓存命中率', value: `${formatPct1(p.cacheHitPct || 0)}%` },
+            ],
+          },
+          tokens: tokVal,
+          cost: costVal,
+          calls: callsVal,
+          sensitive: true,
+          onClick: null,
+        };
+      });
     } else {
       // Prefer full data.insights.sessionCards (contains workspace + primaryModelDisplay!)
       const rawSess = Array.isArray(data?.insights?.sessionCards) && data.insights.sessionCards.length
         ? data.insights.sessionCards
         : (Array.isArray(data?.sessions?.items) ? data.sessions.items : (Array.isArray(data?.sessions) ? data.sessions : []));
-      items = rawSess.map((s) => ({
-        id: s.conversationId || s.id,
-        label: s.title || s.conversationId || '未命名会话',
-        sub: [s.workspace, s.primaryModelDisplay || s.model].filter(Boolean).join(' · '),
-        tokens: Number(s.totalTokens || s.tokens || 0),
-        cost: Number(s.estimatedCostUsd ?? s.costUsd ?? 0),
-        calls: Number(s.turns ?? s.calls ?? 0),
-        sensitive: true,
-        onClick: (s.drillConversationId || s.conversationId) ? () => openSessionDrill(s.drillConversationId || s.conversationId) : null,
-      }));
+      items = rawSess.map((s) => {
+        const lbl = s.title || s.conversationId || '未命名会话';
+        const tokVal = Number(s.totalTokens || s.tokens || 0);
+        const costVal = Number(s.estimatedCostUsd ?? s.costUsd ?? 0);
+        const callsVal = Number(s.turns ?? s.calls ?? 0);
+        const drillId = s.drillConversationId || s.conversationId;
+        return {
+          id: s.conversationId || s.id,
+          label: lbl,
+          sub: [s.workspace, s.primaryModelDisplay || s.model].filter(Boolean).join(' · '),
+          tipSpec: {
+            key: `urs:${drillId || lbl}:${tokVal}`,
+            title: lbl,
+            badge: drillId ? '点击钻取详情' : '',
+            rows: [
+              ...(s.workspace ? [{ color: '#6366f1', label: '工作区', value: s.workspace, sensitive: true }] : []),
+              ...((s.primaryModelDisplay || s.model) ? [{ color: '#8b5cf6', label: '主模型', value: s.primaryModelDisplay || s.model }] : []),
+              { color: '#3b82f6', label: '累计 Token', value: formatTokens(tokVal), sensitive: true },
+              { color: '#10b981', label: '参考费用', value: formatUsd(costVal), sensitive: true },
+              { color: '#a855f7', label: '调用轮次', value: `${callsVal} 轮` },
+            ],
+          },
+          tokens: tokVal,
+          cost: costVal,
+          calls: callsVal,
+          sensitive: true,
+          onClick: drillId ? () => openSessionDrill(drillId) : null,
+        };
+      });
     }
 
     const getVal = (it) => (metric === 'cost' ? it.cost : metric === 'calls' ? it.calls : it.tokens);
@@ -14178,8 +15529,6 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
       const nameEl = document.createElement('span');
       nameEl.className = `urank-name${it.sensitive ? ' gp-sensitive' : ''}`;
       nameEl.textContent = it.label;
-      nameEl.title = it.tooltip || it.label;
-      if (it.tooltip) row.title = it.tooltip;
       txtWrap.appendChild(nameEl);
       if (it.sub) {
         const subEl = document.createElement('span');
@@ -14210,6 +15559,10 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
         chev.setAttribute('aria-hidden', 'true');
         right.appendChild(chev);
         row.addEventListener('click', it.onClick);
+      }
+
+      if (it.tipSpec) {
+        setTip(row, it.tipSpec);
       }
 
       row.append(left, right);
@@ -14365,7 +15718,7 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
       const mName = document.createElement('div');
       mName.className = 'step-model-name';
       mName.textContent = String(step.modelDisplay || step.model || '--').replace(/^models\//, '');
-      mName.title = step.modelDisplay || step.model || '';
+      setTip(mName, step.modelDisplay || step.model || '');
       tdModel.appendChild(mName);
       if (step.convTitle || stepRole.isSub) {
         const cTitle = document.createElement('div');
@@ -14374,7 +15727,7 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
           ? (step.convTitle ? `${stepRole.label} · ${step.convTitle}` : stepRole.label)
           : step.convTitle;
         cTitle.textContent = subText;
-        cTitle.title = subText;
+        setTip(cTitle, subText);
         tdModel.appendChild(cTitle);
       }
       const inlineTime = document.createElement('div');
@@ -14470,9 +15823,15 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
       if (p.val <= 0) continue;
       const seg = document.createElement('div');
       seg.className = 'wf-seg';
-      seg.style.width = `${Math.max(4, (p.val / timeSum) * 100).toFixed(1)}%`;
+      const pctVal = (p.val / timeSum) * 100;
+      seg.style.width = `${Math.max(4, pctVal).toFixed(1)}%`;
       seg.style.background = p.color;
-      seg.title = `${p.label}: ${formatDuration(p.val)}`;
+      setTip(seg, {
+        key: `wf:${p.key}:${p.val.toFixed(3)}`,
+        title: p.label === 'TTFT' ? '首字等待 (TTFT)' : p.label === 'Stream' ? '流式输出与思考' : '工具调用执行',
+        badge: `${pctVal.toFixed(1)}%`,
+        rows: [{ color: p.color, label: '阶段耗时', value: formatDuration(p.val) }],
+      });
       wfBar.appendChild(seg);
     }
 
@@ -14747,9 +16106,9 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     if (isManual) {
       badge.classList.add('is-manual');
       badge.textContent = '手动覆盖';
-      badge.title = pMeta.freshnessLabel
+      setTip(badge, pMeta.freshnessLabel
         ? `当前已手动锁定预算（${pMeta.freshnessLabel}），取消勾选并恢复估算可重新启用 WLS 自学习`
-        : '当前已手动锁定预算，取消勾选并恢复估算可重新启用 WLS 自学习';
+        : '当前已手动锁定预算，取消勾选并恢复估算可重新启用 WLS 自学习');
     } else if (isLearned) {
       const learnedWin = fiveSrc === 'learned' ? pool.fiveHour : pool.weekly;
       const samples = Number(learnedWin?.wlsSamples ?? 0);
@@ -14766,15 +16125,20 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
       badge.textContent = parts.join(' · ');
       const b5 = Number(pool.fiveHour?.budgetUsd || 0);
       const b7 = Number(pool.weekly?.budgetUsd || 0);
-      const tipParts = ['quota_v3 贝叶斯 WLS 自学习预算（非手动锁定）'];
-      if (pMeta.freshnessLabel) tipParts.push(`锚点：${pMeta.freshnessLabel}`);
-      if (b5 > 0 || b7 > 0) tipParts.push(`当前有效预算：5h $${Math.round(b5)} / 周 $${Math.round(b7)}`);
-      if (cumDp !== null) tipParts.push(`累计观测降幅：${cumDp.toFixed(1)}%`);
-      badge.title = tipParts.join(' · ');
+      setTip(badge, {
+        key: `wls:${pool.id}:${b5.toFixed(1)}:${b7.toFixed(1)}:${samples}`,
+        title: 'quota_v3 贝叶斯 WLS 自学习预算',
+        badge: pMeta.freshnessLabel || '',
+        rows: [
+          ...(b5 > 0 || b7 > 0 ? [{ color: '#10b981', label: '当前有效预算', value: `5h $${Math.round(b5)} · 周 $${Math.round(b7)}`, sensitive: true }] : []),
+          ...(cumDp !== null ? [{ color: '#3b82f6', label: '累计观测降幅', value: `${cumDp.toFixed(1)}%` }] : []),
+          ...(rmse !== null ? [{ color: '#a855f7', label: '拟合残差 RMSE', value: `${rmse.toFixed(2)}%` }] : []),
+        ],
+      });
     } else {
       badge.classList.add('is-preset');
       badge.textContent = pMeta.freshnessLabel ? `档位预设 · ${pMeta.freshnessLabel}` : '档位预设';
-      badge.title = '使用当前套餐档位的 quota_v3 默认预算（模型家族 + 0.5x 缓存读 + 推理档位加权），累积观测 >= 6% 后自动启用 WLS 自学习';
+      setTip(badge, '使用当前套餐档位的 quota_v3 默认预算（模型家族 + 0.5x 缓存读 + 推理档位加权），累积观测 >= 6% 后自动启用 WLS 自学习');
     }
   }
 
@@ -14959,9 +16323,15 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
       if (c.bytes <= 0) continue;
       const seg = document.createElement('div');
       seg.className = 'wf-seg';
-      seg.style.width = `${Math.max(2, (c.bytes / catSum) * 100).toFixed(1)}%`;
+      const pctVal = (c.bytes / catSum) * 100;
+      seg.style.width = `${Math.max(2, pctVal).toFixed(1)}%`;
       seg.style.background = c.color;
-      seg.title = `${c.label}: ${formatBytesMB(c.bytes)}`;
+      setTip(seg, {
+        key: `braincat:${c.label}:${c.bytes}`,
+        title: c.label,
+        badge: `${pctVal.toFixed(1)}%`,
+        rows: [{ color: c.color, label: '磁盘占用', value: formatBytesMB(c.bytes) }],
+      });
       bar.appendChild(seg);
     }
     host.appendChild(bar);
@@ -14991,7 +16361,7 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
         const title = document.createElement('span');
         title.className = 'brain-sess-title gp-sensitive';
         title.textContent = s.title || s.id || '未命名会话';
-        title.title = s.title || s.path || '';
+        setTip(title, s.title || s.path || '');
         const sz = document.createElement('span');
         sz.className = 'brain-sess-size tabular';
         const sessBytes = Number(s.totalBytes ?? s.bytes ?? (Number(s.totalMB ?? s.mb ?? 0) * 1024 * 1024));
@@ -15085,7 +16455,7 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
       const vEl = document.createElement('span');
       vEl.className = `doctor-v tabular${sensitive ? ' gp-sensitive' : ''}`;
       vEl.textContent = String(v);
-      vEl.title = String(v);
+      setTip(vEl, String(v));
       item.append(kEl, vEl);
       host.appendChild(item);
     }
@@ -15205,7 +16575,7 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
       subLine.className = 'step-conv-sub';
       const toolsStr = Array.isArray(step.tools) && step.tools.length ? ` · ${step.tools.slice(0, 3).join(', ')}` : '';
       subLine.textContent = `${roleInfo.label}${toolsStr}`;
-      subLine.title = subLine.textContent;
+      setTip(subLine, subLine.textContent);
       tdModel.appendChild(subLine);
       const inlineT = document.createElement('div');
       inlineT.className = 'step-inline-time tabular';
@@ -15311,6 +16681,7 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     }
     window.AgyCharts?.renderSessionTimeline?.(els.sessionTimelineChart, timeline);
     renderSessionCallsTable(data);
+    window.AgyCharts?.reconcileGlobalTooltipAnchor?.();
   }
 
   function renderAllViews(data) {
@@ -15329,6 +16700,7 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
       if (uiState.settingsSub === 'calibration') syncManualCalFields(data, { fromAutoRefresh: true });
       else if (uiState.settingsSub === 'appearance' && data?.doctor && !lastDoctorData) renderDoctorCard(data.doctor);
     }
+    window.AgyCharts?.reconcileGlobalTooltipAnchor?.();
   }
 
   // =========================================================

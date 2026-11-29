@@ -1,6 +1,7 @@
 import AppKit
 import Darwin
 import Foundation
+import ImageIO
 import Vision
 import WebKit
 
@@ -199,14 +200,105 @@ final class ModalWindow: NSWindow {
     }
 }
 
+@MainActor
+final class AlwaysHoverWKWebView: WKWebView {
+    private static let trackingTagKey = "gpAlwaysHover"
+    private var alwaysHoverTrackingArea: NSTrackingArea?
+    private var lastInactiveDispatchUptime: TimeInterval = 0
+    private var inactiveCursorInside = false
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        true
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = alwaysHoverTrackingArea {
+            removeTrackingArea(existing)
+        }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseEnteredAndExited, .mouseMoved, .inVisibleRect, .activeAlways],
+            owner: self,
+            userInfo: [Self.trackingTagKey: true]
+        )
+        addTrackingArea(area)
+        alwaysHoverTrackingArea = area
+    }
+
+    private var needsInactiveSyntheticHover: Bool {
+        !NSApp.isActive || window?.isKeyWindow != true
+    }
+
+    private func isOurAlwaysTrackingEvent(_ event: NSEvent) -> Bool {
+        (event.trackingArea?.userInfo?[Self.trackingTagKey] as? Bool) == true
+    }
+
+    func dispatchScreenHover(screenPoint: NSPoint, phase: String, force: Bool = false) {
+        guard let win = window, bounds.width > 1, bounds.height > 1 else { return }
+        let winPt = win.convertPoint(fromScreen: screenPoint)
+        dispatchWindowPointHover(winPt, phase: phase, force: force)
+    }
+
+    private func dispatchWindowPointHover(_ winPt: NSPoint, phase: String, force: Bool = false) {
+        guard bounds.width > 1, bounds.height > 1 else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if phase == "move" && !force && (now - lastInactiveDispatchUptime) < (1.0 / 90.0) {
+            return
+        }
+        lastInactiveDispatchUptime = now
+
+        let localPt = convert(winPt, from: nil)
+        let cssX = localPt.x
+        let cssY = isFlipped ? localPt.y : (bounds.height - localPt.y)
+        let nx = max(0.0, min(1.0, cssX / bounds.width))
+        let ny = max(0.0, min(1.0, cssY / bounds.height))
+        let script = String(
+            format: "window.__agyDispatchInactiveHover?.(%.5f, %.5f, '%@')",
+            Double(nx),
+            Double(ny),
+            phase
+        )
+        evaluateJavaScript(script, completionHandler: nil)
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        if isOurAlwaysTrackingEvent(event) {
+            guard needsInactiveSyntheticHover else { return }
+            inactiveCursorInside = true
+            dispatchWindowPointHover(event.locationInWindow, phase: "move", force: true)
+            return
+        }
+        super.mouseEntered(with: event)
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        guard needsInactiveSyntheticHover else { return }
+        inactiveCursorInside = true
+        dispatchWindowPointHover(event.locationInWindow, phase: "move")
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        if isOurAlwaysTrackingEvent(event) {
+            if inactiveCursorInside || needsInactiveSyntheticHover {
+                inactiveCursorInside = false
+                dispatchWindowPointHover(event.locationInWindow, phase: "leave", force: true)
+            }
+            return
+        }
+        super.mouseExited(with: event)
+    }
+}
+
 @main
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavigationDelegate {
     private var statusItem: NSStatusItem!
     private var petPanel: DraggablePetPanel!
-    private var petWebView: WKWebView!
+    private var petWebView: AlwaysHoverWKWebView!
     private var modalWindow: ModalWindow!
-    private var modalWebView: WKWebView!
+    private var modalWebView: AlwaysHoverWKWebView!
 
     private var serverProcess: Process?
     private var stdoutPipe: Pipe?
@@ -552,7 +644,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             }
         }
         localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] event in
-            self?.handleDesktopPointerMoved()
+            guard let self else { return event }
+            if let win = event.window, win === self.modalWindow {
+                if self.cursorWasInsidePet || self.cursorWasNearPet {
+                    self.handleDesktopPointerMoved()
+                }
+                return event
+            }
+            self.handleDesktopPointerMoved()
             return event
         }
 
@@ -705,6 +804,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         let shouldIgnore = !hit
         if panel.ignoresMouseEvents != shouldIgnore {
             panel.ignoresMouseEvents = shouldIgnore
+            if !shouldIgnore && isPetLoaded && (!NSApp.isActive || !panel.isKeyWindow) {
+                petWebView?.dispatchScreenHover(screenPoint: mouseLoc, phase: "move", force: true)
+            }
         }
     }
 
@@ -954,7 +1056,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         return nil
     }
 
+    private func extractClipboardImageData() -> Data? {
+        let pb = NSPasteboard.general
+        if let png = pb.data(forType: .png), !png.isEmpty, png.count <= 32 * 1024 * 1024 {
+            return png
+        }
+        if let tiff = pb.data(forType: .tiff), !tiff.isEmpty, tiff.count <= 64 * 1024 * 1024 {
+            return tiff
+        }
+        return nil
+    }
+
+    nonisolated private static func decodeClipboardCGImage(from data: Data) -> CGImage? {
+        guard let src = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let cg = CGImageSourceCreateImageAtIndex(src, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary) else {
+            return nil
+        }
+        guard cg.width >= 140, cg.height >= 70, cg.width <= 4200, cg.height <= 3200 else {
+            return nil
+        }
+        return cg
+    }
+
     private func extractClipboardCGImage() -> CGImage? {
+        if let rawData = extractClipboardImageData(), let cg = Self.decodeClipboardCGImage(from: rawData) {
+            return cg
+        }
         let pb = NSPasteboard.general
         guard let image = NSImage(pasteboard: pb) else { return nil }
         var rect = NSRect(origin: .zero, size: image.size)
@@ -1040,6 +1167,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         let plainText = (NSPasteboard.general.string(forType: .string) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if !plainText.isEmpty && Self.looksLikeViewUsageText(plainText) {
             submitAutoCalibrateRawText(plainText, source: "clipboard_text", baseURL: baseURL, manual: manual, changeCount: effectiveChangeCount)
+            return
+        }
+        if let rawImageData = extractClipboardImageData() {
+            clipboardOcrInFlight = true
+            DispatchQueue.global(qos: manual ? .userInitiated : .utility).async { [weak self] in
+                let ocrText: String? = {
+                    guard let cg = Self.decodeClipboardCGImage(from: rawImageData) else { return nil }
+                    return Self.recognizeViewUsageText(from: cg)
+                }()
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.clipboardOcrInFlight = false
+                    if let text = ocrText, Self.looksLikeViewUsageText(text) {
+                        self.submitAutoCalibrateRawText(text, source: "clipboard_ocr", baseURL: baseURL, manual: manual, changeCount: effectiveChangeCount)
+                    } else if manual {
+                        self.notifyPetAutoSyncToast("剪贴板图片未识别出官方 View Usage 额度", isError: true)
+                    }
+                }
+            }
             return
         }
         guard let cgImage = extractClipboardCGImage() else {
@@ -1435,7 +1581,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         config.userContentController.addUserScript(makeClipboardUserScript(bridgeName: "petBridge"))
         config.userContentController.add(WeakScriptMessageHandler(target: self), name: "petBridge")
 
-        petWebView = WKWebView(frame: NSRect(origin: .zero, size: initialFrame.size), configuration: config)
+        petWebView = AlwaysHoverWKWebView(frame: NSRect(origin: .zero, size: initialFrame.size), configuration: config)
         petWebView.autoresizingMask = [.width, .height]
         petWebView.setValue(false, forKey: "drawsBackground")
         petWebView.underPageBackgroundColor = .clear
@@ -1462,13 +1608,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         modalWindow.backgroundColor = .clear
         modalWindow.hasShadow = true
         modalWindow.isMovable = false
+        modalWindow.acceptsMouseMovedEvents = true
         modalWindow.onEscapePressed = nil
 
         let config = WKWebViewConfiguration()
         config.userContentController.addUserScript(makeClipboardUserScript(bridgeName: "modalBridge"))
         config.userContentController.add(WeakScriptMessageHandler(target: self), name: "modalBridge")
 
-        modalWebView = WKWebView(frame: NSRect(origin: .zero, size: initialFrame.size), configuration: config)
+        modalWebView = AlwaysHoverWKWebView(frame: NSRect(origin: .zero, size: initialFrame.size), configuration: config)
         modalWebView.autoresizingMask = [.width, .height]
         modalWebView.setValue(false, forKey: "drawsBackground")
         modalWebView.underPageBackgroundColor = .clear

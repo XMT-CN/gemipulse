@@ -15,14 +15,14 @@
         <span class="popover-title">GemiPulse</span>
         <div class="popover-header-actions">
           <span id="popoverModeBadge" class="mode-badge mode-usage">本地估算</span>
-          <button id="calibrateToggleBtn" class="icon-toggle-btn icon-btn" type="button" title="校准官方 % 或调整模式" aria-label="校准设置">⚙</button>
-          <button id="popoverCloseBtn" class="icon-toggle-btn icon-btn" type="button" title="收起详情" aria-label="收起详情">×</button>
+          <button id="calibrateToggleBtn" class="icon-toggle-btn icon-btn" type="button" data-ptip="校准官方 % 或调整模式" aria-label="校准设置">⚙</button>
+          <button id="popoverCloseBtn" class="icon-toggle-btn icon-btn" type="button" data-ptip="收起详情" aria-label="收起详情">×</button>
         </div>
       </header>
 
       <div id="popoverScrollBody" class="popover-scroll-body">
         <div id="popoverLiveSummary" class="popover-live-summary">
-          <span id="popoverWorkspaceLabel" class="popover-ws gp-sensitive" title="当前工作区">--</span>
+          <span id="popoverWorkspaceLabel" class="popover-ws gp-sensitive" data-ptip="当前工作区" aria-label="当前工作区">--</span>
           <span class="popover-live-metrics tabular">
             <span id="popoverTodayLabel" class="gp-sensitive">$0.00 · 0</span>
             <span class="popover-live-sep">·</span>
@@ -40,8 +40,8 @@
 
         <div id="quickCalBar" class="quick-cal-bar">
           <div class="quick-cal-actions">
-            <button id="quickPasteCalBtn" class="btn-xs primary quick-paste-btn" type="button" title="读取剪贴板中的 View Usage 文本或截图（原生 Vision 识图）并一键校准">📋 粘贴 / 识图对齐额度</button>
-            <button id="switchAccountResetBtn" class="btn-xs quick-switch-btn hidden" type="button" title="重置为新账号 100% 满额起点">重置新账号(100%)</button>
+            <button id="quickPasteCalBtn" class="btn-xs primary quick-paste-btn" type="button" data-ptip="读取剪贴板中的 View Usage 文本或截图（原生 Vision 识图）并一键校准" aria-label="读取剪贴板一键校准">📋 粘贴 / 识图对齐额度</button>
+            <button id="switchAccountResetBtn" class="btn-xs quick-switch-btn hidden" type="button" data-ptip="重置为新账号 100% 满额起点" aria-label="重置新账号满额起点">重置新账号(100%)</button>
           </div>
           <span id="quickPasteStatus" class="quick-paste-status"></span>
         </div>
@@ -113,7 +113,7 @@
 
     <!-- Floating Control Bar (Centered Clean Capsule Only) -->
     <div id="controlBar" class="control-bar pill-hidden">
-      <button id="quotaPill" class="quota-pill" type="button" title="点击展开或收起实耗与额度详情 · 拖拽移动">
+      <button id="quotaPill" class="quota-pill" type="button" data-ptip="点击展开或收起实耗与额度详情 · 拖拽移动" aria-label="展开或收起额度详情">
         <span id="pillUsageText" class="pill-usage-text gp-sensitive hidden">今日 $0.00 · 0</span>
         <span id="pillQuotaParts" class="pill-quota-parts">
           <span id="pillPoolLabel" class="pill-pool-name">Gemini</span>
@@ -122,7 +122,7 @@
           <span class="pill-sep">·</span>
           <span id="pill7dDot" class="pill-dot"></span>
           <span class="pill-metric"><span class="lbl">周</span> <span id="pill7dVal" class="val">--</span></span>
-          <span id="pillSyncHint" class="pill-sync-hint hidden" title="距上次对齐较久或消耗较高，截屏或复制 View Usage 即可自动同步">↻</span>
+          <span id="pillSyncHint" class="pill-sync-hint hidden" data-ptip="距上次对齐较久或消耗较高，截屏或复制 View Usage 即可自动同步" aria-label="建议同步额度">↻</span>
         </span>
       </button>
     </div>
@@ -131,7 +131,7 @@
     <div id="petSpeechBubble" class="pet-speech-bubble" role="status" aria-live="polite"></div>
 
     <!-- Desktop Pet Stage -->
-    <div id="petStage" class="pet-stage" data-mood="idle" title="单击互动 · 连点5次晕眩 · 拖拽移动（可贴四边隐藏） · 摸头 · 双击打开 GemiPulse · 右键菜单">
+    <div id="petStage" class="pet-stage" data-mood="idle" aria-label="桌面星灵">
       <!-- Hover-only Readonly Mini-HUD (strictly pointer-events: none; excluded from jsHitRects) -->
       <div id="petHoverHud" class="pet-hover-hud hidden" aria-hidden="true">
         <div class="hover-hud-top">
@@ -149,9 +149,10 @@
       <div id="petAlertIndicator" class="pet-alert-indicator hidden" aria-hidden="true"></div>
       <div id="petSkinHost" class="pet-skin-host"></div>
       <div id="petFlightLayer" class="pet-flight-layer" aria-hidden="true"></div>
-      <button id="petTreatBtn" class="pet-treat-btn" type="button" title="投喂香蕉星糖" aria-label="投喂香蕉星糖">🍬</button>
+      <button id="petTreatBtn" class="pet-treat-btn" type="button" data-ptip="投喂香蕉星糖" aria-label="投喂香蕉星糖">🍬</button>
     </div>
   </div>
+  <div id="petTooltip" class="pet-instant-tooltip" role="tooltip" aria-hidden="true"></div>
 
   <script src="/pet-skins.js" defer></script>
   <script src="/pet-rig.js" defer></script>
