@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { VALID_PROP_IDS } from "./achievements.mjs";
 import { DEFAULT_CONFIG_DIR, ensureMigratedConfigDir } from "./config-dir.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -9,7 +10,7 @@ export { DEFAULT_CONFIG_DIR };
 export const DEFAULT_PETS_DIR = path.resolve(__dirname, "..", "pets");
 
 export const PACK_ID_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
-export const MAX_ASSET_BYTES = 5 * 1024 * 1024;
+export const MAX_ASSET_BYTES = 12 * 1024 * 1024;
 
 export const ALLOWED_MIME_TYPES = Object.freeze({
   "image/png": ".png",
@@ -33,7 +34,7 @@ const LEGACY_CUSTOM_CANDIDATES = Object.freeze([
 ]);
 
 export const THEME_MODES = Object.freeze(["system", "light", "dark"]);
-export const ROAM_SCOPES = Object.freeze(["fullscreen", "bottom"]);
+export const ROAM_SCOPES = Object.freeze(["fullscreen", "bottom", "notch"]);
 export const LEGACY_REMOVED_BUILTIN_IDS = Object.freeze(
   new Set(["neko-maid", "pixel-cat", "orb-spirit", "gemini-star", "gemini-neko", "gemini-witch"])
 );
@@ -59,6 +60,14 @@ export const DEFAULT_PET_SETTINGS = Object.freeze({
   alwaysOnTop: true,
   clickBehavior: "interact",
   themeMode: "system",
+  completionChimeEnabled: false,
+  clipboardGuardEnabled: false,
+  ghostModeEnabled: false,
+  circadianGlowEnabled: true,
+  weatherSyncEnabled: false,
+  focusMinutes: 0,
+  focusEndAtMs: 0,
+  equippedProps: Object.freeze([]),
   customPhrases: Object.freeze({}),
 });
 
@@ -74,17 +83,25 @@ function assertValidPackId(packId) {
   }
 }
 
-function resolveInsideDir(baseDir, relPath) {
+function resolveInsideDir(baseDir, relPath, { allowNested = false } = {}) {
   if (typeof relPath !== "string" || !relPath || relPath.includes("\0")) {
     throw makeHttpError(400, "Invalid asset path");
   }
-  if (path.isAbsolute(relPath) || relPath.includes("/") || relPath.includes("\\") || relPath.includes("..")) {
+  const normalizedRel = relPath.replace(/\\/g, "/").replace(/^\/+/, "");
+  if (path.isAbsolute(relPath) || normalizedRel.includes("..") || (!allowNested && normalizedRel.includes("/"))) {
     throw makeHttpError(403, "Path traversal rejected");
   }
   const resolvedBase = path.resolve(baseDir);
-  const resolvedTarget = path.resolve(resolvedBase, relPath);
+  const resolvedTarget = path.resolve(resolvedBase, normalizedRel);
   if (resolvedTarget !== resolvedBase && !resolvedTarget.startsWith(`${resolvedBase}${path.sep}`)) {
     throw makeHttpError(403, "Path traversal rejected");
+  }
+  if (fs.existsSync(resolvedTarget) && fs.existsSync(resolvedBase)) {
+    const realBase = fs.realpathSync(resolvedBase);
+    const realTarget = fs.realpathSync(resolvedTarget);
+    if (realTarget !== realBase && !realTarget.startsWith(`${realBase}${path.sep}`)) {
+      throw makeHttpError(403, "Symlink traversal rejected");
+    }
   }
   return resolvedTarget;
 }
@@ -118,7 +135,13 @@ function normalizePhrases(raw) {
   return out;
 }
 
-function readPackDescriptor(packDir, packId, builtin) {
+function clampBoundedInt(value, min, max, fallback) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(num)));
+}
+
+function readPackDescriptor(packDir, packId, builtin, sourceMeta = {}) {
   const manifestPath = path.join(packDir, "pet.json");
   if (!fs.existsSync(manifestPath)) return null;
   let raw;
@@ -145,19 +168,53 @@ function readPackDescriptor(packDir, packId, builtin) {
     }
   }
 
+  const resolvedType = typeof raw.type === "string" ? raw.type : builtin ? "states" : "single";
+  const spritesheet = raw.spritesheet && typeof raw.spritesheet === "object" ? { ...raw.spritesheet } : undefined;
+
+  if (resolvedType === "spritesheet" && spritesheet) {
+    const sheetFile = spritesheet.image || spritesheet.src || raw.assets?.sheet || raw.assets?.spritesheet;
+    if (typeof sheetFile === "string" && sheetFile && !assetUrls.sheet) {
+      try {
+        const target = resolveInsideDir(packDir, sheetFile);
+        if (fs.existsSync(target)) {
+          assetUrls.sheet = `/api/pet-asset?id=${encodeURIComponent(packId)}&file=${encodeURIComponent(sheetFile)}`;
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  const displayName =
+    (typeof raw.name === "string" && raw.name.trim()) ||
+    (typeof raw.displayName === "string" && raw.displayName.trim()) ||
+    packId;
   const scaleNum = Number(raw.scale);
   return {
     id: packId,
     builtinKey: typeof raw.builtinKey === "string" ? raw.builtinKey : undefined,
-    name: typeof raw.name === "string" && raw.name.trim() ? raw.name.trim() : packId,
-    nameEn: typeof raw.nameEn === "string" && raw.nameEn.trim() ? raw.nameEn.trim() : packId,
-    type: typeof raw.type === "string" ? raw.type : builtin ? "states" : "single",
+    name: displayName,
+    nameEn:
+      (typeof raw.nameEn === "string" && raw.nameEn.trim()) ||
+      (typeof raw.displayName === "string" && raw.displayName.trim()) ||
+      packId,
+    type: resolvedType,
+    source: sourceMeta.source || (builtin ? "builtin" : "user"),
+    readonly: Boolean(builtin || sourceMeta.readonly),
     pixelated: Boolean(raw.pixelated),
     builtin: Boolean(builtin),
-    author: typeof raw.author === "string" ? raw.author : builtin ? "GemiPulse" : "custom",
+    author:
+      typeof raw.author === "string" && raw.author.trim()
+        ? raw.author.trim()
+        : builtin
+          ? "GemiPulse"
+          : "custom",
     version: typeof raw.version === "string" ? raw.version : "1.0.0",
     description: typeof raw.description === "string" ? raw.description : "",
-    accentColor: typeof raw.accentColor === "string" ? raw.accentColor : "#38bdf8",
+    accentColor:
+      typeof raw.accentColor === "string" && raw.accentColor.trim()
+        ? raw.accentColor.trim()
+        : "#38bdf8",
     scale: Number.isFinite(scaleNum) && scaleNum >= 0.5 && scaleNum <= 2.0 ? scaleNum : 1.0,
     previewUrl:
       assetUrls.idle ||
@@ -166,12 +223,12 @@ function readPackDescriptor(packDir, packId, builtin) {
       Object.values(assetUrls)[0] ||
       null,
     assetUrls,
-    spritesheet: raw.spritesheet && typeof raw.spritesheet === "object" ? raw.spritesheet : undefined,
+    spritesheet,
     phrases: normalizePhrases(raw.phrases),
   };
 }
 
-function scanPacksDir(dirPath, builtin) {
+function scanPacksDir(dirPath, builtin, sourceMeta = {}) {
   const out = [];
   if (!dirPath || !fs.existsSync(dirPath)) return out;
   let entries = [];
@@ -180,9 +237,13 @@ function scanPacksDir(dirPath, builtin) {
   } catch {
     return out;
   }
+  const idPrefix = sourceMeta.idPrefix || "";
   for (const entry of entries) {
-    if (!entry.isDirectory() || !PACK_ID_RE.test(entry.name)) continue;
-    const desc = readPackDescriptor(path.join(dirPath, entry.name), entry.name, builtin);
+    if (!entry.isDirectory()) continue;
+    const rawFolder = entry.name.toLowerCase();
+    const mappedId = `${idPrefix}${rawFolder}`;
+    if (!PACK_ID_RE.test(mappedId)) continue;
+    const desc = readPackDescriptor(path.join(dirPath, entry.name), mappedId, builtin, sourceMeta);
     if (desc) out.push(desc);
   }
   return out;
@@ -197,9 +258,11 @@ export function listPets(options = {}) {
   ensureMigratedConfigDir(configDir);
   const userPetsDir = path.join(configDir, "pets");
 
-  const builtinPacks = scanPacksDir(petsDir, true);
+  const builtinPacks = scanPacksDir(petsDir, true, { source: "builtin" });
   const builtinIds = new Set(builtinPacks.map((p) => p.id));
-  const userPacks = scanPacksDir(userPetsDir, false).filter((p) => !builtinIds.has(p.id));
+  const userPacks = scanPacksDir(userPetsDir, false, { source: "user" }).filter(
+    (p) => !builtinIds.has(p.id)
+  );
   const seenIds = new Set([...builtinIds, ...userPacks.map((p) => p.id)]);
 
   if (!seenIds.has("custom-pet")) {
@@ -212,6 +275,8 @@ export function listPets(options = {}) {
           name: "自定义桌宠 (Legacy)",
           nameEn: "Custom Pet",
           type: "single",
+          source: "user",
+          readonly: false,
           builtin: false,
           legacy: true,
           author: "user",
@@ -256,7 +321,7 @@ export function getPetAsset(packId, filename, options = {}) {
       const ext = path.extname(resolved).toLowerCase();
       const mime = EXT_TO_MIME[ext];
       if (!mime) throw makeHttpError(403, "Unsupported asset type");
-      if (stat.size > MAX_ASSET_BYTES) throw makeHttpError(413, "Asset exceeds 5MB limit");
+      if (stat.size > MAX_ASSET_BYTES) throw makeHttpError(413, "Asset exceeds 12MB limit");
       return { data: fs.readFileSync(resolved), mime, filePath: resolved };
     }
   }
@@ -288,7 +353,7 @@ function normalizeSettings(raw, configDir = DEFAULT_CONFIG_DIR) {
       ? s.activePetId.trim()
       : DEFAULT_PET_SETTINGS.activePetId;
   if (
-    LEGACY_REMOVED_BUILTIN_IDS.has(activePetId) &&
+    (LEGACY_REMOVED_BUILTIN_IDS.has(activePetId) || activePetId.startsWith("codex-")) &&
     !fs.existsSync(path.join(configDir, "pets", activePetId, "pet.json"))
   ) {
     activePetId = DEFAULT_PET_SETTINGS.activePetId;
@@ -302,6 +367,13 @@ function normalizeSettings(raw, configDir = DEFAULT_CONFIG_DIR) {
     Number.isFinite(idleSecNum) && idleSecNum > 0
       ? Math.min(600, Math.max(5, Math.round(idleSecNum)))
       : DEFAULT_PET_SETTINGS.edgePeekIdleSec;
+  const equippedProps = Array.isArray(s.equippedProps)
+    ? [...new Set(s.equippedProps.map((id) => String(id || "").trim()).filter((id) => VALID_PROP_IDS.has(id)))].slice(0, 2)
+    : [...DEFAULT_PET_SETTINGS.equippedProps];
+  const focusMinutes = clampRounded(s.focusMinutes, 0, 180, 0, DEFAULT_PET_SETTINGS.focusMinutes);
+  const focusEndAtRaw = Number(s.focusEndAtMs);
+  const focusEndAtMs = Number.isFinite(focusEndAtRaw) && focusEndAtRaw > 0 ? Math.round(focusEndAtRaw) : 0;
+
   return {
     activePetId,
     scale:
@@ -358,6 +430,29 @@ function normalizeSettings(raw, configDir = DEFAULT_CONFIG_DIR) {
         ? s.clickBehavior.trim()
         : DEFAULT_PET_SETTINGS.clickBehavior,
     themeMode,
+    completionChimeEnabled:
+      typeof s.completionChimeEnabled === "boolean"
+        ? s.completionChimeEnabled
+        : DEFAULT_PET_SETTINGS.completionChimeEnabled,
+    clipboardGuardEnabled:
+      typeof s.clipboardGuardEnabled === "boolean"
+        ? s.clipboardGuardEnabled
+        : DEFAULT_PET_SETTINGS.clipboardGuardEnabled,
+    ghostModeEnabled:
+      typeof s.ghostModeEnabled === "boolean"
+        ? s.ghostModeEnabled
+        : DEFAULT_PET_SETTINGS.ghostModeEnabled,
+    circadianGlowEnabled:
+      typeof s.circadianGlowEnabled === "boolean"
+        ? s.circadianGlowEnabled
+        : DEFAULT_PET_SETTINGS.circadianGlowEnabled,
+    weatherSyncEnabled:
+      typeof s.weatherSyncEnabled === "boolean"
+        ? s.weatherSyncEnabled
+        : DEFAULT_PET_SETTINGS.weatherSyncEnabled,
+    focusMinutes,
+    focusEndAtMs,
+    equippedProps,
     customPhrases: normalizePhrases(s.customPhrases),
   };
 }
@@ -433,13 +528,83 @@ function decodeDataUri(dataUri) {
     throw makeHttpError(400, "Empty asset payload");
   }
   if (buf.length > MAX_ASSET_BYTES) {
-    throw makeHttpError(413, "Asset exceeds 5MB limit");
+    throw makeHttpError(413, "Asset exceeds 12MB limit");
   }
   return { mime, ext, buf };
 }
 
 /**
+ * Pure zero-dependency parser for classic eSheep `animations.xml` packs (F14).
+ */
+export function parseEsheepXml(xmlText) {
+  if (typeof xmlText !== "string" || !xmlText.trim()) {
+    throw makeHttpError(400, "Empty eSheep animations.xml");
+  }
+  const readTag = (src, tag) => {
+    const m = src.match(new RegExp(`<${tag}[^>]*>([\\s\\S]*?)<\\/${tag}>`, "i"));
+    return m ? m[1].trim() : "";
+  };
+  const headerBlock = readTag(xmlText, "header") || xmlText;
+  const imageBlock = readTag(xmlText, "image") || xmlText;
+  const title = readTag(headerBlock, "title") || "eSheep Pet";
+  const author = readTag(headerBlock, "author") || "eSheep";
+  const info = readTag(headerBlock, "info") || "Imported from eSheep animations.xml";
+  const tilesX = Math.max(1, Math.min(64, Number.parseInt(readTag(imageBlock, "tilesx"), 10) || 1));
+  const tilesY = Math.max(1, Math.min(64, Number.parseInt(readTag(imageBlock, "tilesy"), 10) || 1));
+  const embeddedPngBase64 = readTag(imageBlock, "png")
+    .replace(/^<!\[CDATA\[/i, "")
+    .replace(/\]\]>$/, "")
+    .replace(/\s+/g, "");
+
+  const animBlocks = [...xmlText.matchAll(/<animation\b([^>]*)>([\s\S]*?)<\/animation>/gi)];
+  const parsedAnims = [];
+  for (const m of animBlocks) {
+    const attrs = m[1] || "";
+    const body = m[2] || "";
+    const nameMatch = attrs.match(/name\s*=\s*["']([^"']+)["']/i);
+    const animName = (nameMatch ? nameMatch[1] : readTag(body, "name") || "").toLowerCase();
+    const seqBlock = readTag(body, "sequence") || body;
+    const frames = [...seqBlock.matchAll(/<frame[^>]*>\s*(\d+)\s*<\/frame>/gi)]
+      .map((fm) => Number.parseInt(fm[1], 10))
+      .filter((n) => Number.isInteger(n) && n >= 0 && n < tilesX * tilesY);
+    if (frames.length > 0) {
+      parsedAnims.push({ name: animName, frames });
+    }
+  }
+
+  const pickSequence = (keywords, fallback) => {
+    for (const kw of keywords) {
+      const hit = parsedAnims.find((a) => a.name.includes(kw));
+      if (hit && hit.frames.length > 0) return hit.frames;
+    }
+    return fallback;
+  };
+  const defaultFrames = parsedAnims[0]?.frames || [0];
+  const frameSequences = {
+    idle: pickSequence(["stand", "idle", "wait", "sit"], defaultFrames),
+    walk: pickSequence(["walk", "run", "move"], defaultFrames),
+    sleep: pickSequence(["sleep", "yawn", "lay", "rest"], defaultFrames),
+    drag: pickSequence(["drag", "fall", "grab", "fly"], defaultFrames),
+    happy: pickSequence(["happy", "jump", "dance", "eat", "love"], defaultFrames),
+    thinking: pickSequence(["think", "look", "blink", "stand"], defaultFrames),
+    working: pickSequence(["work", "walk", "run", "eat"], defaultFrames),
+    dizzy: pickSequence(["dizzy", "fall", "hit", "shock"], defaultFrames),
+  };
+
+  return {
+    title,
+    author,
+    description: info,
+    cols: tilesX,
+    totalRows: tilesY,
+    embeddedPngDataUri: embeddedPngBase64 ? `data:image/png;base64,${embeddedPngBase64}` : "",
+    frameSequences,
+  };
+}
+
+/**
  * Validate and persist a custom Pet Pack upload under <configDir>/pets/<id>.
+ * Supports single, states, spritesheet, and esheep (animations.xml).
  */
 export function uploadPetPack(payload = {}, options = {}) {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
@@ -449,9 +614,25 @@ export function uploadPetPack(payload = {}, options = {}) {
   const configDir = options.configDir || DEFAULT_CONFIG_DIR;
   ensureMigratedConfigDir(configDir);
 
+  const allowedTypes = new Set(["single", "states", "spritesheet", "esheep"]);
+  const rawType = typeof payload.type === "string" ? payload.type.trim() : "single";
+  if (!allowedTypes.has(rawType)) {
+    throw makeHttpError(400, `Invalid pet pack type: ${rawType}`);
+  }
+
+  let esheepParsed = null;
+  if (rawType === "esheep") {
+    esheepParsed = parseEsheepXml(payload.animationsXml || payload.xml || "");
+  }
+
+  const effectiveName =
+    (typeof payload.name === "string" && payload.name.trim()) ||
+    esheepParsed?.title ||
+    "";
+
   let rawId = typeof payload.id === "string" ? payload.id.trim().toLowerCase() : "";
   if (!rawId) {
-    const slug = String(payload.name || "")
+    const slug = String(effectiveName)
       .toLowerCase()
       .replace(/[^a-z0-9_-]+/g, "-")
       .replace(/^[^a-z0-9]+|[-_]+$/g, "")
@@ -464,16 +645,14 @@ export function uploadPetPack(payload = {}, options = {}) {
     throw makeHttpError(403, "Cannot overwrite built-in pet pack");
   }
 
-  const allowedTypes = new Set(["single", "states", "spritesheet"]);
-  const type = typeof payload.type === "string" ? payload.type.trim() : "single";
-  if (!allowedTypes.has(type)) {
-    throw makeHttpError(400, `Invalid pet pack type: ${type}`);
+  const assetsInput =
+    payload.assets && typeof payload.assets === "object" && !Array.isArray(payload.assets)
+      ? { ...payload.assets }
+      : {};
+  if (rawType === "esheep" && !assetsInput.sheet && esheepParsed?.embeddedPngDataUri) {
+    assetsInput.sheet = esheepParsed.embeddedPngDataUri;
   }
 
-  const assetsInput = payload.assets;
-  if (!assetsInput || typeof assetsInput !== "object" || Array.isArray(assetsInput)) {
-    throw makeHttpError(400, "Missing assets map");
-  }
   const assetEntries = Object.entries(assetsInput).filter(([, v]) => typeof v === "string" && v.trim());
   if (assetEntries.length === 0) {
     throw makeHttpError(400, "At least one asset is required");
@@ -499,26 +678,55 @@ export function uploadPetPack(payload = {}, options = {}) {
     fs.writeFileSync(targetPath, file.buf);
   }
 
+  const persistedType = rawType === "esheep" ? "spritesheet" : rawType;
   const manifest = {
     id: rawId,
-    name: typeof payload.name === "string" && payload.name.trim() ? payload.name.trim() : rawId,
-    nameEn: typeof payload.nameEn === "string" && payload.nameEn.trim() ? payload.nameEn.trim() : rawId,
-    type,
-    author: typeof payload.author === "string" && payload.author.trim() ? payload.author.trim() : "custom",
-    version: typeof payload.version === "string" && payload.version.trim() ? payload.version.trim() : "1.0.0",
-    description: typeof payload.description === "string" ? payload.description.trim() : "",
-    accentColor: typeof payload.accentColor === "string" && payload.accentColor.trim() ? payload.accentColor.trim() : "#38bdf8",
+    name: effectiveName || rawId,
+    nameEn: typeof payload.nameEn === "string" && payload.nameEn.trim() ? payload.nameEn.trim() : effectiveName || rawId,
+    type: persistedType,
+    pixelated: Boolean(payload.pixelated ?? rawType === "esheep"),
+    author:
+      (typeof payload.author === "string" && payload.author.trim()) ||
+      esheepParsed?.author ||
+      "custom",
+    version:
+      typeof payload.version === "string" && payload.version.trim()
+        ? payload.version.trim()
+        : "1.0.0",
+    description:
+      (typeof payload.description === "string" && payload.description.trim()) ||
+      esheepParsed?.description ||
+      "",
+    accentColor:
+      typeof payload.accentColor === "string" && payload.accentColor.trim()
+        ? payload.accentColor.trim()
+        : "#38bdf8",
     scale: Number.isFinite(Number(payload.scale)) ? Number(payload.scale) : 1.0,
     assets: manifestAssets,
     phrases: normalizePhrases(payload.phrases),
   };
-  if (type === "spritesheet" && payload.spritesheet && typeof payload.spritesheet === "object") {
+
+  if (rawType === "esheep" && esheepParsed) {
+    const sheetFile = manifestAssets.sheet || Object.values(manifestAssets)[0];
+    manifest.spritesheet = {
+      image: sheetFile,
+      cols: esheepParsed.cols,
+      framesPerRow: esheepParsed.cols,
+      totalRows: esheepParsed.totalRows,
+      frameWidth: clampBoundedInt(payload.spritesheet?.frameWidth, 16, 1024, 40),
+      frameHeight: clampBoundedInt(payload.spritesheet?.frameHeight, 16, 1024, 40),
+      fps: clampBoundedInt(payload.spritesheet?.fps, 1, 24, 6),
+      pixelated: true,
+      autoTileAspect: true,
+      frameSequences: esheepParsed.frameSequences,
+    };
+  } else if (persistedType === "spritesheet" && payload.spritesheet && typeof payload.spritesheet === "object") {
     manifest.spritesheet = payload.spritesheet;
   }
 
   writeTextFileAtomic(path.join(packDir, "pet.json"), `${JSON.stringify(manifest, null, 2)}\n`);
   const settings = savePetSettings({ activePetId: rawId }, configDir);
-  const pet = readPackDescriptor(packDir, rawId, false);
+  const pet = readPackDescriptor(packDir, rawId, false, { source: "user" });
   return { pet, settings };
 }
 

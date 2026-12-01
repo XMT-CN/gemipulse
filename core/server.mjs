@@ -4,6 +4,8 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { scanBrainStorage, validateBrainRevealPath } from "./brain-stats.mjs";
+import { computeAchievements } from "./achievements.mjs";
+import { ingestDroppedItems } from "./dropzone.mjs";
 import {
   DEFAULT_CONFIG_DIR,
   calibrateQuota,
@@ -119,9 +121,30 @@ function readJsonBody(req, maxBytes = 1024 * 1024) {
   });
 }
 
-function stateSignature(state) {
-  return JSON.stringify({
-    pet: state.pet,
+function normalizeStateForSignature(state) {
+  const pet = state.pet
+    ? {
+        ...state.pet,
+        continuousActiveMinutes: Math.floor(Number(state.pet.continuousActiveMinutes) || 0),
+        hitl: state.pet.hitl ? { ...state.pet.hitl, waitSec: 0 } : state.pet.hitl,
+        ttftStall: state.pet.ttftStall
+          ? {
+              ...state.pet.ttftStall,
+              waitSec: state.pet.ttftStall.stalled
+                ? Math.floor((Number(state.pet.ttftStall.waitSec) || 0) / 15) * 15
+                : 0,
+            }
+          : state.pet.ttftStall,
+        activeSubagentNodes: Array.isArray(state.pet.activeSubagentNodes)
+          ? state.pet.activeSubagentNodes.map(({ elapsedSec, ...rest }) => rest)
+          : state.pet.activeSubagentNodes,
+      }
+    : state.pet;
+  const parallelRoots = Array.isArray(state.parallelRoots)
+    ? state.parallelRoots.map(({ updatedAgoSec, updatedAgoMin, ...r }) => r)
+    : [];
+  return {
+    pet,
     pill: state.pill,
     pools: state.pools,
     account: state.account,
@@ -135,8 +158,16 @@ function stateSignature(state) {
     alerts: state.alerts,
     live: state.live,
     cacheHitRate: state.cacheHitRate,
+    parallelRoots,
+    weather: state.weather,
+    achievementsLevel: state.achievements?.level,
+    achievementsXp: state.achievements?.xp,
     possibleAccountSwitchOrReset: state.possibleAccountSwitchOrReset,
-  });
+  };
+}
+
+export function stateSignature(state) {
+  return JSON.stringify(normalizeStateForSignature(state));
 }
 
 function formatStateSseFrames(state) {
@@ -615,7 +646,7 @@ export function createAppServer(options = {}) {
       if (method === "POST" && pathname === "/api/pets/upload") {
         let body;
         try {
-          body = await readJsonBody(req, 10 * 1024 * 1024);
+          body = await readJsonBody(req, 16 * 1024 * 1024);
         } catch (err) {
           const status = err?.message === "Request body too large" ? 413 : 400;
           sendJson(req, res, status, { ok: false, error: err.message });
@@ -628,6 +659,51 @@ export function createAppServer(options = {}) {
           sendJson(req, res, 200, { ok: true, pet: result.pet, settings: result.settings });
         } catch (err) {
           sendJson(req, res, err?.statusCode || 400, { ok: false, error: err?.message || "Failed to upload pet pack" });
+        }
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/achievements") {
+        const nowMs = getNowMs();
+        const snapshot = getSnapshot(nowMs, false);
+        if (!snapshot._achievementsCache || snapshot._achievementsCache.tz !== timeZone || snapshot._achievementsCache.configDir !== configDir) {
+          snapshot._achievementsCache = {
+            tz: timeZone,
+            configDir,
+            value: computeAchievements(snapshot, { timeZone, configDir }),
+          };
+        }
+        sendJson(req, res, 200, { ok: true, achievements: snapshot._achievementsCache.value });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/dropzone/ingest") {
+        // P2-7: Block cross-port browser origins from probing local filesystem via dropzone
+        const origin = req.headers?.origin;
+        if (origin) {
+          const allowedSelfOrigins = new Set([
+            `http://127.0.0.1:${boundPort}`,
+            `http://localhost:${boundPort}`,
+            `http://[::1]:${boundPort}`,
+          ]);
+          if (!allowedSelfOrigins.has(String(origin).trim())) {
+            sendJson(req, res, 403, { ok: false, error: "Cross-origin dropzone ingest forbidden" });
+            return;
+          }
+        }
+        let body;
+        try {
+          body = await readJsonBody(req, 16 * 1024 * 1024);
+        } catch (err) {
+          const status = err?.message === "Request body too large" ? 413 : 400;
+          sendJson(req, res, status, { ok: false, error: err.message });
+          return;
+        }
+        try {
+          const result = await ingestDroppedItems(body, { configDir });
+          sendJson(req, res, 200, result);
+        } catch (err) {
+          sendJson(req, res, err?.statusCode || 400, { ok: false, error: err?.message || "Dropzone ingest failed" });
         }
         return;
       }

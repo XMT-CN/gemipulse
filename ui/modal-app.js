@@ -1182,6 +1182,7 @@
         lv.lastTurnCacheHitRate,
         lv.currentSessionCacheHitRate,
         lv.tokPerSec,
+        lv.avgTokPerSec,
         lv.context?.usedTokens,
         lv.context?.pct,
         Number(k.todayCostUsd || 0).toFixed(4),
@@ -4206,6 +4207,8 @@
     const cacheReadTok = Number(kpi.cacheReadTokens ?? sess.cacheReadTokens ?? 0);
     const activeSec = Number(timing.activeTimeSec ?? timing.activeDurationSec ?? sess.activeTimeSec ?? sess.activeSec ?? 0);
     const decodeTps = Number(timing.decodeTps ?? sess.decodeTps ?? 0);
+    const mainTps = Number(timing.mainDecodeTps ?? sess.mainDecodeTps ?? 0);
+    const subTps = Number(timing.subagentDecodeTps ?? sess.subagentDecodeTps ?? 0);
 
     if (els.sKpiCtx) els.sKpiCtx.textContent = formatTokens(used);
     if (els.sKpiCtxSub) els.sKpiCtxSub.textContent = `上限 ${formatTokens(limit)} (${pct.toFixed(1)}%)`;
@@ -4215,7 +4218,14 @@
     if (els.sKpiCache) els.sKpiCache.textContent = `${formatPct1(drillHitPct)}%`;
     if (els.sKpiCacheSub) els.sKpiCacheSub.textContent = `命中 ${formatTokens(cacheReadTok)}`;
     if (els.sKpiTiming) els.sKpiTiming.textContent = formatDuration(activeSec);
-    if (els.sKpiTimingSub) els.sKpiTimingSub.textContent = decodeTps > 0 ? `${decodeTps.toFixed(1)} tok/s` : `${Number(kpi.toolCallCount || 0)} 次工具`;
+    if (els.sKpiTimingSub) {
+      els.sKpiTimingSub.textContent =
+        mainTps > 0 && subTps > 0
+          ? `主 ${Math.round(mainTps)} · 子 ${Math.round(subTps)} tok/s`
+          : decodeTps > 0
+            ? `${decodeTps.toFixed(1)} tok/s`
+            : `${Number(kpi.toolCallCount || 0)} 次工具`;
+    }
     if (els.sessionCtxPct) els.sessionCtxPct.textContent = `${pct.toFixed(1)}%`;
 
     window.AgyCharts?.updateContextBarInPlace?.(els.sessionContextBar, {

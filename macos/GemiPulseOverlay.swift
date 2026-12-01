@@ -206,9 +206,52 @@ final class AlwaysHoverWKWebView: WKWebView {
     private var alwaysHoverTrackingArea: NSTrackingArea?
     private var lastInactiveDispatchUptime: TimeInterval = 0
     private var inactiveCursorInside = false
+    var enablePetDropzone = false
+    var onDropHoverChanged: ((Bool) -> Void)?
+    var onDropPayloadReceived: (([String], String?, Data?) -> Bool)?
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
         true
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard enablePetDropzone else { return super.draggingEntered(sender) }
+        onDropHoverChanged?(true)
+        return .copy
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard enablePetDropzone else { return super.draggingUpdated(sender) }
+        return .copy
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        if enablePetDropzone {
+            onDropHoverChanged?(false)
+            return
+        }
+        super.draggingExited(sender)
+    }
+
+    override func draggingEnded(_ sender: NSDraggingInfo) {
+        if enablePetDropzone {
+            onDropHoverChanged?(false)
+            return
+        }
+        super.draggingEnded(sender)
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard enablePetDropzone else { return super.performDragOperation(sender) }
+        onDropHoverChanged?(false)
+        let pb = sender.draggingPasteboard
+        var filePaths: [String] = []
+        if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] {
+            filePaths = urls.map { $0.path }.filter { !$0.isEmpty }
+        }
+        let imgData = filePaths.isEmpty ? (pb.data(forType: .png) ?? pb.data(forType: .tiff)) : nil
+        let rawText = (filePaths.isEmpty && imgData == nil) ? pb.string(forType: .string) : nil
+        return onDropPayloadReceived?(filePaths, rawText, imgData) ?? false
     }
 
     override func updateTrackingAreas() {
@@ -382,6 +425,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private var alwaysOnTop = true
     private var roamEnabled = false
     private var roamScope: String = "fullscreen"
+    private var completionChimeEnabled = false
+    private var clipboardGuardEnabled = false
+    private var ghostModeEnabled = false
+    private var focusMinutes: Int = 0
+    private var focusEndAtMs: Double = 0
+    private var pendingSecretClipboardChangeCount: Int = -1
+    private var pendingRedactedClipboardText: String?
+    private var backgroundCelebrateRevertTimer: Timer?
     private var roamTimer: Timer?
     private var roamResumeTimer: Timer?
     private var roamDirection: CGFloat = 1.0
@@ -791,6 +842,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
     private func updatePetPanelClickThrough(mouseLoc: NSPoint = NSEvent.mouseLocation) {
         guard let panel = petPanel, panel.isVisible else { return }
+        if ghostModeEnabled && !panel.isPopoverExpanded {
+            if !panel.ignoresMouseEvents {
+                panel.ignoresMouseEvents = true
+            }
+            return
+        }
         if panel.isPopoverExpanded || panel.isNativeDragging || isThrowingPhysics {
             if panel.ignoresMouseEvents {
                 panel.ignoresMouseEvents = false
@@ -1147,18 +1204,120 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         clipboardSyncTimer = timer
     }
 
+    private static let secretRegexes: [NSRegularExpression] = {
+        let patterns = [
+            "\\bAIza[0-9A-Za-z_-]{35}\\b",
+            "\\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}\\b",
+            "\\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}\\b",
+            "\\bAKIA[0-9A-Z]{16}\\b",
+            "\\bBearer\\s+eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\b",
+            "-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\\s\\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"
+        ]
+        return patterns.compactMap { try? NSRegularExpression(pattern: $0, options: []) }
+    }()
+
+    private static func scanAndRedactClipboardText(_ text: String) -> (secretCount: Int, redacted: String, estTokens: Int) {
+        var mutable = text
+        var count = 0
+        for re in secretRegexes {
+            let fullRange = NSRange(mutable.startIndex..<mutable.endIndex, in: mutable)
+            let matches = re.numberOfMatches(in: mutable, options: [], range: fullRange)
+            if matches > 0 {
+                count += matches
+                mutable = re.stringByReplacingMatches(in: mutable, options: [], range: fullRange, withTemplate: "<REDACTED_SECRET>")
+            }
+        }
+        var cjk = 0
+        var other = 0
+        for scalar in text.unicodeScalars {
+            let v = scalar.value
+            if (v >= 0x4E00 && v <= 0x9FFF) || (v >= 0x3400 && v <= 0x4DBF) ||
+               (v >= 0x3040 && v <= 0x30FF) || (v >= 0xAC00 && v <= 0xD7AF) {
+                cjk += 1
+            } else {
+                other += 1
+            }
+        }
+        let estTokens = max(1, Int(ceil(Double(cjk) * 0.72 + Double(other) / 3.8)))
+        return (count, mutable, estTokens)
+    }
+
     private func pollClipboardForQuotaSync() {
-        guard clipboardAutoSyncEnabled,
+        // P1-10: Never read pasteboard unless user explicitly opted into auto-sync or clipboard secret guard!
+        guard (clipboardAutoSyncEnabled || clipboardGuardEnabled),
               !isTerminating,
               !isScreenSleeping,
               !clipboardOcrInFlight,
               serverBaseURL != nil else {
             return
         }
-        let currentCount = NSPasteboard.general.changeCount
+        let pb = NSPasteboard.general
+        let currentCount = pb.changeCount
         guard currentCount != lastPasteboardChangeCount else { return }
         lastPasteboardChangeCount = currentCount
+
+        // P1-10: Skip password-manager concealed / transient clipboard entries immediately
+        if let types = pb.types {
+            let concealed = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
+            let transient = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
+            if types.contains(concealed) || types.contains(transient) {
+                return
+            }
+        }
+
+        // F08 (Opt-in): Lightweight clipboard secret & long-text token guard with O(1) UTF-16 early exit (P2-1)
+        if clipboardGuardEnabled, let rawPlain = pb.string(forType: .string), rawPlain.utf16.count <= 500_000 {
+            let trimmedPlain = rawPlain.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedPlain.isEmpty && !Self.looksLikeViewUsageText(trimmedPlain) {
+                let scan = Self.scanAndRedactClipboardText(rawPlain)
+                if scan.secretCount > 0 {
+                    pendingSecretClipboardChangeCount = currentCount
+                    pendingRedactedClipboardText = scan.redacted
+                    notifyPetClipboardAlert(kind: "secret", secretCount: scan.secretCount, estTokens: scan.estTokens)
+                } else if trimmedPlain.utf16.count >= 8000 {
+                    pendingSecretClipboardChangeCount = -1
+                    pendingRedactedClipboardText = nil
+                    notifyPetClipboardAlert(kind: "long_text", secretCount: 0, estTokens: scan.estTokens)
+                }
+            }
+        }
+
+        guard clipboardAutoSyncEnabled else { return }
         runClipboardQuotaSync(manual: false, changeCount: currentCount)
+    }
+
+    private func notifyPetClipboardAlert(kind: String, secretCount: Int, estTokens: Int) {
+        guard isPetLoaded,
+              let argsData = try? JSONSerialization.data(withJSONObject: [kind, secretCount, estTokens]),
+              let argsJSON = String(data: argsData, encoding: .utf8) else {
+            return
+        }
+        let script = "(function(){ const a = \(argsJSON); window.__agyOnClipboardAlert?.(a[0], a[1], a[2]); })()"
+        petWebView.evaluateJavaScript(script, completionHandler: nil)
+    }
+
+    private func handleRedactClipboardSecrets() {
+        let pb = NSPasteboard.general
+        let currentCount = pb.changeCount
+        let redacted: String
+        if currentCount == pendingSecretClipboardChangeCount, let cached = pendingRedactedClipboardText {
+            redacted = cached
+        } else if let plain = pb.string(forType: .string), !plain.isEmpty {
+            let scan = Self.scanAndRedactClipboardText(plain)
+            guard scan.secretCount > 0 else {
+                notifyPetAutoSyncToast("剪贴板当前未检测到敏感密钥", isError: false)
+                return
+            }
+            redacted = scan.redacted
+        } else {
+            return
+        }
+        pb.clearContents()
+        pb.setString(redacted, forType: .string)
+        lastPasteboardChangeCount = pb.changeCount
+        pendingSecretClipboardChangeCount = -1
+        pendingRedactedClipboardText = nil
+        notifyPetAutoSyncToast("🛡️ 已就地脱敏剪贴板敏感凭证", isError: false)
     }
 
     private func runClipboardQuotaSync(manual: Bool, changeCount: Int? = nil) {
@@ -1381,13 +1540,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         let submenu = NSMenu()
         let options: [(scope: String, title: String)] = [
             ("fullscreen", "全屏自由漫步"),
-            ("bottom", "仅底部巡逻")
+            ("bottom", "仅底部巡逻"),
+            ("notch", "刘海屏栖息")
         ]
         for opt in options {
             let item = NSMenuItem(title: opt.title, action: #selector(handleSelectRoamScope(_:)), keyEquivalent: "")
             item.target = self
             item.representedObject = opt.scope
             item.state = (roamScope == opt.scope) ? .on : .off
+            submenu.addItem(item)
+        }
+        return submenu
+    }
+
+    private func buildFocusTimerSubmenu() -> NSMenu {
+        let submenu = NSMenu()
+        let nowMs = Date().timeIntervalSince1970 * 1000.0
+        let activeFocus = focusMinutes > 0 && focusEndAtMs > nowMs
+        let presets: [(minutes: Int, title: String)] = [
+            (25, "开启 25 分钟番茄钟"),
+            (45, "开启 45 分钟深度心流"),
+            (0, activeFocus ? "取消当前心流计时" : "停止计时")
+        ]
+        for p in presets {
+            let item = NSMenuItem(title: p.title, action: #selector(handleSelectFocusTimer(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = NSNumber(value: p.minutes)
+            if p.minutes > 0 {
+                item.state = (activeFocus && focusMinutes == p.minutes) ? .on : .off
+            } else {
+                item.isEnabled = activeFocus
+            }
             submenu.addItem(item)
         }
         return submenu
@@ -1405,6 +1588,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         let peekItem = makeMenuItem("躲进屏幕边探头", action: #selector(triggerEdgePeekNow))
         peekItem.state = (edgePeekSide != nil || isApproachingEdgePeek) ? .on : .off
         menu.addItem(peekItem)
+        let focusItem = NSMenuItem(title: "🍅 心流专注计时", action: nil, keyEquivalent: "")
+        focusItem.submenu = buildFocusTimerSubmenu()
+        menu.addItem(focusItem)
         menu.addItem(makeMenuItem("星灵定制工坊", action: #selector(handleOpenStudio)))
 
         let switchItem = NSMenuItem(title: "切换星灵", action: nil, keyEquivalent: "")
@@ -1425,11 +1611,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         blurItem.state = privacyBlur ? .on : .off
         menu.addItem(blurItem)
 
+        let ghostItem = makeMenuItem("👻 幽灵穿透锁", action: #selector(handleToggleGhostMode))
+        ghostItem.state = ghostModeEnabled ? .on : .off
+        menu.addItem(ghostItem)
+
+        let chimeItem = makeMenuItem("🔔 完成轻星铃", action: #selector(handleToggleCompletionChime))
+        chimeItem.state = completionChimeEnabled ? .on : .off
+        menu.addItem(chimeItem)
+
+        let guardItem = makeMenuItem("🛡️ 剪贴板密钥脱敏守卫", action: #selector(handleToggleClipboardGuard))
+        guardItem.state = clipboardGuardEnabled ? .on : .off
+        menu.addItem(guardItem)
+
         let roamItem = makeMenuItem("桌面漫步", action: #selector(handleToggleRoam))
         roamItem.state = roamEnabled ? .on : .off
         menu.addItem(roamItem)
 
-        let roamScopeItem = NSMenuItem(title: "漫步范围", action: nil, keyEquivalent: "")
+        let roamScopeItem = NSMenuItem(title: "停靠 / 漫步范围", action: nil, keyEquivalent: "")
         roamScopeItem.submenu = buildRoamScopeSubmenu()
         menu.addItem(roamScopeItem)
 
@@ -1587,6 +1785,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         petWebView.underPageBackgroundColor = .clear
         petWebView.allowsMagnification = false
         petWebView.navigationDelegate = self
+        petWebView.enablePetDropzone = true
+        petWebView.registerForDraggedTypes([.fileURL, .png, .tiff, .string])
+        petWebView.onDropHoverChanged = { [weak self] hovering in
+            guard let self else { return }
+            if hovering && self.edgePeekSide != nil {
+                self.exitEdgePeek(animated: true)
+            }
+            if self.isPetLoaded {
+                self.petWebView.evaluateJavaScript(
+                    "window.__agyNativeDropHover?.(\(hovering ? "true" : "false"))",
+                    completionHandler: nil
+                )
+            }
+        }
+        petWebView.onDropPayloadReceived = { [weak self] files, text, imageData in
+            guard let self else { return false }
+            return self.handlePetDropzonePayload(files: files, text: text, imageData: imageData)
+        }
 
         petPanel.contentView = petWebView
         petPanel.orderFrontRegardless()
@@ -1667,9 +1883,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             }
         }
 
-        if !petPanel.isPopoverExpanded && releaseSpeed > LayoutConst.throwSpeedThreshold && !shouldSuspendPetActivity {
-            startThrowPhysics(vx: vx, vy: vy)
-            return
+        if !petPanel.isPopoverExpanded && !shouldSuspendPetActivity {
+            let spriteInPanel = unshiftedSpriteRectInPanel(forSize: petPanel.frame.size)
+            let floorY = (screen?.visibleFrame.minY ?? 0) - spriteInPanel.minY
+            let isAirborneAboveFloor = screen != nil && (origin.y > floorY + 20)
+            let shouldGravityBounce =
+                releaseSpeed > LayoutConst.throwSpeedThreshold ||
+                (isAirborneAboveFloor && roamScope != "notch")
+            if shouldGravityBounce {
+                startThrowPhysics(vx: vx, vy: vy)
+                return
+            }
         }
 
         var finalOrigin = origin
@@ -1743,14 +1967,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         }
 
         let now = ProcessInfo.processInfo.systemUptime
-        if now - throwStartTime > 3.6 {
-            stopThrowPhysics(notifyLanded: true, impactSpeed: peakThrowImpactSpeed)
-            return
-        }
-
-        let dt = CGFloat(min(0.034, max(0.004, now - throwLastTickTime)))
-        throwLastTickTime = now
-
         var frame = petPanel.frame
         let spriteInPanel = unshiftedSpriteRectInPanel(forSize: frame.size)
         let screen = preferredScreen(forPoint: NSPoint(x: frame.midX, y: frame.minY + spriteInPanel.midY))
@@ -1764,125 +1980,64 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         let floorY = vf.minY - spriteInPanel.minY
         let ceilY = max(floorY, vf.maxY - spriteInPanel.maxY)
 
-        if roamScope == "fullscreen" {
-            // Smooth 2D friction deceleration inside visibleFrame (no forced floor drop),
-            // while preserving edge-docking when thrown right onto any of the 4 screen edges.
-            let friction = CGFloat(pow(0.925, Double(dt * 60.0)))
-            throwVelocity.dx *= friction
-            throwVelocity.dy *= friction
-
-            var nextX = frame.origin.x + throwVelocity.dx * dt
-            var nextY = frame.origin.y + throwVelocity.dy * dt
-            let speed = hypot(throwVelocity.dx, throwVelocity.dy)
-            peakThrowImpactSpeed = max(peakThrowImpactSpeed, speed)
-
-            var hitSide: String?
-            if nextX <= minX {
-                nextX = minX
-                if throwVelocity.dx < 0 { hitSide = "left" }
-            } else if nextX >= maxX {
-                nextX = maxX
-                if throwVelocity.dx > 0 { hitSide = "right" }
-            }
-            if nextY <= floorY {
-                nextY = floorY
-                if hitSide == nil && throwVelocity.dy < 0 { hitSide = "bottom" }
-            } else if nextY >= ceilY {
-                nextY = ceilY
-                if hitSide == nil && throwVelocity.dy > 0 { hitSide = "top" }
-            }
-
-            if let side = hitSide {
-                if edgePeekEnabled && speed >= 90.0 && speed <= 820.0 {
-                    frame.origin = NSPoint(x: nextX, y: nextY)
-                    petPanel.setFrameOrigin(frame.origin)
-                    syncWebViewEdgeLayout()
-                    stopThrowPhysics(notifyLanded: true, impactSpeed: speed)
-                    enterEdgePeekImmediatelyOrSlide(side: side, on: screen)
-                    return
-                }
-                if side == "left" || side == "right" {
-                    throwVelocity.dx = (side == "left" ? abs(throwVelocity.dx) : -abs(throwVelocity.dx)) * 0.45
-                } else {
-                    throwVelocity.dy = (side == "bottom" ? abs(throwVelocity.dy) : -abs(throwVelocity.dy)) * 0.45
-                }
-            }
-
-            if hypot(throwVelocity.dx, throwVelocity.dy) < 18.0 {
-                frame.origin = NSPoint(x: min(max(nextX, minX), maxX), y: min(max(nextY, floorY), ceilY))
-                petPanel.setFrameOrigin(frame.origin)
-                syncWebViewEdgeLayout()
-                stopThrowPhysics(notifyLanded: true, impactSpeed: peakThrowImpactSpeed)
-                scheduleEdgePeekIdleTimer()
-                resumeRoamIfEligible(afterDelay: 1.2)
-                return
-            }
-
-            frame.origin = NSPoint(x: min(max(nextX, minX), maxX), y: min(max(nextY, floorY), ceilY))
+        if now - throwStartTime > 6.0 {
+            frame.origin = NSPoint(x: min(max(frame.origin.x, minX), maxX), y: floorY)
             petPanel.setFrameOrigin(frame.origin)
             syncWebViewEdgeLayout()
-            if isPetLoaded {
-                let script = String(format: "window.__agyNativeDragMove?.(%.1f, %.1f)", Double(throwVelocity.dx), Double(throwVelocity.dy))
-                petWebView.evaluateJavaScript(script, completionHandler: nil)
-            }
+            stopThrowPhysics(notifyLanded: true, impactSpeed: peakThrowImpactSpeed)
+            scheduleEdgePeekIdleTimer()
             return
         }
 
-        // Bottom-patrol mode: integrate gravity + air resistance
+        let dt = CGFloat(min(0.034, max(0.004, now - throwLastTickTime)))
+        throwLastTickTime = now
+
+        // Gravity + air resistance + full 4-border elastic bounce settling onto screen bottom edge
         throwVelocity.dy += LayoutConst.gravity * dt
-        let dragFactorX = CGFloat(pow(0.986, Double(dt * 60.0)))
-        let dragFactorY = CGFloat(pow(0.994, Double(dt * 60.0)))
+        let dragFactorX = CGFloat(pow(0.988, Double(dt * 60.0)))
+        let dragFactorY = CGFloat(pow(0.995, Double(dt * 60.0)))
         throwVelocity.dx *= dragFactorX
         throwVelocity.dy *= dragFactorY
 
         var nextX = frame.origin.x + throwVelocity.dx * dt
         var nextY = frame.origin.y + throwVelocity.dy * dt
 
-        // Ceiling bounce
+        // Ceiling elastic bounce
         if nextY >= ceilY {
             nextY = ceilY
-            throwVelocity.dy = -abs(throwVelocity.dy) * 0.42
+            let ceilImpact = abs(throwVelocity.dy)
+            peakThrowImpactSpeed = max(peakThrowImpactSpeed, ceilImpact)
+            throwVelocity.dy = -ceilImpact * 0.48
         }
 
-        // Left / Right screen edge perching vs wall bank-bounce
+        // Left / Right screen border bank-bounce (continue arcing under gravity down to screen bottom)
         if nextX <= minX || nextX >= maxX {
             let hitLeft = nextX <= minX
             nextX = hitLeft ? minX : maxX
             let wallImpact = hypot(throwVelocity.dx, throwVelocity.dy)
             peakThrowImpactSpeed = max(peakThrowImpactSpeed, wallImpact)
-
-            // Perch cleanly 0pt flush onto screen side edge on moderate side toss above floor!
-            if nextY > floorY + 56 && abs(throwVelocity.dx) < 680 && abs(throwVelocity.dy) < 560 {
-                frame.origin = NSPoint(x: nextX, y: min(ceilY, max(floorY, nextY)))
-                petPanel.setFrameOrigin(frame.origin)
-                syncWebViewEdgeLayout()
-                if isPetLoaded {
-                    let inwardDir = hitLeft ? 1 : -1
-                    petWebView.evaluateJavaScript("window.__agyNativeFlip?.(\(inwardDir < 0 ? "true" : "false"))", completionHandler: nil)
-                }
-                stopThrowPhysics(notifyLanded: true, impactSpeed: wallImpact)
-                scheduleEdgePeekIdleTimer()
-                return
+            throwVelocity.dx = (hitLeft ? abs(throwVelocity.dx) : -abs(throwVelocity.dx)) * 0.58
+            if isPetLoaded {
+                let inwardDir = hitLeft ? 1 : -1
+                petWebView.evaluateJavaScript("window.__agyNativeFlip?.(\(inwardDir < 0 ? "true" : "false"))", completionHandler: nil)
             }
-
-            throwVelocity.dx = (hitLeft ? abs(throwVelocity.dx) : -abs(throwVelocity.dx)) * 0.52
         }
 
-        // Dock floor bounce & settle (0pt flush at shoes!)
+        // Bottom screen edge bounce & settle (0pt flush at shoes!)
         if nextY <= floorY {
             nextY = floorY
             let floorImpact = abs(throwVelocity.dy)
             peakThrowImpactSpeed = max(peakThrowImpactSpeed, floorImpact)
 
-            if floorImpact > 175 {
-                throwVelocity.dy = floorImpact * 0.36
-                throwVelocity.dx *= 0.74
+            if floorImpact > 165 {
+                throwVelocity.dy = floorImpact * 0.38
+                throwVelocity.dx *= 0.78
                 if isPetLoaded {
                     petWebView.evaluateJavaScript("window.__agyNativeBounce?.(\(Int(floorImpact)))", completionHandler: nil)
                 }
             } else {
                 throwVelocity.dy = 0
-                throwVelocity.dx *= 0.78
+                throwVelocity.dx *= 0.80
                 if abs(throwVelocity.dx) < 20 {
                     frame.origin = NSPoint(x: nextX, y: floorY)
                     petPanel.setFrameOrigin(frame.origin)
@@ -2520,6 +2675,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         case "readClipboard":
             handleReadClipboard(in: petWebView, payload: payload)
 
+        case "activateAntigravityApp":
+            activateAntigravityHostApp()
+
+        case "copyTextAndActivate":
+            if let text = payload["text"] as? String, !text.isEmpty {
+                let pb = NSPasteboard.general
+                pb.clearContents()
+                pb.setString(text, forType: .string)
+                lastPasteboardChangeCount = pb.changeCount
+            }
+            if (payload["activate"] as? Bool) ?? true {
+                activateAntigravityHostApp()
+            }
+
+        case "redactClipboardSecrets":
+            handleRedactClipboardSecrets()
+
+        case "notifyBackgroundAlert":
+            let reason = (payload["reason"] as? String) ?? "done_success"
+            let allowChime = (payload["allowChime"] as? Bool) ?? false
+            handleBackgroundAlertNotification(reason: reason, allowChime: allowChime)
+
+        case "setGhostMode":
+            let enabled = (payload["value"] as? Bool) ?? (payload["ghostModeEnabled"] as? Bool) ?? false
+            setGhostMode(enabled)
+
         default:
             break
         }
@@ -2660,9 +2841,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         }
         if let opacityNum = settings["opacity"] as? NSNumber {
             let nextOpacity = clampedOpacity(opacityNum.doubleValue)
-            if abs(nextOpacity - petOpacity) > 0.005 || abs((petPanel?.alphaValue ?? 1.0) - nextOpacity) > 0.005 {
+            if abs(nextOpacity - petOpacity) > 0.005 || abs((petPanel?.alphaValue ?? 1.0) - effectivePetAlpha(for: nextOpacity)) > 0.005 {
                 setPetOpacity(nextOpacity, animated: true)
             }
+        }
+        if let chime = settings["completionChimeEnabled"] as? Bool {
+            completionChimeEnabled = chime
+        }
+        if let cg = settings["clipboardGuardEnabled"] as? Bool {
+            clipboardGuardEnabled = cg
+            if cg {
+                lastPasteboardChangeCount = NSPasteboard.general.changeCount
+            }
+        }
+        if let ghost = settings["ghostModeEnabled"] as? Bool {
+            setGhostMode(ghost)
+        }
+        if let fMin = settings["focusMinutes"] as? NSNumber {
+            focusMinutes = max(0, min(180, fMin.intValue))
+        }
+        if let fEnd = settings["focusEndAtMs"] as? NSNumber {
+            focusEndAtMs = max(0, fEnd.doubleValue)
         }
         refreshTrayMenu()
     }
@@ -2674,6 +2873,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         edgePeekIdleTimer = nil
         edgePeekAnimTimer?.invalidate()
         edgePeekAnimTimer = nil
+        backgroundCelebrateRevertTimer?.invalidate()
+        backgroundCelebrateRevertTimer = nil
         if isApproachingEdgePeek {
             isApproachingEdgePeek = false
             notifyStepStop()
@@ -3191,17 +3392,66 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         refreshTrayMenu()
     }
 
+    private func notchPerchOrigin(forSize size: NSSize, on screen: NSScreen) -> NSPoint {
+        let sf = screen.frame
+        let vf = screen.visibleFrame
+        let sp = unshiftedSpriteRectInPanel(forSize: size)
+        var targetCenterX = sf.midX
+        if #available(macOS 12.0, *) {
+            let safeTop = screen.safeAreaInsets.top
+            if safeTop > 0, let rightArea = screen.auxiliaryTopRightArea, rightArea.width > 40 {
+                // Perch neatly along the right wing of the MacBook Notch without colliding with menu items
+                targetCenterX = min(sf.maxX - 96.0, rightArea.minX + 36.0)
+            }
+        }
+        let minX = vf.minX - sp.minX + 12.0
+        let maxX = max(minX, vf.maxX - sp.maxX - 12.0)
+        let originX = min(max(targetCenterX - sp.midX, minX), maxX)
+        let vh = jsViewportHeight > 0 ? jsViewportHeight : size.height
+        let topEdgeInPanel = jsPeekTopBezelY.map { vh - $0 } ?? size.height
+        let topAnchorY = alwaysOnTop ? sf.maxY : vf.maxY
+        return NSPoint(x: round(originX), y: round(topAnchorY - topEdgeInPanel))
+    }
+
+    private func perchOnNotchIfApplicable() {
+        guard let panel = petPanel, !panel.isPopoverExpanded else { return }
+        let screen = NSScreen.main ?? preferredScreen(forPoint: NSPoint(x: panel.frame.midX, y: panel.frame.midY)) ?? NSScreen.screens.first
+        guard let screen else { return }
+        stopRoamTimers()
+        stopThrowPhysics(notifyLanded: false)
+        let target = notchPerchOrigin(forSize: panel.frame.size, on: screen)
+        petPanel.setFrameOrigin(NSPoint(x: target.x, y: panel.frame.origin.y))
+        enterEdgePeekImmediatelyOrSlide(side: "top", on: screen)
+    }
+
     private func setRoamScope(_ rawScope: String) {
-        let nextScope = (rawScope == "bottom") ? "bottom" : "fullscreen"
+        let nextScope: String
+        if rawScope == "bottom" || rawScope == "notch" {
+            nextScope = rawScope
+        } else {
+            nextScope = "fullscreen"
+        }
         let changed = (roamScope != nextScope)
         roamScope = nextScope
         refreshTrayMenu()
+        if nextScope == "notch" {
+            if changed {
+                perchOnNotchIfApplicable()
+            }
+            return
+        }
         if changed && roamEnabled && roamTimer != nil {
             scheduleNextRoamLeg(afterDelay: 0.25, triggerPauseAction: false)
         }
     }
 
     private func resumeRoamIfEligible(afterDelay delaySec: TimeInterval = 1.2) {
+        if roamScope == "notch" {
+            if edgePeekSide == nil && !petPanel.isPopoverExpanded && !isPointerHoveringPet {
+                perchOnNotchIfApplicable()
+            }
+            return
+        }
         guard canStartOrResumeRoam else { return }
         guard roamTimer == nil, roamResumeTimer == nil else { return }
         guard !isRoamHoverPaused else { return }
@@ -3374,6 +3624,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         roamTimer = nil
         roamCurrentSpeed = 0
         notifyStepStop()
+        if roamScope == "notch" {
+            perchOnNotchIfApplicable()
+            return
+        }
 
         if triggerPauseAction && isPetLoaded && !isPointerHoveringPet && !shouldSuspendPetActivity && edgePeekSide == nil {
             if Double.random(in: 0..<1) < 0.55 {
@@ -3627,19 +3881,183 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         return max(0.35, min(1.0, CGFloat(value)))
     }
 
+    private func effectivePetAlpha(for baseOpacity: CGFloat) -> CGFloat {
+        ghostModeEnabled ? min(baseOpacity, 0.45) : baseOpacity
+    }
+
     private func setPetOpacity(_ nextOpacity: CGFloat, animated: Bool = true) {
         let clamped = max(0.35, min(1.0, nextOpacity))
         petOpacity = clamped
         guard let panel = petPanel else { return }
-        if animated && abs(panel.alphaValue - clamped) > 0.005 {
+        let targetAlpha = effectivePetAlpha(for: clamped)
+        if animated && abs(panel.alphaValue - targetAlpha) > 0.005 {
             NSAnimationContext.runAnimationGroup { ctx in
                 ctx.duration = 0.18
-                panel.animator().alphaValue = clamped
+                panel.animator().alphaValue = targetAlpha
             }
         } else {
-            panel.alphaValue = clamped
+            panel.alphaValue = targetAlpha
         }
         refreshTrayMenu()
+    }
+
+    private func setGhostMode(_ enabled: Bool) {
+        let changed = (ghostModeEnabled != enabled)
+        ghostModeEnabled = enabled
+        if let panel = petPanel {
+            let targetAlpha = effectivePetAlpha(for: petOpacity)
+            if abs(panel.alphaValue - targetAlpha) > 0.005 {
+                NSAnimationContext.runAnimationGroup { ctx in
+                    ctx.duration = 0.18
+                    panel.animator().alphaValue = targetAlpha
+                }
+            }
+        }
+        updatePetPanelClickThrough()
+        if changed && isPetLoaded {
+            petWebView.evaluateJavaScript("window.__agySetGhostMode?.(\(enabled ? "true" : "false"))", completionHandler: nil)
+        }
+        refreshTrayMenu()
+    }
+
+    private func isAntigravityFrontmost() -> Bool {
+        guard let front = NSWorkspace.shared.frontmostApplication else { return false }
+        if front.bundleIdentifier == "com.google.antigravity" {
+            return true
+        }
+        return front.activationPolicy == .regular && front.localizedName == "Antigravity"
+    }
+
+    private func activateAntigravityHostApp() {
+        // P1-4: Exact bundle ID match (avoid background helpers like antigravity-hud-guard)
+        let target = NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.antigravity").first
+            ?? NSWorkspace.shared.runningApplications.first {
+                $0.activationPolicy == .regular && $0.localizedName == "Antigravity"
+            }
+        guard let target else { return }
+        let activated = target.activate(options: [.activateIgnoringOtherApps])
+        if !activated, let appURL = target.bundleURL {
+            let cfg = NSWorkspace.OpenConfiguration()
+            cfg.activates = true
+            NSWorkspace.shared.openApplication(at: appURL, configuration: cfg, completionHandler: nil)
+        }
+    }
+
+    private func handleBackgroundAlertNotification(reason: String, allowChime: Bool) {
+        guard !isTerminating, !isScreenSleeping else { return }
+        let hostBackground = !isAntigravityFrontmost()
+        guard hostBackground else { return }
+
+        if reason == "hitl" {
+            if edgePeekSide != nil {
+                isCuriousPeek = true
+                if let panel = petPanel, let side = edgePeekSide {
+                    let screen = preferredScreen(forPoint: NSPoint(x: panel.frame.midX, y: panel.frame.midY)) ?? NSScreen.main
+                    if let screen {
+                        let target = peekTargetOrigin(for: side, size: panel.frame.size, on: screen)
+                        animatePanelOrigin(to: target, duration: 0.28, overshoot: 0.04, completion: nil)
+                    }
+                }
+            }
+            return
+        }
+
+        if reason == "done_success" || reason == "error_halted" {
+            if edgePeekSide != nil {
+                exitEdgePeek(animated: true)
+                backgroundCelebrateRevertTimer?.invalidate()
+                let timer = Timer(timeInterval: 4.8, repeats: false) { [weak self] _ in
+                    Task { @MainActor [weak self] in
+                        self?.backgroundCelebrateRevertTimer = nil
+                        self?.scheduleEdgePeekIdleTimer()
+                    }
+                }
+                backgroundCelebrateRevertTimer = timer
+                RunLoop.main.add(timer, forMode: .common)
+            }
+            if allowChime && completionChimeEnabled {
+                let soundName = reason == "error_halted" ? NSSound.Name("Basso") : NSSound.Name("Glass")
+                if let sound = NSSound(named: soundName) {
+                    sound.volume = 0.45
+                    sound.play()
+                }
+            }
+        }
+    }
+
+    private static func sniffImageExtension(_ data: Data) -> String {
+        guard data.count >= 4 else { return "png" }
+        let b = [UInt8](data.prefix(4))
+        if b[0] == 0x89 && b[1] == 0x50 && b[2] == 0x4E && b[3] == 0x47 { return "png" }
+        if b[0] == 0xFF && b[1] == 0xD8 && b[2] == 0xFF { return "jpg" }
+        if (b[0] == 0x49 && b[1] == 0x49 && b[2] == 0x2A && b[3] == 0x00) ||
+           (b[0] == 0x4D && b[1] == 0x4D && b[2] == 0x00 && b[3] == 0x2A) { return "tiff" }
+        return "png"
+    }
+
+    private func handlePetDropzonePayload(files: [String], text: String?, imageData: Data?) -> Bool {
+        guard let baseURL = serverBaseURL else { return false }
+        var bodyObj: [String: Any] = [:]
+        if !files.isEmpty {
+            bodyObj["files"] = files
+        } else if let imageData, !imageData.isEmpty {
+            // P2-6: Stage raw dragged image (e.g. >12MB Retina TIFF) to local dropzone file instead of giant base64 JSON
+            let dropDir = FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent(".gemini/config/gemipulse/dropzone", isDirectory: true)
+            do {
+                try FileManager.default.createDirectory(at: dropDir, withIntermediateDirectories: true)
+                let ext = Self.sniffImageExtension(imageData)
+                let stagedURL = dropDir.appendingPathComponent("staged-\(Int(Date().timeIntervalSince1970 * 1000)).\(ext)")
+                try imageData.write(to: stagedURL, options: .atomic)
+                bodyObj["files"] = [stagedURL.path]
+            } catch {
+                bodyObj["imageBase64"] = imageData.base64EncodedString()
+                bodyObj["imageName"] = "dropped-image"
+            }
+        } else if let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            bodyObj["text"] = text
+        } else {
+            return false
+        }
+
+        guard let bodyData = try? JSONSerialization.data(withJSONObject: bodyObj) else { return false }
+        let url = baseURL.appendingPathComponent("api/dropzone/ingest")
+        // P1-5: Dedicated 90s timeout for multi-image sips/ffmpeg dropzone processing (not 5s default!)
+        var req = authorizedRequest(url: url, method: "POST", body: bodyData)
+        req.timeoutInterval = 90.0
+        URLSession.shared.dataTask(with: req) { [weak self] data, response, error in
+            guard error == nil,
+                  let http = response as? HTTPURLResponse,
+                  (200..<300).contains(http.statusCode),
+                  let data,
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  (json["ok"] as? Bool) == true else {
+                Task { @MainActor [weak self] in
+                    self?.notifyPetAutoSyncToast("投喂处理失败，请检查文件格式", isError: true)
+                }
+                return
+            }
+            let clipboardText = (json["clipboardText"] as? String) ?? ""
+            let summary = (json["summary"] as? String) ?? "已完成投喂整理 · 已复制"
+            let kind = (json["kind"] as? String) ?? "files"
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if !clipboardText.isEmpty {
+                    let pb = NSPasteboard.general
+                    pb.clearContents()
+                    pb.setString(clipboardText, forType: .string)
+                    self.lastPasteboardChangeCount = pb.changeCount
+                }
+                // P2-10: Return explicit boolean `true` so async evaluateJavaScript never receives undefined
+                if self.isPetLoaded,
+                   let argsData = try? JSONSerialization.data(withJSONObject: [summary, kind]),
+                   let argsJSON = String(data: argsData, encoding: .utf8) {
+                    let script = "(function(){ const a = \(argsJSON); window.__agyOnDropIngested?.(a[0], a[1]); return true; })()"
+                    _ = try? await self.petWebView.evaluateJavaScript(script)
+                }
+            }
+        }.resume()
+        return true
     }
 
     private func fetchPetSettingsFromServer() {
@@ -3881,11 +4299,59 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
     @objc private func handleSelectRoamScope(_ sender: NSMenuItem) {
         guard let scope = sender.representedObject as? String,
-              ["fullscreen", "bottom"].contains(scope) else {
+              ["fullscreen", "bottom", "notch"].contains(scope) else {
             return
         }
         setRoamScope(scope)
         postPetSettingsUpdate(["roamScope": scope])
+    }
+
+    @objc private func handleToggleCompletionChime() {
+        let next = !completionChimeEnabled
+        completionChimeEnabled = next
+        refreshTrayMenu()
+        postPetSettingsUpdate(["completionChimeEnabled": next])
+        notifyPetAutoSyncToast(
+            next ? "🔔 已开启后台长任务完成轻星铃" : "🔕 已切回静音探头庆祝",
+            isError: false
+        )
+    }
+
+    @objc private func handleToggleClipboardGuard() {
+        let next = !clipboardGuardEnabled
+        clipboardGuardEnabled = next
+        if next {
+            lastPasteboardChangeCount = NSPasteboard.general.changeCount
+        }
+        refreshTrayMenu()
+        postPetSettingsUpdate(["clipboardGuardEnabled": next])
+        notifyPetAutoSyncToast(
+            next ? "🛡️ 已开启剪贴板敏感密钥脱敏守卫" : "已关闭剪贴板密钥脱敏守卫",
+            isError: false
+        )
+    }
+
+    @objc private func handleToggleGhostMode() {
+        let next = !ghostModeEnabled
+        setGhostMode(next)
+        postPetSettingsUpdate(["ghostModeEnabled": next])
+    }
+
+    @objc private func handleSelectFocusTimer(_ sender: NSMenuItem) {
+        let mins = (sender.representedObject as? NSNumber)?.intValue ?? 0
+        if mins > 0 {
+            let endMs = Date().timeIntervalSince1970 * 1000.0 + Double(mins) * 60_000.0
+            focusMinutes = mins
+            focusEndAtMs = endMs
+            postPetSettingsUpdate(["focusMinutes": mins, "focusEndAtMs": endMs])
+            notifyPetAutoSyncToast("🍅 已开启 \(mins) 分钟心流专注计时", isError: false)
+        } else {
+            focusMinutes = 0
+            focusEndAtMs = 0
+            postPetSettingsUpdate(["focusMinutes": 0, "focusEndAtMs": 0])
+            notifyPetAutoSyncToast("已取消当前心流专注计时", isError: false)
+        }
+        refreshTrayMenu()
     }
 
     @objc private func handleTogglePrivacyBlur() {

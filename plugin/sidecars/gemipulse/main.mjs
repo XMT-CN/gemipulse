@@ -48,11 +48,15 @@ const [
   },
   { deleteUserPetPack, getPetAsset, listPets, loadPetSettings, savePetSettings, uploadPetPack },
   { scanBrainStorage, validateBrainRevealPath },
+  { computeAchievements },
+  { ingestDroppedItems },
 ] = await Promise.all([
   importCore('telemetry.mjs'),
   importCore('quota.mjs'),
   importCore('pet-store.mjs'),
   importCore('brain-stats.mjs'),
+  importCore('achievements.mjs'),
+  importCore('dropzone.mjs'),
 ]);
 
 const configDir = process.env.GEMIPULSE_CONFIG_DIR || process.env.AGY_PET_CONFIG_DIR || QUOTA_DEFAULT_CONFIG_DIR;
@@ -128,8 +132,29 @@ function buildState(force = false) {
 }
 
 function stateSignature(state) {
+  const pet = state.pet
+    ? {
+        ...state.pet,
+        continuousActiveMinutes: Math.floor(Number(state.pet.continuousActiveMinutes) || 0),
+        hitl: state.pet.hitl ? { ...state.pet.hitl, waitSec: 0 } : state.pet.hitl,
+        ttftStall: state.pet.ttftStall
+          ? {
+              ...state.pet.ttftStall,
+              waitSec: state.pet.ttftStall.stalled
+                ? Math.floor((Number(state.pet.ttftStall.waitSec) || 0) / 15) * 15
+                : 0,
+            }
+          : state.pet.ttftStall,
+        activeSubagentNodes: Array.isArray(state.pet.activeSubagentNodes)
+          ? state.pet.activeSubagentNodes.map(({ elapsedSec, ...rest }) => rest)
+          : state.pet.activeSubagentNodes,
+      }
+    : state.pet;
+  const parallelRoots = Array.isArray(state.parallelRoots)
+    ? state.parallelRoots.map(({ updatedAgoSec, updatedAgoMin, ...r }) => r)
+    : [];
   return JSON.stringify({
-    pet: state.pet,
+    pet,
     pill: state.pill,
     pools: state.pools,
     account: state.account,
@@ -139,6 +164,10 @@ function stateSignature(state) {
     live: state.live,
     alerts: state.alerts,
     activePoolId: state.activePoolId,
+    parallelRoots,
+    weather: state.weather,
+    achievementsLevel: state.achievements?.level,
+    achievementsXp: state.achievements?.xp,
     possibleAccountSwitchOrReset: state.possibleAccountSwitchOrReset,
     petSettings: state.petSettings,
   });
@@ -726,6 +755,30 @@ app.api('/api/pets/delete', (data = {}) => {
   }
 }, 'POST');
 
+app.api('/api/achievements', () => {
+  try {
+    const snapshot = getSnapshot(Date.now(), false);
+    if (!snapshot._achievementsCache || snapshot._achievementsCache.tz !== timeZone || snapshot._achievementsCache.configDir !== configDir) {
+      snapshot._achievementsCache = {
+        tz: timeZone,
+        configDir,
+        value: computeAchievements(snapshot, { timeZone, configDir }),
+      };
+    }
+    return { ok: true, achievements: snapshot._achievementsCache.value };
+  } catch (err) {
+    return jsonError(err, 500);
+  }
+}, 'GET');
+
+app.api('/api/dropzone/ingest', async (data = {}) => {
+  try {
+    return await ingestDroppedItems(data, { configDir });
+  } catch (err) {
+    return jsonError(err, 400);
+  }
+}, 'POST');
+
 app.api('/api/quota/calibrate', (data = {}) => {
   try {
     const nowMs = Date.now();
@@ -775,6 +828,10 @@ const WATCHED_CODE_FILES = [
   path.join(CORE_DIR, 'export-xlsx.mjs'),
   path.join(CORE_DIR, 'loess.mjs'),
   path.join(CORE_DIR, 'conv-db.mjs'),
+  path.join(CORE_DIR, 'decode-tps.mjs'),
+  path.join(CORE_DIR, 'achievements.mjs'),
+  path.join(CORE_DIR, 'dropzone.mjs'),
+  path.join(CORE_DIR, 'weather.mjs'),
 ];
 
 function getMaxCodeMtimeMs() {

@@ -358,6 +358,14 @@ function createMcpBridgeShim(embeddedPetsData) {
         return jsonRes({ ok: false, error: err?.message || 'Reveal path rejected' }, 403);
       }
     }
+    if (url.pathname === '/api/achievements') {
+      try {
+        const data = await fetchPetStudio();
+        return jsonRes({ ok: true, achievements: data?.achievements || null });
+      } catch (err) {
+        return jsonRes({ ok: false, error: err?.message || 'Achievements failed' }, 500);
+      }
+    }
     if (url.pathname === '/api/doctor') {
       try {
         return jsonRes(await callTool('get_doctor', {}));

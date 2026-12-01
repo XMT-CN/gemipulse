@@ -59,8 +59,12 @@
 </svg>`;
   }
 
+  function sanitizeHexColor(color, fallback = '#38bdf8') {
+    return typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color.trim()) ? color.trim() : fallback;
+  }
+
   function createFourPointStarSvg(color) {
-    const c = escAttr(color || '#38bdf8');
+    const c = escAttr(sanitizeHexColor(color, '#38bdf8'));
     return `<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><path d="M12 1.5 C13.4 8.6 15.4 10.6 22.5 12 C15.4 13.4 13.4 15.4 12 22.5 C10.6 15.4 8.6 13.4 1.5 12 C8.6 10.6 10.6 8.6 12 1.5 Z" fill="${c}"/></svg>`;
   }
 
@@ -91,6 +95,10 @@
         return ['rest', 'stretch', 'sit', 'idle'];
       case 'done':
         return ['done', 'cheer', 'happy', 'idle'];
+      case 'waiting_user':
+        return ['waiting_user', 'wave', 'look', 'thinking', 'idle'];
+      case 'error_halted':
+        return ['error_halted', 'dizzy', 'thinking', 'idle'];
       case 'pat':
         return ['pat', 'happy', 'idle'];
       case 'dizzy':
@@ -236,7 +244,7 @@
     return cache;
   }
 
-  function createFxLayers(rigEl) {
+  function createFxLayers(rigEl, propHostEl = rigEl) {
     const halo = document.createElement('span');
     halo.className = 'pet-hd-halo';
     halo.setAttribute('aria-hidden', 'true');
@@ -280,10 +288,56 @@
     particleLayer.className = 'pet-particle-layer';
     particleLayer.setAttribute('aria-hidden', 'true');
 
+    const propLayer = document.createElement('div');
+    propLayer.className = 'pet-prop-layer';
+    propLayer.setAttribute('aria-hidden', 'true');
+
     fx.append(blush, sweat, dizzyCrown, sparkA, sparkB, zzz);
     rigEl.append(halo, fx, particleLayer);
+    (propHostEl || rigEl).appendChild(propLayer);
 
-    return { halo, fx, particleLayer };
+    return { halo, fx, propLayer, particleLayer };
+  }
+
+  function buildPropOverlayMarkup(propId) {
+    switch (propId) {
+      case 'cache_halo':
+        return '<span class="pet-prop-item prop-cache-halo" aria-hidden="true"><svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="52" fill="none" stroke="rgba(56,189,248,0.68)" stroke-width="2.2" stroke-dasharray="10 7"/></svg></span>';
+      case 'swarm_crown':
+        return '<span class="pet-prop-item prop-swarm-crown" aria-hidden="true"><svg viewBox="0 0 32 22"><path d="M3 18 L6 6 L12 12 L16 3 L20 12 L26 6 L29 18 Z" fill="#fbbf24" stroke="#92400e" stroke-width="1.4" stroke-linejoin="round"/><circle cx="16" cy="13.5" r="2" fill="#38bdf8"/></svg></span>';
+      case 'night_coffee':
+        return '<span class="pet-prop-item prop-night-coffee" aria-hidden="true"><svg viewBox="0 0 28 28"><path d="M6 11 H20 V19 C20 22 17.5 24 13 24 C8.5 24 6 22 6 19 Z" fill="#fef3c7" stroke="#92400e" stroke-width="1.5"/><path d="M20 13 H22.5 C24 13 24.5 14 24.5 15.5 C24.5 17 24 18 22.5 18 H20" fill="none" stroke="#92400e" stroke-width="1.5"/><path d="M10 8 Q11 5.5 10 4 M15 8 Q16 5.5 15 4" fill="none" stroke="rgba(251,191,36,0.9)" stroke-width="1.4" stroke-linecap="round"/></svg></span>';
+      case 'compact_star':
+        return '<span class="pet-prop-item prop-compact-star" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 2 C13.5 8.5 15.5 10.5 22 12 C15.5 13.5 13.5 15.5 12 22 C10.5 15.5 8.5 13.5 2 12 C8.5 10.5 10.5 8.5 12 2 Z" fill="#c084fc" stroke="#ffffff" stroke-width="1.2"/></svg></span>';
+      default:
+        return '';
+    }
+  }
+
+  function buildWeatherOverlayMarkup(condition) {
+    if (condition === 'rain' || condition === 'storm') {
+      return '<span class="pet-weather-umbrella" aria-hidden="true"><svg viewBox="0 0 56 36"><path d="M6 22 C8 8 18 3 28 3 C38 3 48 8 50 22 Q43 18 36 22 Q28 18 20 22 Q13 18 6 22 Z" fill="rgba(56,189,248,0.42)" stroke="rgba(186,230,253,0.92)" stroke-width="1.6"/><path d="M28 20 V31 C28 33.5 25 34.5 23.5 33" fill="none" stroke="#cbd5e1" stroke-width="1.8" stroke-linecap="round"/></svg></span>';
+    }
+    if (condition === 'snow') {
+      return '<span class="pet-weather-snow" aria-hidden="true"><i>❄</i><i>✦</i><i>❄</i></span>';
+    }
+    return '';
+  }
+
+  function createOverlayController(rigEl, propLayer) {
+    let lastSig = '';
+    return function setVisualOverlays(opts = {}) {
+      if (!rigEl || !propLayer) return;
+      const props = Array.isArray(opts.equippedProps) ? opts.equippedProps.slice(0, 2) : [];
+      const weather = typeof opts.weatherCondition === 'string' ? opts.weatherCondition : 'none';
+      const circadian = typeof opts.circadianPhase === 'string' ? opts.circadianPhase : 'off';
+      const sig = `${props.join(',')}|${weather}|${circadian}`;
+      if (sig === lastSig) return;
+      lastSig = sig;
+      rigEl.dataset.circadian = circadian;
+      const html = props.map(buildPropOverlayMarkup).join('') + buildWeatherOverlayMarkup(weather);
+      propLayer.innerHTML = html;
+    };
   }
 
   /**
@@ -323,8 +377,9 @@
     let isToolBurst = false;
     let tokPerSec = 0;
 
-    // 3D Orbiting swarm stars
+    // 3D Orbiting swarm stars (F03: model-colored per subagent node)
     let targetSwarmCount = 0;
+    let orbitStarColors = [];
     let orbitPhase = 0;
     const orbitStars = [];
 
@@ -343,16 +398,26 @@
     function syncOrbitStarPool() {
       while (orbitStars.length < targetSwarmCount) {
         const idx = orbitStars.length;
+        const c = orbitStarColors[idx] || SWARM_STAR_COLORS[idx % SWARM_STAR_COLORS.length];
         const el = document.createElement('span');
         el.className = 'pet-orbit-star';
-        el.style.color = SWARM_STAR_COLORS[idx % SWARM_STAR_COLORS.length];
-        el.innerHTML = createFourPointStarSvg(SWARM_STAR_COLORS[idx % SWARM_STAR_COLORS.length]);
+        el.dataset.starColor = c;
+        el.style.color = c;
+        el.innerHTML = createFourPointStarSvg(c);
         rigEl.insertBefore(el, fxEl);
         orbitStars.push(el);
       }
       while (orbitStars.length > targetSwarmCount) {
         const el = orbitStars.pop();
         if (el) el.remove();
+      }
+      for (let i = 0; i < orbitStars.length; i++) {
+        const nextC = orbitStarColors[i] || SWARM_STAR_COLORS[i % SWARM_STAR_COLORS.length];
+        if (orbitStars[i].dataset.starColor !== nextC) {
+          orbitStars[i].dataset.starColor = nextC;
+          orbitStars[i].style.color = nextC;
+          orbitStars[i].innerHTML = createFourPointStarSvg(nextC);
+        }
       }
     }
 
@@ -720,12 +785,22 @@
         rigEl.classList.toggle('is-tool-burst', isToolBurst);
         const haloSpinDur = 6.2 / (1 + clamp(tokPerSec / 75, 0, 1.6));
         rigEl.style.setProperty('--halo-spin-dur', `${haloSpinDur.toFixed(2)}s`);
-        const subCount = Number(meta.activeSubagents) || 0;
+        const nodes = Array.isArray(meta.activeSubagentNodes) ? meta.activeSubagentNodes : [];
+        const subCount = Math.max(Number(meta.activeSubagents) || 0, nodes.length);
         const wantSwarm = subCount > 0 || meta.mood === 'swarm';
         const nextCount = wantSwarm ? Math.min(6, Math.max(1, subCount || 3)) : 0;
-        if (nextCount !== targetSwarmCount) {
+        const nextColors = nodes.slice(0, 6).map((n, i) => n?.color || SWARM_STAR_COLORS[i % SWARM_STAR_COLORS.length]);
+        const colorsChanged =
+          nextColors.length !== orbitStarColors.length ||
+          nextColors.some((c, i) => c !== orbitStarColors[i]);
+        const prevCount = targetSwarmCount;
+        orbitStarColors = nextColors;
+        if (nextCount !== targetSwarmCount || colorsChanged) {
           targetSwarmCount = nextCount;
           syncOrbitStarPool();
+          if (prevCount > nextCount && prevCount > 0) {
+            burstParticles('stars', 4);
+          }
         }
         ensureRunning();
       },
@@ -748,17 +823,28 @@
     };
   }
 
-  function renderSpritesheet(container, pack, initialState) {
+  function renderSpritesheet(container, pack, initialState, opts = {}) {
     const sheet = pack.spritesheet || pack.sheet || {};
-    const imgUrl = resolveAssetUrl(pack, sheet.image || sheet.src || pack.image || 'spritesheet.png', 'sheet');
+    const imgUrl = resolveAssetUrl(pack, sheet.src || sheet.image || pack.image || 'spritesheet.png', 'sheet');
     const fw = Math.max(16, Number(sheet.frameWidth || sheet.width || 96));
     const fh = Math.max(16, Number(sheet.frameHeight || sheet.height || 96));
-    const defaultCols = Math.max(1, Number(sheet.framesPerRow || sheet.cols || 4));
+    const defaultCols = Math.max(1, Number(sheet.framesPerRow || sheet.cols || sheet.columns || 4));
+    const totalRows = Math.max(1, Number(sheet.totalRows || sheet.rowsCount || 1));
     const defaultFps = Math.max(1, Number(sheet.fps || 8));
-    const rowsMap = sheet.rows || {};
+    const rowsMap = sheet.rows || sheet.stateRows || {};
+    const frameSequences = sheet.frameSequences && typeof sheet.frameSequences === 'object' ? sheet.frameSequences : null;
+    const isPreview = Boolean(opts?.preview);
+
+    // Scale display dimensions cleanly to match built-in pet proportions while keeping Retina crispness
+    const targetDisplayW = isPreview
+      ? 54
+      : (frameSequences ? 96 : Math.min(132, Math.max(64, fw)));
+    const displayW = Math.round(targetDisplayW);
+    const displayH = Math.max(24, Math.round(displayW * (fh / fw)));
 
     const rig = document.createElement('div');
     rig.className = 'pet-hd-rig pet-spritesheet-rig';
+    if (pack?.id) rig.dataset.petId = pack.id;
     rig.style.setProperty('--pet-accent', pack?.accentColor || '#6366f1');
 
     const dangleWrap = document.createElement('div');
@@ -769,11 +855,47 @@
 
     const wrap = document.createElement('div');
     wrap.className = 'pet-spritesheet';
-    wrap.style.width = `${fw}px`;
-    wrap.style.height = `${fh}px`;
-    wrap.style.backgroundImage = `url("${escAttr(imgUrl)}")`;
+    wrap.style.width = `${displayW}px`;
+    wrap.style.height = `${displayH}px`;
+    if (isPreview) {
+      wrap.style.transform = 'none';
+    }
+    const safeCssUrl = String(imgUrl || '').replace(/["\\]/g, '\\$&');
+    wrap.style.backgroundImage = `url("${safeCssUrl}")`;
     wrap.style.backgroundRepeat = 'no-repeat';
     wrap.style.backgroundPosition = '0px 0px';
+
+    let sheetCols = defaultCols;
+    let sheetTotalRows = totalRows;
+    let curDisplayW = displayW;
+    let curDisplayH = displayH;
+    function applySheetBgSize() {
+      wrap.style.width = `${curDisplayW}px`;
+      wrap.style.height = `${curDisplayH}px`;
+      wrap.style.backgroundSize = `${sheetCols * curDisplayW}px ${sheetTotalRows * curDisplayH}px`;
+    }
+    if ((frameSequences && !sheet.autoTileAspect) || sheet.totalRows || sheet.cols || sheet.columns) {
+      applySheetBgSize();
+    }
+    if (sheet.autoTileAspect || (!frameSequences && !sheet.totalRows && !sheet.cols && !sheet.columns)) {
+      const probe = new Image();
+      probe.onload = () => {
+        if (sheet.autoTileAspect && probe.naturalWidth > 0 && probe.naturalHeight > 0 && sheetCols > 0 && sheetTotalRows > 0) {
+          const tileW = probe.naturalWidth / sheetCols;
+          const tileH = probe.naturalHeight / sheetTotalRows;
+          if (tileW > 0 && tileH > 0) {
+            curDisplayH = Math.max(24, Math.round(curDisplayW * (tileH / tileW)));
+            applySheetBgSize();
+          }
+        } else if (probe.naturalWidth >= fw && probe.naturalHeight >= fh) {
+          sheetCols = Math.max(1, Math.round(probe.naturalWidth / fw));
+          sheetTotalRows = Math.max(1, Math.round(probe.naturalHeight / fh));
+          applySheetBgSize();
+        }
+      };
+      probe.src = imgUrl;
+    }
+
     const isPixelated = Boolean(sheet.pixelated ?? pack?.pixelated);
     if (isPixelated) {
       rig.classList.add('is-pixelated');
@@ -783,7 +905,8 @@
     flipWrap.appendChild(wrap);
     dangleWrap.appendChild(flipWrap);
     rig.appendChild(dangleWrap);
-    const { fx, particleLayer } = createFxLayers(rig);
+    const { fx, propLayer, particleLayer } = createFxLayers(rig, dangleWrap);
+    const setVisualOverlays = createOverlayController(rig, propLayer);
 
     container.textContent = '';
     container.appendChild(rig);
@@ -793,6 +916,27 @@
     let lastTs = 0;
     let sheetRafId = 0;
     let destroyed = false;
+    let lastPaintedCellKey = '';
+
+    function paintCell(col, row) {
+      const c = Math.max(0, Math.min(sheetCols - 1, col));
+      const r = Math.max(0, Math.min(sheetTotalRows - 1, row));
+      const cellKey = `${c}:${r}:${curDisplayW}:${curDisplayH}`;
+      if (cellKey === lastPaintedCellKey) return;
+      lastPaintedCellKey = cellKey;
+      wrap.style.backgroundPosition = `-${c * curDisplayW}px -${r * curDisplayH}px`;
+    }
+
+    function getSequenceForState(st) {
+      if (!frameSequences) return null;
+      const chain = getFallbackChain(st);
+      for (const key of chain) {
+        if (Array.isArray(frameSequences[key]) && frameSequences[key].length > 0) {
+          return frameSequences[key];
+        }
+      }
+      return Array.isArray(frameSequences.idle) && frameSequences.idle.length > 0 ? frameSequences.idle : [0];
+    }
 
     function getRowSpec(st) {
       const chain = getFallbackChain(st);
@@ -804,11 +948,11 @@
         }
       }
       if (typeof spec === 'number') {
-        return { row: spec, frames: defaultCols, fps: defaultFps };
+        return { row: spec, frames: sheetCols, fps: defaultFps };
       }
       return {
         row: Number(spec?.row ?? 0),
-        frames: Math.max(1, Number(spec?.frames ?? defaultCols)),
+        frames: Math.max(1, Number(spec?.frames ?? sheetCols)),
         fps: Math.max(1, Number(spec?.fps ?? defaultFps)),
       };
     }
@@ -821,9 +965,15 @@
       particleLayer,
       onWalkStepIndex(stepIdx) {
         if (currentState !== 'walk') return;
+        const seq = getSequenceForState('walk');
+        if (seq) {
+          const tile = seq[stepIdx % seq.length];
+          paintCell(tile % sheetCols, Math.floor(tile / sheetCols));
+          return;
+        }
         const spec = getRowSpec('walk');
         frameIdx = stepIdx % spec.frames;
-        wrap.style.backgroundPosition = `-${frameIdx * fw}px -${spec.row * fh}px`;
+        paintCell(frameIdx, spec.row);
       },
     });
     engine.setMood(currentState, false);
@@ -832,12 +982,23 @@
       sheetRafId = 0;
       if (destroyed || engine.isPaused()) return;
       if (currentState !== 'walk') {
-        const spec = getRowSpec(currentState);
-        const interval = 1000 / spec.fps;
-        if (!lastTs || ts - lastTs >= interval) {
-          lastTs = ts;
-          frameIdx = (frameIdx + 1) % spec.frames;
-          wrap.style.backgroundPosition = `-${frameIdx * fw}px -${spec.row * fh}px`;
+        const seq = getSequenceForState(currentState);
+        if (seq) {
+          const interval = 1000 / defaultFps;
+          if (!lastTs || ts - lastTs >= interval) {
+            lastTs = ts;
+            frameIdx = (frameIdx + 1) % seq.length;
+            const tile = seq[frameIdx];
+            paintCell(tile % sheetCols, Math.floor(tile / sheetCols));
+          }
+        } else {
+          const spec = getRowSpec(currentState);
+          const interval = 1000 / spec.fps;
+          if (!lastTs || ts - lastTs >= interval) {
+            lastTs = ts;
+            frameIdx = (frameIdx + 1) % spec.frames;
+            paintCell(frameIdx, spec.row);
+          }
         }
       }
       sheetRafId = requestAnimationFrame(stepSheet);
@@ -882,7 +1043,9 @@
       setRosyBlush: engine.setRosyBlush,
       setDizzy: engine.setDizzy,
       setTelemetryFx: engine.setTelemetryFx,
+      setVisualOverlays,
       burstParticles: engine.burstParticles,
+      getVisualElement: () => wrap,
       setSuspended(flag) {
         engine.setSuspended(flag);
         syncSheetLoop();
@@ -894,6 +1057,7 @@
   function renderHdPack(container, pack, initialState) {
     const rig = document.createElement('div');
     rig.className = 'pet-hd-rig';
+    if (pack?.id) rig.dataset.petId = pack.id;
     rig.style.setProperty('--pet-accent', pack?.accentColor || '#6366f1');
 
     const dangleWrap = document.createElement('div');
@@ -914,7 +1078,8 @@
     flipWrap.appendChild(img);
     dangleWrap.appendChild(flipWrap);
     rig.appendChild(dangleWrap);
-    const { fx, particleLayer } = createFxLayers(rig);
+    const { fx, propLayer, particleLayer } = createFxLayers(rig, dangleWrap);
+    const setVisualOverlays = createOverlayController(rig, propLayer);
 
     const preloaded = preloadPackAssets(pack);
 
@@ -1219,6 +1384,7 @@
       setRosyBlush: engine.setRosyBlush,
       setDizzy: engine.setDizzy,
       setTelemetryFx: engine.setTelemetryFx,
+      setVisualOverlays,
       burstParticles: engine.burstParticles,
       hasPose: (poseKey) => hasPose(pack, poseKey),
       getVisualElement: () => img,
@@ -1240,7 +1406,7 @@
     const initialState = typeof opts === 'string' ? opts : (opts.state || 'idle');
 
     if (type === 'spritesheet') {
-      return renderSpritesheet(container, normalizedPack, initialState);
+      return renderSpritesheet(container, normalizedPack, initialState, typeof opts === 'object' ? opts : {});
     }
 
     return renderHdPack(container, normalizedPack, initialState);

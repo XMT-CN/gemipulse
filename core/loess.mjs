@@ -3,6 +3,7 @@
  * and multi-model telemetry curve extraction.
  */
 
+import { DECODE_TPS_MAX, DECODE_TPS_MIN, DECODE_TPS_PRIMARY_GATE } from "./decode-tps.mjs";
 import { resolveModelInfo } from "./model-catalog.mjs";
 
 const T_CRIT_95_TABLE = [
@@ -34,13 +35,16 @@ function clampBound(val, minVal, maxVal) {
 function normalizePoints(points) {
   if (!Array.isArray(points)) return [];
   const valid = [];
-  for (const p of points) {
-    const rawX = Array.isArray(p) ? p[0] : p?.x;
-    const rawY = Array.isArray(p) ? p[1] : p?.y;
+  for (const pt of points) {
+    const rawX = Array.isArray(pt) ? pt[0] : pt?.x;
+    const rawY = Array.isArray(pt) ? pt[1] : pt?.y;
+    const rawW = Array.isArray(pt) ? pt[2] : pt?.w;
     const x = Number(rawX);
     const y = Number(rawY);
+    const parsedW = Number(rawW);
+    const w = Number.isFinite(parsedW) && parsedW > 0 ? parsedW : 1;
     if (Number.isFinite(x) && Number.isFinite(y)) {
-      valid.push({ x, y });
+      valid.push({ x, y, w });
     }
   }
   valid.sort((a, b) => a.x - b.x || a.y - b.y);
@@ -92,14 +96,35 @@ function evalLocalLinearAt(sortedPts, x0, q, selfIdx = -1) {
   const winLen = endIdx - startIdx + 1;
 
   if (maxDist <= 1e-12 || winLen <= 0) {
-    const k = Math.max(1, winLen);
-    let sumY = 0;
-    for (let idx = startIdx; idx <= endIdx; idx++) sumY += sortedPts[idx].y;
-    const yHat = sumY / k;
+    if (winLen <= 0) {
+      const ptLo = sortedPts[lo];
+      const pLo = ptLo?.w > 0 ? ptLo.w : 1;
+      return { yHat: ptLo?.y ?? 0, leverageNormSq: 1 / pLo, rawLevSq: 1, diagHat: 1 };
+    }
+    let sumP = 0;
+    let sumPY = 0;
+    for (let idx = startIdx; idx <= endIdx; idx++) {
+      const pt = sortedPts[idx];
+      const p = pt.w > 0 ? pt.w : 1;
+      sumP += p;
+      sumPY += p * pt.y;
+    }
+    const yHat = sumP > 0 ? sumPY / sumP : 0;
+    let rawLevSq = 0;
+    for (let idx = startIdx; idx <= endIdx; idx++) {
+      const pt = sortedPts[idx];
+      const p = pt.w > 0 ? pt.w : 1;
+      const l = sumP > 0 ? p / sumP : 0;
+      rawLevSq += l * l;
+    }
+    const selfP = selfIdx >= startIdx && selfIdx <= endIdx
+      ? (sortedPts[selfIdx].w > 0 ? sortedPts[selfIdx].w : 1)
+      : 0;
     return {
       yHat,
-      leverageNormSq: 1 / k,
-      diagHat: 1 / k,
+      leverageNormSq: sumP > 0 ? 1 / sumP : 1,
+      rawLevSq,
+      diagHat: sumP > 0 && selfP > 0 ? selfP / sumP : 0,
     };
   }
 
@@ -109,19 +134,23 @@ function evalLocalLinearAt(sortedPts, x0, q, selfIdx = -1) {
   let s2 = 0;
 
   for (let idx = startIdx; idx <= endIdx; idx++) {
-    const dx = sortedPts[idx].x - x0;
+    const pt = sortedPts[idx];
+    const dx = pt.x - x0;
     const absDx = dx < 0 ? -dx : dx;
     const u = absDx * invH;
     if (u >= 1) continue;
     const t = 1 - u * u * u;
-    const w = t * t * t;
+    const p = pt.w > 0 ? pt.w : 1;
+    const w = p * (t * t * t);
     s0 += w;
     s1 += w * dx;
     s2 += w * dx * dx;
   }
 
   if (s0 <= 0) {
-    return { yHat: sortedPts[lo]?.y ?? 0, leverageNormSq: 1, diagHat: 1 };
+    const ptLo = sortedPts[lo];
+    const pLo = ptLo?.w > 0 ? ptLo.w : 1;
+    return { yHat: ptLo?.y ?? 0, leverageNormSq: 1 / pLo, rawLevSq: 1, diagHat: 1 };
   }
 
   const denom = s0 * s2 - s1 * s1;
@@ -130,6 +159,7 @@ function evalLocalLinearAt(sortedPts, x0, q, selfIdx = -1) {
 
   let yHat = 0;
   let leverageNormSq = 0;
+  let rawLevSq = 0;
   let diagHat = 0;
 
   for (let idx = startIdx; idx <= endIdx; idx++) {
@@ -139,20 +169,22 @@ function evalLocalLinearAt(sortedPts, x0, q, selfIdx = -1) {
     const u = absDx * invH;
     if (u >= 1) continue;
     const t = 1 - u * u * u;
-    const w = t * t * t;
+    const p = pt.w > 0 ? pt.w : 1;
+    const w = p * (t * t * t);
     if (w <= 0) continue;
     const l = useLinear ? w * (s2 - s1 * dx) * invDenom : w * invDenom;
     yHat += l * pt.y;
-    leverageNormSq += l * l;
+    leverageNormSq += (l * l) / p;
+    rawLevSq += l * l;
     if (idx === selfIdx) diagHat = l;
   }
 
-  return { yHat, leverageNormSq, diagHat };
+  return { yHat, leverageNormSq, rawLevSq, diagHat };
 }
 
 function interpolateFromGrid(grid, x) {
   const m = grid.length;
-  if (m === 0) return { yHat: 0, leverageNormSq: 0 };
+  if (m === 0) return { yHat: 0, leverageNormSq: 0, rawLevSq: 0 };
   if (m === 1 || x <= grid[0].x) return grid[0];
   if (x >= grid[m - 1].x) return grid[m - 1];
 
@@ -167,9 +199,12 @@ function interpolateFromGrid(grid, x) {
   const b = grid[hi];
   const span = b.x - a.x;
   const t = span > 0 ? (x - a.x) / span : 0;
+  const aRaw = a.rawLevSq ?? a.leverageNormSq;
+  const bRaw = b.rawLevSq ?? b.leverageNormSq;
   return {
     yHat: a.yHat + (b.yHat - a.yHat) * t,
     leverageNormSq: a.leverageNormSq + (b.leverageNormSq - a.leverageNormSq) * t,
+    rawLevSq: aRaw + (bRaw - aRaw) * t,
   };
 }
 
@@ -194,7 +229,14 @@ export function computeLoessCurve(points = [], options = {}) {
   const xMax = sorted[n - 1].x;
 
   if (n === 1 || xMax - xMin <= 1e-12) {
-    const meanY = sorted.reduce((acc, p) => acc + p.y, 0) / n;
+    let sumW = 0;
+    let sumWY = 0;
+    for (const pt of sorted) {
+      const p = pt.w > 0 ? pt.w : 1;
+      sumW += p;
+      sumWY += p * pt.y;
+    }
+    const meanY = sumW > 0 ? sumWY / sumW : 0;
     const clamped = clampBound(meanY, minVal, maxVal);
     return {
       ok: true,
@@ -210,29 +252,34 @@ export function computeLoessCurve(points = [], options = {}) {
     };
   }
 
-  // Exact OLS + hyperbolic Student-t 95% CI when 2 <= n <= 5
+  // Exact WLS/OLS + hyperbolic Student-t 95% CI when 2 <= n <= 5
   if (n <= 5) {
-    let sumX = 0;
-    let sumY = 0;
-    for (const p of sorted) {
-      sumX += p.x;
-      sumY += p.y;
+    let sumW = 0;
+    let sumWX = 0;
+    let sumWY = 0;
+    for (const pt of sorted) {
+      const p = pt.w > 0 ? pt.w : 1;
+      sumW += p;
+      sumWX += p * pt.x;
+      sumWY += p * pt.y;
     }
-    const meanX = sumX / n;
-    const meanY = sumY / n;
+    const meanX = sumW > 0 ? sumWX / sumW : 0;
+    const meanY = sumW > 0 ? sumWY / sumW : 0;
     let sxx = 0;
     let sxy = 0;
-    for (const p of sorted) {
-      const dx = p.x - meanX;
-      sxx += dx * dx;
-      sxy += dx * (p.y - meanY);
+    for (const pt of sorted) {
+      const p = pt.w > 0 ? pt.w : 1;
+      const dx = pt.x - meanX;
+      sxx += p * dx * dx;
+      sxy += p * dx * (pt.y - meanY);
     }
     const slope = sxx > 0 ? sxy / sxx : 0;
     const intercept = meanY - slope * meanX;
     let sse = 0;
-    for (const p of sorted) {
-      const err = p.y - (intercept + slope * p.x);
-      sse += err * err;
+    for (const pt of sorted) {
+      const p = pt.w > 0 ? pt.w : 1;
+      const err = pt.y - (intercept + slope * pt.x);
+      sse += p * err * err;
     }
     const dfRes = Math.max(1, n - 2);
     const sigmaHat = Math.sqrt(sse / dfRes);
@@ -240,7 +287,7 @@ export function computeLoessCurve(points = [], options = {}) {
 
     const evalOls = (x) => {
       const yHat = intercept + slope * x;
-      const lev = 1 / n + (sxx > 0 ? ((x - meanX) * (x - meanX)) / sxx : 0);
+      const lev = (sumW > 0 ? 1 / sumW : 1 / n) + (sxx > 0 ? ((x - meanX) * (x - meanX)) / sxx : 0);
       const half = tCrit * sigmaHat * Math.sqrt(Math.max(0, lev));
       return {
         y: clampBound(yHat, minVal, maxVal),
@@ -281,7 +328,12 @@ export function computeLoessCurve(points = [], options = {}) {
   for (let i = 0; i < gridSize; i++) {
     const gx = xMin + ((xMax - xMin) * i) / (gridSize - 1);
     const fit = evalLocalLinearAt(sorted, gx, q, -1);
-    gridVertices.push({ x: gx, yHat: fit.yHat, leverageNormSq: fit.leverageNormSq });
+    gridVertices.push({
+      x: gx,
+      yHat: fit.yHat,
+      leverageNormSq: fit.leverageNormSq,
+      rawLevSq: fit.rawLevSq,
+    });
   }
 
   let sse = 0;
@@ -291,19 +343,21 @@ export function computeLoessCurve(points = [], options = {}) {
   if (useGridMode) {
     // O(M * N) grid interpolation for n > 200
     for (let i = 0; i < n; i++) {
-      const p = sorted[i];
-      const interp = interpolateFromGrid(gridVertices, p.x);
-      const err = p.y - interp.yHat;
-      sse += err * err;
-      traceL += Math.min(1, Math.max(0, interp.leverageNormSq));
+      const pt = sorted[i];
+      const p = pt.w > 0 ? pt.w : 1;
+      const interp = interpolateFromGrid(gridVertices, pt.x);
+      const err = pt.y - interp.yHat;
+      sse += p * err * err;
+      traceL += Math.min(1, Math.max(0, interp.rawLevSq));
       if (sampleFits) sampleFits[i] = interp;
     }
   } else {
     for (let i = 0; i < n; i++) {
-      const p = sorted[i];
-      const fit = evalLocalLinearAt(sorted, p.x, q, i);
-      const err = p.y - fit.yHat;
-      sse += err * err;
+      const pt = sorted[i];
+      const p = pt.w > 0 ? pt.w : 1;
+      const fit = evalLocalLinearAt(sorted, pt.x, q, i);
+      const err = pt.y - fit.yHat;
+      sse += p * err * err;
       traceL += Math.min(1, Math.max(0, fit.diagHat));
       if (sampleFits) sampleFits[i] = fit;
     }
@@ -495,11 +549,21 @@ export function computeMultiModelLoess(turns = [], options = {}) {
         : Number.isFinite(streamSec) && streamSec > 0 && Number.isFinite(outTok) && outTok > 0
           ? outTok / streamSec
           : null;
-    const microBurst =
-      (hasStreamSec && (!Number.isFinite(streamSec) || streamSec < 0.3)) ||
-      (hasOutTok && (!Number.isFinite(outTok) || outTok < 20));
-    if (tps !== null && Number.isFinite(tps) && tps > 0 && tps <= 1500 && !microBurst) {
-      ensureBucket(tpsMap, info).points.push({ x: contextTokens, y: tps });
+    const passesCleanGate =
+      (!hasStreamSec || (Number.isFinite(streamSec) && streamSec >= DECODE_TPS_PRIMARY_GATE.minStreamingSec)) &&
+      (!hasOutTok || (Number.isFinite(outTok) && outTok >= DECODE_TPS_PRIMARY_GATE.minOutputTokens));
+    if (
+      tps !== null &&
+      Number.isFinite(tps) &&
+      tps >= DECODE_TPS_MIN &&
+      tps <= DECODE_TPS_MAX &&
+      passesCleanGate
+    ) {
+      const point =
+        Number.isFinite(streamSec) && streamSec > 0
+          ? { x: contextTokens, y: tps, w: streamSec }
+          : { x: contextTokens, y: tps };
+      ensureBucket(tpsMap, info).points.push(point);
       turnHadMetric = true;
     }
 

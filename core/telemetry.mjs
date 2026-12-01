@@ -3,7 +3,9 @@ import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
 import { DatabaseSync } from "node:sqlite";
+import { computeAchievements } from "./achievements.mjs";
 import { DEFAULT_CONFIG_DIR, ensureMigratedConfigDir } from "./config-dir.mjs";
+import { getCachedWeatherState } from "./weather.mjs";
 import {
   clearConvDbCache,
   exportConvDbCacheEntries,
@@ -19,6 +21,14 @@ import {
   buildSafeCsv,
   buildSafeXlsxBuffer,
 } from "./export-xlsx.mjs";
+import {
+  DECODE_TPS_FALLBACK_GATE,
+  DECODE_TPS_MAX,
+  DECODE_TPS_MIN,
+  DECODE_TPS_PRIMARY_GATE,
+  computeCleanAggregateDecodeTps,
+  computeValidDecodeTps,
+} from "./decode-tps.mjs";
 import { computeMultiModelLoess } from "./loess.mjs";
 import { getPoolById, resolveModelInfo } from "./model-catalog.mjs";
 import { loadPetSettings, savePetSettings } from "./pet-store.mjs";
@@ -40,12 +50,18 @@ import {
 } from "./quota.mjs";
 
 export const DEFAULT_ANTIGRAVITY_DIR = path.join(os.homedir(), ".gemini", "antigravity");
-export { DEFAULT_CONFIG_DIR };
+export {
+  DEFAULT_CONFIG_DIR,
+  DECODE_TPS_FALLBACK_GATE,
+  DECODE_TPS_PRIMARY_GATE,
+  computeCleanAggregateDecodeTps,
+  computeValidDecodeTps,
+};
 
 const MAX_TRANSCRIPT_CACHE_SIZE = 4096;
 const MAX_SNAPSHOT_MEMO_ENTRIES = 64;
-const DISK_PARSE_CACHE_VERSION = 2;
-const DISK_PARSE_CACHE_FILENAME = "telemetry_parse_cache_v2.json.gz";
+const DISK_PARSE_CACHE_VERSION = 3;
+const DISK_PARSE_CACHE_FILENAME = "telemetry_parse_cache_v3.json.gz";
 const transcriptCache = new Map();
 const diskHydratedTranscripts = new Map();
 const diskHydratedKeys = new Set();
@@ -421,10 +437,12 @@ export function flushTelemetryParseCache(configDir = DEFAULT_CONFIG_DIR, antigra
     const tmpPath = `${targetPath}.tmp.${process.pid}.${Date.now()}`;
     fs.writeFileSync(tmpPath, gz);
     fs.renameSync(tmpPath, targetPath);
-    try {
-      fs.unlinkSync(path.join(configDir, "telemetry_parse_cache_v1.json.gz"));
-    } catch {
-      // ignore ENOENT / unlink errors for legacy v1 cache
+    for (const staleName of ["telemetry_parse_cache_v1.json.gz", "telemetry_parse_cache_v2.json.gz"]) {
+      try {
+        fs.unlinkSync(path.join(configDir, staleName));
+      } catch {
+        // ignore ENOENT / unlink errors for legacy v1/v2 cache
+      }
     }
     const revKey = `${path.resolve(configDir)}|${path.resolve(antigravityDir)}`;
     diskLastFlushedRev.set(revKey, `${getConvDbRevision()}:${transcriptCacheRevision}`);
@@ -933,6 +951,9 @@ export function parseTranscriptFile(filePath, timeZone = getDefaultTimeZone()) {
   let senderHint = "";
   let lastStep = null;
   let lastStepMs = 0;
+  let lastUserInputMs = 0;
+  let lastAskQuestionMs = 0;
+  let lastRequestFeedbackMs = 0;
   let prevStepMs = 0;
   let lastTokPerSec = 0;
   let latestSwarmGemini5hQuota = null;
@@ -987,6 +1008,9 @@ export function parseTranscriptFile(filePath, timeZone = getDefaultTimeZone()) {
     }
 
     if (obj.type === "USER_INPUT") {
+      if (createdAtMs >= lastUserInputMs) {
+        lastUserInputMs = createdAtMs;
+      }
       const prompt = extractCleanUserPrompt(obj.content, 76);
       if (prompt) {
         if (!firstUserPrompt) firstUserPrompt = prompt.length > 48 ? `${prompt.slice(0, 47)}…` : prompt;
@@ -994,6 +1018,8 @@ export function parseTranscriptFile(filePath, timeZone = getDefaultTimeZone()) {
       }
     }
 
+    let stepHasRequestFeedback = false;
+    let stepHasAskQuestion = false;
     if (obj.type === "PLANNER_RESPONSE") {
       const inputTokens = Math.max(0, Number(obj.input_tokens) || 0);
       const cacheReadTokens = Math.max(0, Number(obj.cache_read_tokens) || 0);
@@ -1002,6 +1028,28 @@ export function parseTranscriptFile(filePath, timeZone = getDefaultTimeZone()) {
       const denom = inputTokens + cacheReadTokens;
       const cacheRate = denom > 0 ? cacheReadTokens / denom : 0;
       const { tools, skills, commands } = extractToolDetails(obj.tool_calls);
+      if (Array.isArray(obj.tool_calls)) {
+        for (const tc of obj.tool_calls) {
+          const tName = typeof tc?.name === "string" ? tc.name : "";
+          if (tName === "ask_question") {
+            stepHasAskQuestion = true;
+          } else if ((tName === "write_file" || tName === "edit_file") && tc?.args) {
+            const metaStr =
+              typeof tc.args.ArtifactMetadata === "string"
+                ? tc.args.ArtifactMetadata
+                : JSON.stringify(tc.args.ArtifactMetadata || "");
+            if (/RequestFeedback["\\]*\s*:\s*true/i.test(metaStr)) {
+              stepHasRequestFeedback = true;
+            }
+          }
+        }
+      }
+      if (stepHasAskQuestion && createdAtMs >= lastAskQuestionMs) {
+        lastAskQuestionMs = createdAtMs;
+      }
+      if (stepHasRequestFeedback && createdAtMs >= lastRequestFeedbackMs) {
+        lastRequestFeedbackMs = createdAtMs;
+      }
       const model = typeof obj.model === "string" && obj.model.trim() ? obj.model.trim() : "unknown";
 
       let turnDurationSec = 0;
@@ -1011,7 +1059,10 @@ export function parseTranscriptFile(filePath, timeZone = getDefaultTimeZone()) {
           turnDurationSec = Number(dtSec.toFixed(3));
         }
         if (outputTokens > 0 && dtSec >= 0.5 && dtSec <= 300) {
-          lastTokPerSec = Number((outputTokens / dtSec).toFixed(1));
+          const tps = outputTokens / dtSec;
+          if (Number.isFinite(tps) && tps <= DECODE_TPS_MAX) {
+            lastTokPerSec = Number(tps.toFixed(1));
+          }
         }
       }
 
@@ -1045,17 +1096,33 @@ export function parseTranscriptFile(filePath, timeZone = getDefaultTimeZone()) {
     }
 
     if (isLast) {
+      const rawStatus = typeof obj.status === "string" ? obj.status : "";
+      let completedAtMs = createdAtMs;
+      if (obj.type === "GENERIC" && typeof obj.content === "string") {
+        const compMatches = [...obj.content.matchAll(/Completed At:\s*([^\r\n]+)/g)];
+        if (compMatches.length > 0) {
+          const parsedComp = Date.parse(compMatches[compMatches.length - 1][1].trim());
+          if (Number.isFinite(parsedComp) && parsedComp > completedAtMs) {
+            completedAtMs = parsedComp;
+          }
+        }
+      }
       lastStep = {
         type: typeof obj.type === "string" ? obj.type : "",
         source: typeof obj.source === "string" ? obj.source : "",
-        status: typeof obj.status === "string" ? obj.status : "",
+        status: rawStatus,
         createdAtMs,
+        completedAtMs,
         tools: extractToolDetails(obj.tool_calls).tools,
         hasContent: typeof obj.content === "string" && obj.content.length > 0,
+        hasRequestFeedback: stepHasRequestFeedback,
+        hasAskQuestion: stepHasAskQuestion,
+        isErrorStatus: /ERROR|FAILED|ABORT/i.test(rawStatus),
       };
     }
   }
 
+  const lastStepEndMs = Math.max(lastStepMs, lastStep?.completedAtMs || 0);
   const parsed = {
     mtimeMs: stat.mtimeMs,
     firstStepIsSystemMessage,
@@ -1063,6 +1130,10 @@ export function parseTranscriptFile(filePath, timeZone = getDefaultTimeZone()) {
     lastUserPrompt,
     senderHint,
     lastStepMs,
+    lastStepEndMs,
+    lastUserInputMs,
+    lastAskQuestionMs,
+    lastRequestFeedbackMs,
     lastStep,
     lastTokPerSec,
     latestSwarmGemini5hQuota,
@@ -1220,6 +1291,11 @@ export function loadTelemetrySnapshot(options = {}) {
       lastUserPrompt: parsed?.lastUserPrompt || "",
       senderHint: parsed?.senderHint || "",
       lastStepMs: parsed?.lastStepMs || 0,
+      lastStepEndMs: parsed?.lastStepEndMs || parsed?.lastStepMs || 0,
+      transcriptMtimeMs: parsed?.mtimeMs || 0,
+      lastUserInputMs: parsed?.lastUserInputMs || 0,
+      lastAskQuestionMs: parsed?.lastAskQuestionMs || 0,
+      lastRequestFeedbackMs: parsed?.lastRequestFeedbackMs || 0,
       lastStep: parsed?.lastStep || null,
       lastTokPerSec: parsed?.lastTokPerSec || 0,
       turns: parsed?.turns || [],
@@ -1411,6 +1487,11 @@ export function loadTelemetrySnapshot(options = {}) {
       agentName: summary?.agentName || "",
       lastModifiedMs: Math.max(summary?.lastModifiedMs || 0, parsed.lastStepMs || 0, lastDbCallMs),
       lastStepMs: parsed.lastStepMs || lastDbCallMs || summary?.lastModifiedMs || 0,
+      lastStepEndMs: parsed.lastStepEndMs || parsed.lastStepMs || lastDbCallMs || summary?.lastModifiedMs || 0,
+      transcriptMtimeMs: parsed.transcriptMtimeMs || 0,
+      lastUserInputMs: parsed.lastUserInputMs || 0,
+      lastAskQuestionMs: parsed.lastAskQuestionMs || 0,
+      lastRequestFeedbackMs: parsed.lastRequestFeedbackMs || 0,
       lastStep: parsed.lastStep,
       lastTokPerSec: parsed.lastTokPerSec,
       turns: fusedTurns,
@@ -2291,10 +2372,7 @@ function buildTimingSummary(turns, dateRange = null) {
   const toolTimeSec = Number((mergedToolTimeSec * scale).toFixed(2));
   const roundedActiveSec = Number(activeDurationSec.toFixed(2));
 
-  const decodeTps =
-    rawStreamingSec > 0 && streamOutputTokens > 0
-      ? Number((streamOutputTokens / rawStreamingSec).toFixed(1))
-      : 0;
+  const decodeTps = computeCleanAggregateDecodeTps(turns);
   const avgTtftSec =
     ttftCalls > 0 ? Number((rawTtftSec / ttftCalls).toFixed(2)) : 0;
 
@@ -3063,18 +3141,6 @@ function detectCompressedTurnSet(turns) {
   return compressedSet;
 }
 
-function computeValidDecodeTps(t) {
-  const outputTokens = Math.max(0, Number(t?.outputTokens) || 0);
-  const streamingSec = Math.max(0, Number(t?.streamingSec) || 0);
-  if (streamingSec >= 0.3 && outputTokens >= 20) {
-    const tps = outputTokens / streamingSec;
-    if (Number.isFinite(tps) && tps <= 1500) {
-      return Number(tps.toFixed(1));
-    }
-  }
-  return null;
-}
-
 function buildStepDetails(turns, limit = 500, snapshot = null, explicitDbMetrics = null) {
   const sorted = [...turns].sort(
     (a, b) => b.createdAtMs - a.createdAtMs || b.stepIndex - a.stepIndex
@@ -3377,12 +3443,11 @@ function buildLiveTelemetry(snapshot, nowMs, antigravityDir) {
   let currentSessionCacheReadTokens = 0;
   let currentSessionCacheSavedUsd = 0;
   let lastTurnCacheHitRate = null;
-  let sumOut = 0;
-  let sumStreamSec = 0;
   let lastTtftSec = 0;
   let sumTtft = 0;
   let ttftCnt = 0;
   let lastTurnTps = 0;
+  let fallbackTurnTps = 0;
   let compressedAt = null;
   let prevCtx;
 
@@ -3398,8 +3463,9 @@ function buildLiveTelemetry(snapshot, nowMs, antigravityDir) {
     const tps = computeValidDecodeTps(t);
     if (tps !== null) {
       lastTurnTps = tps;
-      sumOut += t.outputTokens || 0;
-      sumStreamSec += t.streamingSec || 0;
+    } else {
+      const fbTps = computeValidDecodeTps(t, { allowFallback: true });
+      if (fbTps !== null) fallbackTurnTps = fbTps;
     }
     if ((t.ttftSec || 0) > 0) {
       lastTtftSec = t.ttftSec;
@@ -3413,6 +3479,9 @@ function buildLiveTelemetry(snapshot, nowMs, antigravityDir) {
       }
       prevCtx = ctx;
     }
+  }
+  if (!lastTurnTps && fallbackTurnTps > 0) {
+    lastTurnTps = fallbackTurnTps;
   }
   const sessionPromptDenom = currentSessionInputTokens + currentSessionCacheReadTokens;
   const currentSessionCacheHitRate =
@@ -3428,12 +3497,25 @@ function buildLiveTelemetry(snapshot, nowMs, antigravityDir) {
       }
     }
   }
+  if (!lastTurnTps) {
+    for (let i = sortedGlobalTurns.length - 1; i >= 0; i--) {
+      const tps = computeValidDecodeTps(sortedGlobalTurns[i], { allowFallback: true });
+      if (tps !== null) {
+        lastTurnTps = tps;
+        break;
+      }
+    }
+  }
 
   const tokPerSec = Number((lastTurnTps || 0).toFixed(1));
+  const sessionMainTurns = sessionTurns.filter((t) => !t.isSubagent);
+  const sessionMainModelTurns = sessionMainTurns.filter(
+    (t) => resolveModelInfo(t.model).displayName === currentModelInfo.displayName
+  );
   const avgTokPerSec =
-    sumStreamSec > 0 && sumOut > 0
-      ? Number(Math.min(1500, sumOut / sumStreamSec).toFixed(1))
-      : tokPerSec;
+    computeCleanAggregateDecodeTps(sessionMainModelTurns) ||
+    computeCleanAggregateDecodeTps(sessionMainTurns) ||
+    tokPerSec;
   const avgTtftSec = ttftCnt > 0 ? Number((sumTtft / ttftCnt).toFixed(2)) : Number(lastTtftSec.toFixed(2));
 
   const limitTokens = resolveEffectiveContextWindow(dbMetrics, currentModelInfo);
@@ -3458,6 +3540,12 @@ function buildLiveTelemetry(snapshot, nowMs, antigravityDir) {
   for (let i = sortedGlobalTurns.length - 1; i >= 0 && validTpsSparkline.length < 16; i--) {
     const tps = computeValidDecodeTps(sortedGlobalTurns[i]);
     if (tps !== null) validTpsSparkline.push(tps);
+  }
+  if (validTpsSparkline.length === 0) {
+    for (let i = sortedGlobalTurns.length - 1; i >= 0 && validTpsSparkline.length < 16; i--) {
+      const tps = computeValidDecodeTps(sortedGlobalTurns[i], { allowFallback: true });
+      if (tps !== null) validTpsSparkline.push(tps);
+    }
   }
   validTpsSparkline.reverse();
 
@@ -3695,7 +3783,23 @@ export function computeAnalytics(query = {}, options = {}) {
         ? Number(Math.min(100, (contextUsed / contextLimit) * 100).toFixed(1))
         : dbMetrics?.contextPct || 0;
 
-    const sessionTiming = buildTimingSummary(sessionTurnsAll, { range: "all" });
+    const sessionTimingBase = buildTimingSummary(sessionTurnsAll, { range: "all" });
+    const mainAllTurns = sessionTurnsAll.filter((t) => !t.isSubagent);
+    const mainModelTurns = mainAllTurns.filter(
+      (t) => resolveModelInfo(t.model).displayName === latestInfo.displayName
+    );
+    const mainDecodeTps =
+      computeCleanAggregateDecodeTps(mainModelTurns) ||
+      computeCleanAggregateDecodeTps(mainAllTurns);
+    const subagentTurns = sessionTurnsAll.filter((t) => t.isSubagent);
+    const subagentDecodeTps = computeCleanAggregateDecodeTps(subagentTurns);
+    const sessionDecodeTps = mainDecodeTps || sessionTimingBase.decodeTps;
+    const sessionTiming = {
+      ...sessionTimingBase,
+      decodeTps: sessionDecodeTps,
+      mainDecodeTps,
+      subagentDecodeTps,
+    };
     const sessionComposition = dbMetrics?.composition || null;
     const sessionKpi = {
       ...kpi,
@@ -3730,7 +3834,9 @@ export function computeAnalytics(query = {}, options = {}) {
         cacheReadTokens: sessionKpi.cacheReadTokens,
         activeTimeSec: sessionTiming.activeTimeSec,
         activeSec: sessionTiming.activeTimeSec,
-        decodeTps: sessionTiming.decodeTps,
+        decodeTps: sessionDecodeTps,
+        mainDecodeTps,
+        subagentDecodeTps,
         compactedCount:
           dbMetrics?.compactedCount || timeline.filter((step) => step.compacted).length,
       },
@@ -4102,6 +4208,123 @@ function computeContinuousActiveMinutes(allTurns, nowMs) {
   return Number(((nowMs - streakStartMs) / 60_000).toFixed(1));
 }
 
+function classifySubagentNodeStyle(modelId, modelInfo) {
+  const lower = String(modelId || "").toLowerCase();
+  if (modelInfo?.poolId === "claudeGpt" || lower.includes("claude") || lower.includes("opus") || lower.includes("sonnet")) {
+    return { tier: "claude", color: "#f59e0b" };
+  }
+  if (lower.includes("flash") || lower.includes("lite") || lower.includes("hydrogen")) {
+    return { tier: "flash", color: "#38bdf8" };
+  }
+  if (lower.includes("carbon") || lower.includes("neon") || lower.includes("argon") || lower.includes("pro") || lower.includes("xhigh")) {
+    return { tier: "heavy", color: "#a855f7" };
+  }
+  return { tier: "other", color: "#34d399" };
+}
+
+function detectConversationHitl(conv, nowMs) {
+  if (!conv || conv.killed) return null;
+  const lastStep = conv.lastStep || null;
+  const stepMs = conv.lastStepMs || conv.lastModifiedMs || 0;
+  const ageMs = stepMs > 0 ? Math.max(0, nowMs - stepMs) : Number.POSITIVE_INFINITY;
+  if (ageMs > 15 * 60_000) return null;
+
+  const isRunning = conv.status === "CASCADE_RUN_STATUS_RUNNING";
+  const lastUserMs = conv.lastUserInputMs || 0;
+  const tools = Array.isArray(lastStep?.tools) ? lastStep.tools : [];
+
+  // 1. Blocking ask_question waiting for user selection (P1-1: ANY subsequent step clears it, including GENERIC answer)
+  const askMs = conv.lastAskQuestionMs || (lastStep?.hasAskQuestion || tools.includes("ask_question") ? stepMs : 0);
+  if (askMs > 0 && askMs >= lastUserMs && nowMs - askMs <= 15 * 60_000) {
+    const isAnswered =
+      (conv.lastStepMs || 0) > askMs ||
+      (lastStep?.type && lastStep.type !== "PLANNER_RESPONSE");
+    if (!isAnswered) {
+      return {
+        active: true,
+        isSoft: false,
+        reason: "question",
+        label: "待拍板",
+        conversationId: conv.conversationId,
+        title: conv.rootTitle || conv.title || "Antigravity",
+        waitSec: Math.max(0, Math.round((nowMs - askMs) / 1000)),
+      };
+    }
+  }
+
+  // 2. Pending Plan/Artifact Review (RequestFeedback: true) awaiting Proceed (P1-1 + P2-3: must still be final step)
+  const reviewMs = conv.lastRequestFeedbackMs || (lastStep?.hasRequestFeedback ? stepMs : 0);
+  if (
+    reviewMs > 0 &&
+    reviewMs >= lastUserMs &&
+    !isRunning &&
+    (conv.lastStepMs || 0) <= reviewMs &&
+    Boolean(lastStep?.hasRequestFeedback) &&
+    nowMs - reviewMs <= 12 * 60_000
+  ) {
+    return {
+      active: true,
+      isSoft: false,
+      reason: "plan_review",
+      label: "待批阅",
+      conversationId: conv.conversationId,
+      title: conv.rootTitle || conv.title || "Antigravity",
+      waitSec: Math.max(0, Math.round((nowMs - reviewMs) / 1000)),
+    };
+  }
+
+  // 3. Soft tool-approval hint (P1-2: anchored to transcript flush mtime & >=20s threshold; badge only, never overrides mood or fires alerts)
+  if (
+    isRunning &&
+    lastStep?.type === "PLANNER_RESPONSE" &&
+    tools.length > 0 &&
+    ageMs <= 10 * 60_000
+  ) {
+    const pendingTool = tools[tools.length - 1];
+    const isApprovalGatedTool =
+      pendingTool === "run_command" ||
+      pendingTool === "call_mcp_tool" ||
+      pendingTool.startsWith("mcp_");
+    const flushRefMs = Math.max(
+      stepMs,
+      conv.transcriptMtimeMs > 0 && conv.transcriptMtimeMs <= nowMs ? conv.transcriptMtimeMs : 0
+    );
+    const flushAgeMs = flushRefMs > 0 ? Math.max(0, nowMs - flushRefMs) : ageMs;
+    const minWaitMs = isApprovalGatedTool ? 20_000 : 45_000;
+    if (flushAgeMs >= minWaitMs) {
+      return {
+        active: true,
+        isSoft: true,
+        reason: "tool_approval",
+        label: pendingTool === "run_command" ? "待批命令" : "待确认",
+        tool: pendingTool,
+        conversationId: conv.conversationId,
+        title: conv.rootTitle || conv.title || "Antigravity",
+        waitSec: Math.max(0, Math.round(flushAgeMs / 1000)),
+      };
+    }
+  }
+
+  return null;
+}
+
+function computeModelP90TtftSec(allTurns, activeModel) {
+  const samples = [];
+  const familyPrefix = String(activeModel || "").toLowerCase().split("-").slice(0, 3).join("-");
+  for (let i = allTurns.length - 1; i >= 0 && samples.length < 120; i--) {
+    const t = allTurns[i];
+    const v = Number(t?.ttftSec);
+    if (!Number.isFinite(v) || v <= 0.1 || v >= 180) continue;
+    if (t.model === activeModel || (familyPrefix && String(t.model || "").toLowerCase().startsWith(familyPrefix))) {
+      samples.push(v);
+    }
+  }
+  if (samples.length < 5) return 12;
+  samples.sort((a, b) => a - b);
+  const idx = Math.min(samples.length - 1, Math.floor(samples.length * 0.9));
+  return samples[idx];
+}
+
 /**
  * Compute live pet mood, active model/context/throughput, subagent/tool-burst hooks, and quota pill summary.
  */
@@ -4131,8 +4354,9 @@ export function computePetState(snapshot, rawPools = [], options = {}) {
     recentConvs[0] ||
     null;
 
-  // Count concurrently active child/subagent conversations within the last 90s
+  // Count concurrently active child/subagent conversations within the last 90s + collect colored nodes (F03)
   let activeSubagents = 0;
+  const activeSubagentNodes = [];
   for (const c of convList) {
     if (!c.isSubagent || c.killed) continue;
     const cTime = Math.max(c.lastStepMs || 0, c.lastModifiedMs || 0);
@@ -4145,6 +4369,29 @@ export function computePetState(snapshot, rawPools = [], options = {}) {
       c.status === "CASCADE_RUN_STATUS_COMPLETED";
     if (!isExplicitIdle && (c.status === "CASCADE_RUN_STATUS_RUNNING" || c.status === "")) {
       activeSubagents += 1;
+      if (activeSubagentNodes.length < 6) {
+        let subModel = "unknown";
+        for (let i = (c.turns?.length || 0) - 1; i >= 0; i--) {
+          if (c.turns[i]?.model && c.turns[i].model !== "unknown") {
+            subModel = c.turns[i].model;
+            break;
+          }
+        }
+        const subModelInfo = resolveModelInfo(subModel);
+        const style = classifySubagentNodeStyle(subModel, subModelInfo);
+        const firstMs = c.turns?.[0]?.createdAtMs || cTime;
+        activeSubagentNodes.push({
+          id: c.conversationId,
+          title: c.title || c.agentName || "Subagent",
+          model: subModel,
+          modelDisplay: subModelInfo.displayName,
+          poolId: subModelInfo.poolId,
+          tier: style.tier,
+          color: style.color,
+          elapsedSec: Math.max(0, Math.round((nowMs - firstMs) / 1000)),
+          activeTool: c.lastStep?.tools?.length ? c.lastStep.tools[c.lastStep.tools.length - 1] : null,
+        });
+      }
     }
   }
 
@@ -4265,12 +4512,43 @@ export function computePetState(snapshot, rawPools = [], options = {}) {
   let statusText = "待命中";
   let isRunningActive = false;
 
+  // F01: Scan root conversations for blocking HITL (ask_question / plan_review / stalled tool approval)
+  const rootConvsSorted = convList
+    .filter((c) => !c.isSubagent)
+    .sort((a, b) => Math.max(b.lastStepMs || 0, b.lastModifiedMs || 0) - Math.max(a.lastStepMs || 0, a.lastModifiedMs || 0));
+  let hitl = { active: false, isSoft: false, reason: null, label: "", conversationId: null, title: "", waitSec: 0 };
+  let firstSoftHitl = null;
+  for (const rc of rootConvsSorted.slice(0, 5)) {
+    const found = detectConversationHitl(rc, nowMs);
+    if (!found) continue;
+    if (!found.isSoft) {
+      hitl = found;
+      break;
+    }
+    if (!firstSoftHitl) firstSoftHitl = found;
+  }
+  if (!hitl.active && firstSoftHitl) {
+    hitl = firstSoftHitl;
+  }
+
+  let activeStepEndAgeMs = Number.POSITIVE_INFINITY;
+  let completion = null;
   if (activeConv) {
     const lastStep = activeConv.lastStep;
     const stepTime = activeConv.lastStepMs || activeConv.lastModifiedMs || 0;
+    const stepEndTime = Math.max(
+      stepTime,
+      activeConv.lastStepEndMs || 0,
+      activeConv.transcriptMtimeMs > 0 && activeConv.transcriptMtimeMs <= nowMs ? activeConv.transcriptMtimeMs : 0
+    );
     const ageMs = stepTime > 0 ? Math.max(0, nowMs - stepTime) : Number.POSITIVE_INFINITY;
+    activeStepEndAgeMs = stepEndTime > 0 ? Math.max(0, nowMs - stepEndTime) : Number.POSITIVE_INFINITY;
     const isRunning = activeConv.status === "CASCADE_RUN_STATUS_RUNNING" && !activeConv.killed;
     isRunningActive = isRunning && ageMs < 300_000;
+    const isRecentErrorHalted =
+      !isRunning &&
+      ageMs < 30_000 &&
+      (Boolean(activeConv.killed) || Boolean(lastStep?.isErrorStatus));
 
     if (activeSubagents >= 2) {
       mood = "swarm";
@@ -4278,6 +4556,13 @@ export function computePetState(snapshot, rawPools = [], options = {}) {
         activeTool = lastStep.tools[lastStep.tools.length - 1];
       }
       statusText = `星群协同中 (${activeSubagents} 子代理)`;
+    } else if (hitl.active && !hitl.isSoft && (!isRunningActive || hitl.reason === "question")) {
+      mood = "waiting_user";
+      activeTool = hitl.tool || null;
+      statusText = `等待人工确认 (${hitl.label})`;
+    } else if (isRecentErrorHalted) {
+      mood = "error_halted";
+      statusText = "后台任务异常中断";
     } else if (isRunning && ageMs < 300_000) {
       if (lastStep?.type === "PLANNER_RESPONSE" && lastStep.tools.length > 0) {
         mood = "tool";
@@ -4306,10 +4591,51 @@ export function computePetState(snapshot, rawPools = [], options = {}) {
       mood = "sleep";
       statusText = "小憩休眠中 Zzz";
     }
+
+    // F02: Long-task completion / error split event for background peek & optional chime
+    if (mood === "done" || mood === "error_halted") {
+      const outcome = mood === "error_halted" ? "error_halted" : "done_success";
+      const runBaseMs = activeConv.lastUserInputMs || activeConv.turns?.[0]?.createdAtMs || 0;
+      const rawDurSec =
+        runBaseMs > 0 && stepTime >= runBaseMs
+          ? Math.min(3600, Math.round((stepTime - runBaseMs) / 1000))
+          : 0;
+      completion = {
+        eventId: `${activeConv.conversationId}:${stepTime}:${outcome}`,
+        outcome,
+        durationSec: rawDurSec,
+        isLongTask: rawDurSec >= 30 || outcome === "error_halted",
+        title: activeConv.rootTitle || activeConv.title || "Antigravity",
+        conversationId: activeConv.conversationId,
+      };
+    }
   } else if (anyAlertActive) {
     mood = "high_burn";
     statusText = "额度余量低于告警线，注意消耗节奏";
   }
+
+  // F07: TTFT stall detection vs model historical P90 TTFT (P1-3: uses completedAtMs/mtime so long tools aren't counted as TTFT wait)
+  const p90TtftSec = computeModelP90TtftSec(snapshot.allTurns, activeModel);
+  const ttftThresholdSec = Math.max(15, Math.min(45, Math.round(p90TtftSec * 1.4)));
+  const thinkingWaitSec =
+    isRunningActive && mood === "thinking" && Number.isFinite(activeStepEndAgeMs)
+      ? Math.round(activeStepEndAgeMs / 1000)
+      : 0;
+  const ttftStall = {
+    stalled: Boolean(isRunningActive && mood === "thinking" && thinkingWaitSec >= ttftThresholdSec && thinkingWaitSec <= 300),
+    waitSec: thinkingWaitSec,
+    p90Sec: Number(p90TtftSec.toFixed(1)),
+    thresholdSec: ttftThresholdSec,
+  };
+
+  // F12: Smart deferred rest (45m stretch) + 20-20-20 eye-care rhythm (20m look-away)
+  const restDeferred = Boolean(
+    petSettings.restReminderEnabled !== false && continuousActiveMinutes >= 45 && isRunningActive
+  );
+  const eyeCareDue = Boolean(
+    petSettings.restReminderEnabled !== false && continuousActiveMinutes >= 20
+  );
+  const eyeCareDeferred = Boolean(eyeCareDue && isRunningActive);
 
   const activeDbMetrics = activeConv
     ? readConversationDbMetrics(activeConv.conversationId, {
@@ -4335,6 +4661,19 @@ export function computePetState(snapshot, rawPools = [], options = {}) {
         break;
       }
     }
+    if (!tokPerSec) {
+      for (let i = activeConv.turns.length - 1; i >= 0; i--) {
+        const v = computeValidDecodeTps(activeConv.turns[i], { allowFallback: true });
+        if (v !== null) {
+          tokPerSec = v;
+          break;
+        }
+      }
+    }
+  }
+  if (!tokPerSec) {
+    const dbTps = Number(activeDbMetrics?.decodeTps || 0);
+    if (dbTps >= DECODE_TPS_MIN && dbTps <= DECODE_TPS_MAX) tokPerSec = dbTps;
   }
   if (!tokPerSec) {
     for (let i = snapshot.allTurns.length - 1; i >= 0; i--) {
@@ -4346,16 +4685,21 @@ export function computePetState(snapshot, rawPools = [], options = {}) {
     }
   }
   if (!tokPerSec) {
-    const dbTps = Number(activeDbMetrics?.decodeTps || 0);
-    if (dbTps > 0 && dbTps <= 1500) tokPerSec = dbTps;
+    for (let i = snapshot.allTurns.length - 1; i >= 0; i--) {
+      const v = computeValidDecodeTps(snapshot.allTurns[i], { allowFallback: true });
+      if (v !== null) {
+        tokPerSec = v;
+        break;
+      }
+    }
   }
   if (!tokPerSec) {
     const ownTps = Number(activeConv?.lastTokPerSec || 0);
-    if (ownTps > 0 && ownTps <= 1500) {
+    if (ownTps > 0 && ownTps <= DECODE_TPS_MAX) {
       tokPerSec = ownTps;
     } else {
       for (const c of recentConvs) {
-        if (c.lastTokPerSec > 0 && c.lastTokPerSec <= 1500) {
+        if (c.lastTokPerSec > 0 && c.lastTokPerSec <= DECODE_TPS_MAX) {
           tokPerSec = c.lastTokPerSec;
           break;
         }
@@ -4453,6 +4797,85 @@ export function computePetState(snapshot, rawPools = [], options = {}) {
     lastTtftSec = Number((activeDbMetrics.ttftSec / activeDbMetrics.ttftCalls).toFixed(2));
   }
 
+  // F05: Context load & /compact recommendation (75% window OR heavy model >= 160K tokens)
+  const isHeavyCoordinatorModel = /carbon|xhigh|opus|pro-orchestrator|\bpro\b/i.test(activeModel);
+  const compactReason =
+    contextPct >= 75
+      ? "window_75"
+      : isHeavyCoordinatorModel && contextTokens >= 160_000
+        ? "heavy_160k"
+        : null;
+  const compact = {
+    recommended: Boolean(compactReason),
+    reason: compactReason,
+    contextTokens,
+    contextLimit: effectiveLimit,
+    contextPct,
+  };
+
+  // F18: Top 3 parallel root sessions radar (running/waiting prioritized, then most recent)
+  const parallelCandidates = rootConvsSorted
+    .filter((c) => {
+      const tMs = Math.max(c.lastStepMs || 0, c.lastModifiedMs || 0);
+      return tMs > 0 && nowMs - tMs <= 24 * 60 * 60_000;
+    })
+    .map((c) => {
+      const cHitl = detectConversationHitl(c, nowMs);
+      const tMs = Math.max(c.lastStepMs || 0, c.lastModifiedMs || 0);
+      const cAgeMs = Math.max(0, nowMs - tMs);
+      const cRunning = c.status === "CASCADE_RUN_STATUS_RUNNING" && !c.killed && cAgeMs < 300_000;
+      const runStatus = cHitl?.active
+        ? "waiting"
+        : cRunning
+          ? "running"
+          : c.killed || c.lastStep?.isErrorStatus
+            ? "error"
+            : "idle";
+      const lastTurn = c.turns?.length ? c.turns[c.turns.length - 1] : null;
+      const cTokens = lastTurn ? (lastTurn.inputTokens || 0) + (lastTurn.cacheReadTokens || 0) : 0;
+      const cModelInfo = resolveModelInfo(lastTurn?.model || activeModel);
+      const cLimit = cModelInfo?.contextWindow || 512_000;
+      const cCtxPct =
+        c.conversationId === activeConv?.conversationId
+          ? contextPct
+          : cTokens > 0 && cLimit > 0
+            ? Number(Math.min(100, (cTokens / cLimit) * 100).toFixed(1))
+            : 0;
+      return {
+        conversationId: c.conversationId,
+        title: c.rootTitle || c.title || "Antigravity",
+        workspaceName: c.workspace || "default",
+        status: runStatus,
+        hitlLabel: cHitl?.label || "",
+        contextPct: cCtxPct,
+        updatedAgoMin: Math.floor(cAgeMs / 60_000),
+        lastModifiedMs: tMs,
+        _priority: runStatus === "waiting" ? 3 : runStatus === "running" ? 2 : 1,
+        _lastMs: tMs,
+      };
+    })
+    .sort((a, b) => b._priority - a._priority || b._lastMs - a._lastMs)
+    .slice(0, 3)
+    .map(({ _priority, _lastMs, ...rest }) => rest);
+
+  // F15: Strictly monotonic XP & achievements (P1-9 fast formatter + cached per snapshot + P2-8 high-water mark)
+  if (!snapshot._achievementsCache || snapshot._achievementsCache.tz !== timeZone || snapshot._achievementsCache.configDir !== configDir) {
+    snapshot._achievementsCache = {
+      tz: timeZone,
+      configDir,
+      value: computeAchievements(snapshot, { timeZone, configDir }),
+    };
+  }
+  const achievements = snapshot._achievementsCache.value;
+
+  // F16: Opt-in weather state (zero network when weatherSyncEnabled is false)
+  const weather = getCachedWeatherState({
+    enabled: Boolean(petSettings.weatherSyncEnabled),
+    configDir,
+    nowMs,
+    noNetwork: Boolean(options.noNetwork),
+  });
+
   const quota = buildQuotaSummaryObject(pools, {
     passiveGemini5hAnchor: snapshot?.latestSwarmGemini5hQuota || null,
     configDir,
@@ -4490,11 +4913,24 @@ export function computePetState(snapshot, rawPools = [], options = {}) {
       activePoolId,
       conversationTitle: activeConv?.rootTitle || activeConv?.title || "Antigravity",
       contextPct,
+      contextTokens,
+      contextLimit: effectiveLimit,
       tokPerSec,
       activeSubagents,
+      activeSubagentNodes,
       isToolBurst,
       continuousActiveMinutes,
+      restDeferred,
+      eyeCareDue,
+      eyeCareDeferred,
+      hitl,
+      completion,
+      compact,
+      ttftStall,
     },
+    parallelRoots: parallelCandidates,
+    achievements,
+    weather,
     pill: {
       poolLabel: pillPoolMeta.pillLabel || "Gemini",
       sourceMode: pillSourceMode,

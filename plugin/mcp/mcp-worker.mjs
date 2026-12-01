@@ -28,11 +28,13 @@ const [
     uploadPetPack,
   },
   { scanBrainStorage, validateBrainRevealPath },
+  { computeAchievements },
 ] = await Promise.all([
   importCore("telemetry.mjs"),
   importCore("quota.mjs"),
   importCore("pet-store.mjs"),
   importCore("brain-stats.mjs"),
+  importCore("achievements.mjs"),
 ]);
 
 const MAX_BYTES = 900 * 1024;
@@ -245,7 +247,21 @@ function buildPetStudioPayload() {
     }
     return pet;
   });
-  return { ok: true, pets, settings };
+  const nowMs = Date.now();
+  let achievements = null;
+  try {
+    const snapshot = getWorkerSnapshot(nowMs, false);
+    if (!snapshot._achievementsCache || snapshot._achievementsCache.configDir !== configDir) {
+      snapshot._achievementsCache = {
+        configDir,
+        value: computeAchievements(snapshot, { configDir }),
+      };
+    }
+    achievements = snapshot._achievementsCache.value;
+  } catch {
+    achievements = null;
+  }
+  return { ok: true, pets, settings, achievements };
 }
 
 async function handleToolCall(name, args = {}) {

@@ -38,6 +38,9 @@
 
         <div id="popoverPools" class="pool-list"></div>
 
+        <!-- Parallel Root Sessions Micro-Radar (F18) -->
+        <div id="popoverParallelRoots" class="popover-parallel-roots hidden" aria-label="并行活跃会话"></div>
+
         <div id="quickCalBar" class="quick-cal-bar">
           <div class="quick-cal-actions">
             <button id="quickPasteCalBtn" class="btn-xs primary quick-paste-btn" type="button" data-ptip="读取剪贴板中的 View Usage 文本或截图（原生 Vision 识图）并一键校准" aria-label="读取剪贴板一键校准">📋 粘贴 / 识图对齐额度</button>
@@ -111,6 +114,9 @@
       </div>
     </section>
 
+    <!-- Single-slot Priority Action Micro-Badge (never overlaps #quotaPill or pet head) -->
+    <button id="petActionBadge" class="pet-action-badge hidden" type="button" aria-label="快捷状态动作"></button>
+
     <!-- Floating Control Bar (Centered Clean Capsule Only) -->
     <div id="controlBar" class="control-bar pill-hidden">
       <button id="quotaPill" class="quota-pill" type="button" data-ptip="点击展开或收起实耗与额度详情 · 拖拽移动" aria-label="展开或收起额度详情">
@@ -145,6 +151,14 @@
           <span class="hover-hud-sep">·</span>
           <span id="hoverHudReset" class="hover-hud-reset">--</span>
         </div>
+        <div id="hoverHudSubagents" class="hover-hud-subagents hidden"></div>
+      </div>
+      <div id="petFocusRing" class="pet-focus-ring hidden" aria-hidden="true">
+        <svg viewBox="0 0 36 36" width="22" height="22">
+          <circle class="focus-track" cx="18" cy="18" r="14"></circle>
+          <circle id="petFocusBar" class="focus-bar" cx="18" cy="18" r="14"></circle>
+        </svg>
+        <span id="petFocusText" class="pet-focus-text tabular">25:00</span>
       </div>
       <div id="petAlertIndicator" class="pet-alert-indicator hidden" aria-hidden="true"></div>
       <div id="petSkinHost" class="pet-skin-host"></div>

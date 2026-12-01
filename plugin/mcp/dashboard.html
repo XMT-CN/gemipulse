@@ -4772,6 +4772,167 @@ html[data-theme="light"] .budget-source-badge.is-manual {
   border-color: rgba(217, 119, 6, 0.32);
 }
 
+/* === v3.4 Pet Studio Achievements, Wearable Props & Narrow-Sidebar Guards === */
+
+.studio-ach-card summary.studio-ach-summary {
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+}
+
+.studio-ach-card summary.studio-ach-summary::-webkit-details-marker {
+  display: none;
+}
+
+.studio-ach-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 8px;
+}
+
+.studio-xp-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.studio-xp-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  font-size: 11.5px;
+}
+
+.studio-xp-rank {
+  font-weight: 700;
+  color: var(--accent, #38bdf8);
+}
+
+.studio-xp-num {
+  color: var(--text-muted, #94a3b8);
+  font-size: 11px;
+}
+
+.studio-xp-track {
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.16);
+  overflow: hidden;
+}
+
+.studio-xp-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #38bdf8, #818cf8, #c084fc);
+  transition: width 0.3s ease;
+}
+
+.studio-props-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));
+  gap: 6px;
+}
+
+.studio-prop-chip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 6px 9px;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle, rgba(148, 163, 184, 0.24));
+  background: var(--surface-pill, rgba(148, 163, 184, 0.08));
+  color: var(--text-primary);
+  font-size: 11px;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.studio-prop-chip:hover:not(:disabled) {
+  border-color: rgba(56, 189, 248, 0.55);
+  background: rgba(56, 189, 248, 0.1);
+}
+
+.studio-prop-chip.is-worn {
+  border-color: rgba(99, 102, 241, 0.72);
+  background: rgba(99, 102, 241, 0.16);
+}
+
+.studio-prop-chip.is-locked {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.studio-prop-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+  font-weight: 600;
+}
+
+.studio-prop-state {
+  font-size: 9.5px;
+  color: var(--text-muted, #94a3b8);
+  flex-shrink: 0;
+}
+
+.studio-prop-chip.is-worn .studio-prop-state {
+  color: var(--accent, #38bdf8);
+  font-weight: 700;
+}
+
+.studio-badges-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+  gap: 6px;
+}
+
+.studio-badge-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  background: rgba(148, 163, 184, 0.05);
+}
+
+.studio-badge-item.is-unlocked {
+  border-color: rgba(56, 189, 248, 0.34);
+  background: rgba(56, 189, 248, 0.07);
+}
+
+.studio-badge-item.is-locked {
+  opacity: 0.45;
+}
+
+.studio-badge-name {
+  font-size: 11px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.studio-badge-detail {
+  font-size: 10px;
+  color: var(--text-muted, #94a3b8);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.seg-mini {
+  flex-wrap: wrap;
+}
+
 /* GemiPulse Stage & 60fps Spring Companion Styles — Linked AFTER /styles.css */
 
 html:has(body.pet-body),
@@ -4791,6 +4952,7 @@ body.pet-body {
 
 .control-bar {
   position: relative;
+  order: 1;
   z-index: 14;
   gap: 0;
   margin-bottom: 4px;
@@ -4802,6 +4964,7 @@ body.pet-body {
 .pet-speech-bubble {
   display: none;
   position: relative;
+  order: 1;
   max-width: 244px;
   min-height: 24px;
   margin-bottom: 4px;
@@ -4836,6 +4999,11 @@ body.pet-body {
   to { opacity: 1; transform: translate3d(var(--bubble-shift-x, 0px), 0, 0) scale(1); }
 }
 
+@keyframes gpBubbleInDown {
+  from { opacity: 0; transform: translate3d(var(--bubble-shift-x, 0px), -6px, 0) scale(0.94); }
+  to { opacity: 1; transform: translate3d(var(--bubble-shift-x, 0px), 0, 0) scale(1); }
+}
+
 .pet-speech-bubble::after {
   content: "";
   position: absolute;
@@ -4847,6 +5015,34 @@ body.pet-body {
   border-right: 1px solid var(--bubble-border, rgba(255, 255, 255, 0.16));
   border-bottom: 1px solid var(--bubble-border, rgba(255, 255, 255, 0.16));
   transform: translateX(-50%) rotate(45deg);
+}
+
+/* Inverted / top-edge hang: place speech bubble below the upside-down pet with tail pointing up */
+.pet-speech-bubble.is-below,
+body.is-edge-peeking[data-peek-side="top"] .pet-speech-bubble,
+body.is-top-pull .pet-speech-bubble {
+  order: 3;
+  margin-top: 8px;
+  margin-bottom: 0;
+  transform: translate3d(var(--bubble-shift-x, 0px), -6px, 0) scale(0.94);
+}
+
+.pet-speech-bubble.is-below.visible,
+body.is-edge-peeking[data-peek-side="top"] .pet-speech-bubble.visible,
+body.is-top-pull .pet-speech-bubble.visible {
+  transform: translate3d(var(--bubble-shift-x, 0px), 0, 0) scale(1);
+  animation: gpBubbleInDown 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.pet-speech-bubble.is-below::after,
+body.is-edge-peeking[data-peek-side="top"] .pet-speech-bubble::after,
+body.is-top-pull .pet-speech-bubble::after {
+  bottom: auto;
+  top: -5px;
+  border-right: none;
+  border-bottom: none;
+  border-left: 1px solid var(--bubble-border, rgba(255, 255, 255, 0.16));
+  border-top: 1px solid var(--bubble-border, rgba(255, 255, 255, 0.16));
 }
 
 /* --- Upgraded Popover Quota & Batch Calibration --- */
@@ -5033,6 +5229,7 @@ body.is-window-dragging .pet-stage {
 /* --- Pet Stage Scaling, Edge-Shift Anchor, Instant Flip & Spring Rig --- */
 .pet-stage {
   position: relative;
+  order: 2;
   --pet-scale: 1;
   --stage-top-trim: 0px;
   --stage-bottom-trim: 0px;
@@ -5065,7 +5262,8 @@ body.is-edge-peeking[data-peek-side="top"].has-control-bar {
   padding-bottom: 0;
 }
 
-body.is-edge-peeking[data-peek-side="top"] .pet-stage {
+body.is-edge-peeking[data-peek-side="top"] .pet-stage,
+body.is-top-pull .pet-stage {
   order: 1;
   margin-top: 0;
 }
@@ -5074,11 +5272,25 @@ body.is-edge-peeking.has-dedicated-top-peek[data-peek-side="top"] .pet-stage {
   height: calc(134px * var(--pet-scale));
 }
 
-body.is-edge-peeking[data-peek-side="top"] .control-bar:not(.pill-hidden) {
+body.is-edge-peeking[data-peek-side="top"] .control-bar:not(.pill-hidden),
+body.is-top-pull .control-bar:not(.pill-hidden) {
   order: 2;
   margin-top: 2px;
   margin-bottom: 4px;
   transform: translate3d(var(--pill-shift-x, 0px), 0, 0);
+}
+
+body.is-edge-peeking[data-peek-side="top"] .pet-action-badge,
+body.is-top-pull .pet-action-badge {
+  order: 4;
+  margin-top: 4px;
+  margin-bottom: 0;
+}
+
+body.is-edge-peeking[data-peek-side="top"] .quota-popover {
+  order: 5;
+  margin-top: 6px;
+  margin-bottom: 0;
 }
 
 body.is-edge-peeking .pet-hd-spark,
@@ -6437,6 +6649,575 @@ html[data-theme="light"] .quota-runway-pill.is-burning {
 html[data-theme="light"] .cal-paste-input {
   background: rgba(15, 23, 42, 0.035);
   border-color: rgba(79, 70, 229, 0.42);
+}
+
+/* === v3.4 Desktop Pet Feature Suite (Action Badge, Focus Ring, Parallel Radar, Dropzone, Props & Weather) === */
+
+.pet-action-badge {
+  position: relative;
+  align-self: center;
+  margin-bottom: 4px;
+  z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(56, 189, 248, 0.48);
+  background: rgba(15, 23, 42, 0.9);
+  color: #e0f2fe;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgba(2, 6, 23, 0.42);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  transition: transform 0.14s ease, border-color 0.14s ease, background 0.14s ease;
+}
+
+.pet-action-badge:hover {
+  transform: translateY(-1px) scale(1.03);
+}
+
+.pet-action-badge[data-tone="warn"] {
+  border-color: rgba(251, 191, 36, 0.65);
+  background: rgba(30, 22, 8, 0.9);
+  color: #fde68a;
+  box-shadow: 0 4px 14px rgba(245, 158, 11, 0.28);
+}
+
+.pet-action-badge[data-tone="danger"] {
+  border-color: rgba(244, 63, 94, 0.72);
+  background: rgba(45, 10, 22, 0.92);
+  color: #fecdd3;
+  box-shadow: 0 4px 14px rgba(244, 63, 94, 0.34);
+}
+
+.pet-action-badge[data-tone="info"] {
+  border-color: rgba(129, 140, 248, 0.62);
+  background: rgba(18, 20, 44, 0.9);
+  color: #e0e7ff;
+}
+
+.pet-action-badge.hidden {
+  display: none !important;
+}
+
+.pet-focus-ring {
+  position: absolute;
+  right: 2px;
+  bottom: 10px;
+  z-index: 12;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px 2px 3px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.84);
+  border: 1px solid rgba(56, 189, 248, 0.36);
+  color: #bae6fd;
+  font-size: 10px;
+  font-weight: 600;
+  pointer-events: none;
+  box-shadow: 0 2px 8px rgba(2, 6, 23, 0.34);
+}
+
+.pet-focus-ring svg {
+  transform: rotate(-90deg);
+}
+
+.pet-focus-ring .focus-track {
+  fill: none;
+  stroke: rgba(148, 163, 184, 0.22);
+  stroke-width: 3;
+}
+
+.pet-focus-ring .focus-bar {
+  fill: none;
+  stroke: #38bdf8;
+  stroke-width: 3;
+  stroke-linecap: round;
+  transition: stroke-dashoffset 0.35s linear;
+}
+
+.pet-focus-ring.hidden {
+  display: none !important;
+}
+
+.hover-hud-subagents {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid rgba(148, 163, 184, 0.16);
+  font-size: 10px;
+  color: #cbd5e1;
+}
+
+.hover-hud-subagents.hidden {
+  display: none !important;
+}
+
+.hover-hud-sub-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.12);
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hover-hud-sub-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.popover-parallel-roots {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 6px 0 8px;
+  padding: 6px 8px;
+  border-radius: 10px;
+  background: rgba(148, 163, 184, 0.08);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+}
+
+.popover-parallel-roots.hidden {
+  display: none !important;
+}
+
+.parallel-roots-head {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--text-muted, #94a3b8);
+  letter-spacing: 0.02em;
+}
+
+.parallel-root-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-primary, #e2e8f0);
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.14s ease;
+}
+
+.parallel-root-row:hover {
+  background: rgba(99, 102, 241, 0.14);
+}
+
+.parallel-root-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: #64748b;
+}
+
+.parallel-root-dot.status-running {
+  background: #22c55e;
+  box-shadow: 0 0 6px rgba(34, 197, 94, 0.65);
+}
+
+.parallel-root-dot.status-waiting {
+  background: #f59e0b;
+  box-shadow: 0 0 6px rgba(245, 158, 11, 0.7);
+}
+
+.parallel-root-dot.status-error {
+  background: #f43f5e;
+}
+
+.parallel-root-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.parallel-root-meta {
+  font-size: 10px;
+  color: var(--text-muted, #94a3b8);
+  flex-shrink: 0;
+}
+
+.pet-stage.is-drop-hover::after {
+  content: '松手投喂瘦身 🍱';
+  position: absolute;
+  inset: 10px 14px;
+  border-radius: 18px;
+  border: 2px dashed rgba(56, 189, 248, 0.85);
+  background: rgba(14, 165, 233, 0.14);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding-bottom: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #e0f2fe;
+  pointer-events: none;
+  z-index: 18;
+}
+
+.pet-prop-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 6;
+}
+
+.pet-prop-item {
+  position: absolute;
+  display: block;
+  pointer-events: none;
+  transition: opacity 180ms ease;
+}
+
+/* Per-skin geometric prop anchors (calibrated to real sprite alpha bounds) */
+.pet-hd-rig {
+  --prop-idle-crown-bottom: 82%;
+  --prop-idle-star-left: 15%;
+  --prop-idle-star-top: 18%;
+  --prop-sleep-crown-bottom: 72%;
+  --prop-pb-crown-bottom: 37%;
+  --prop-pb-star-left: 14%;
+  --prop-pb-star-bottom: 24%;
+  --prop-pt-crown-top: 84%;
+  --prop-pt-star-left: 13%;
+  --prop-pt-star-top: 52%;
+  --prop-tp-crown-top: 80%;
+  --prop-tp-star-left: 13%;
+  --prop-tp-star-top: 62%;
+}
+
+.pet-hd-rig[data-pet-id="gemini-neko-tan"] {
+  --prop-idle-crown-bottom: 82%;
+  --prop-sleep-crown-bottom: 71%;
+  --prop-pb-crown-bottom: 37%;
+  --prop-pb-star-left: 14%;
+  --prop-pb-star-bottom: 24%;
+  --prop-pt-crown-top: 84%;
+  --prop-pt-star-left: 13%;
+  --prop-pt-star-top: 52%;
+  --prop-tp-crown-top: 81%;
+}
+
+.pet-hd-rig[data-pet-id="gemini-ichimaru"] {
+  --prop-idle-crown-bottom: 82%;
+  --prop-sleep-crown-bottom: 76%;
+  --prop-pb-crown-bottom: 29%;
+  --prop-pb-star-left: 17%;
+  --prop-pb-star-bottom: 19%;
+  --prop-pt-crown-top: 76%;
+  --prop-pt-star-left: 15%;
+  --prop-pt-star-top: 56%;
+  --prop-tp-crown-top: 80%;
+}
+
+.pet-hd-rig[data-pet-id="gemini-neko-pixel"] {
+  --prop-idle-crown-bottom: 84%;
+  --prop-pb-crown-bottom: 28%;
+  --prop-pb-star-left: 20%;
+  --prop-pb-star-bottom: 17%;
+  --prop-pt-crown-top: 68%;
+  --prop-pt-star-left: 16%;
+  --prop-pt-star-top: 48%;
+  --prop-tp-crown-top: 81%;
+}
+
+.pet-hd-rig[data-pet-id="gemini-ichimaru-pixel"] {
+  --prop-idle-crown-bottom: 83%;
+  --prop-sleep-crown-bottom: 77%;
+  --prop-pb-crown-bottom: 47%;
+  --prop-pb-star-left: 12%;
+  --prop-pb-star-bottom: 31%;
+  --prop-pt-crown-top: 83%;
+  --prop-pt-star-left: 13%;
+  --prop-pt-star-top: 58%;
+  --prop-tp-crown-top: 82%;
+}
+
+.prop-cache-halo {
+  inset: -4%;
+  opacity: 0.72;
+  animation: gpPropSpin 18s linear infinite;
+}
+
+.prop-swarm-crown {
+  width: calc(24px * var(--pet-scale, 1));
+  height: calc(18px * var(--pet-scale, 1));
+  top: auto;
+  bottom: var(--prop-idle-crown-bottom, 84%);
+  left: 50%;
+  transform: translateX(-50%) rotate(-5deg);
+  filter: drop-shadow(0 2px 4px rgba(245, 158, 11, 0.4));
+}
+
+.prop-night-coffee {
+  width: calc(22px * var(--pet-scale, 1));
+  height: calc(22px * var(--pet-scale, 1));
+  right: 7%;
+  bottom: 13%;
+  filter: drop-shadow(0 2px 4px rgba(2, 6, 23, 0.35));
+}
+
+.prop-compact-star {
+  width: calc(18px * var(--pet-scale, 1));
+  height: calc(18px * var(--pet-scale, 1));
+  left: var(--prop-idle-star-left, 12%);
+  top: var(--prop-idle-star-top, 17%);
+  filter: drop-shadow(0 0 6px rgba(192, 132, 252, 0.65));
+}
+
+.pet-weather-umbrella {
+  position: absolute;
+  width: calc(48px * var(--pet-scale, 1));
+  height: calc(32px * var(--pet-scale, 1));
+  top: auto;
+  bottom: 86%;
+  left: 50%;
+  transform: translateX(-50%) rotate(-6deg);
+  filter: drop-shadow(0 2px 6px rgba(14, 165, 233, 0.35));
+}
+
+/* Sleep pose head-lowered prop tracking */
+body:not(.is-edge-peeking) .pet-stage[data-mood="sleep"] .prop-swarm-crown {
+  bottom: var(--prop-sleep-crown-bottom, 74%);
+}
+
+body:not(.is-edge-peeking) .pet-stage[data-mood="sleep"] .prop-compact-star {
+  top: 26%;
+}
+
+body:not(.is-edge-peeking) .pet-stage[data-mood="sleep"] .pet-hd-rig[data-pet-id="gemini-neko-pixel"] .prop-swarm-crown {
+  bottom: 61%;
+  left: 34%;
+  transform: translateX(-50%) rotate(-24deg) scale(0.92);
+}
+
+body:not(.is-edge-peeking) .pet-stage[data-mood="sleep"] .pet-hd-rig[data-pet-id="gemini-neko-pixel"] .prop-compact-star {
+  left: 9%;
+  top: 34%;
+}
+
+/* Hide body/orbit props while edge-peeking (matches .pet-hd-halo hide rule) */
+body.is-edge-peeking .prop-cache-halo,
+body.is-edge-peeking .prop-night-coffee {
+  opacity: 0 !important;
+}
+
+/* Dedicated bottom-edge peek: lower crown & star to hug the peeking head */
+body.is-edge-peeking.has-dedicated-bottom-peek[data-peek-side="bottom"] .prop-swarm-crown {
+  top: auto;
+  bottom: var(--prop-pb-crown-bottom, 39%);
+  left: 50%;
+  transform: translateX(-50%) rotate(-5deg) scale(0.92);
+}
+
+body.is-edge-peeking.has-dedicated-bottom-peek[data-peek-side="bottom"] .prop-compact-star {
+  top: auto;
+  bottom: var(--prop-pb-star-bottom, 26%);
+  left: var(--prop-pb-star-left, 12%);
+  right: auto;
+  transform: scale(0.92);
+}
+
+body.is-edge-peeking.has-dedicated-bottom-peek[data-peek-side="bottom"] .pet-weather-umbrella {
+  top: auto;
+  bottom: calc(var(--prop-pb-crown-bottom, 39%) + 2%);
+  left: 50%;
+  transform: translateX(-50%) rotate(-6deg) scale(0.84);
+}
+
+/* Dedicated top-edge inverted hang (peek_top): flip crown upside-down onto lower head crown & bring star down to face */
+body.is-edge-peeking.has-dedicated-top-peek[data-peek-side="top"] .prop-swarm-crown {
+  top: var(--prop-pt-crown-top, 84%);
+  bottom: auto;
+  left: 50%;
+  transform: translateX(-50%) rotate(175deg) scale(0.92);
+}
+
+body.is-edge-peeking.has-dedicated-top-peek[data-peek-side="top"] .prop-compact-star {
+  top: var(--prop-pt-star-top, 52%);
+  bottom: auto;
+  left: var(--prop-pt-star-left, 11%);
+  right: auto;
+  transform: scale(0.92);
+}
+
+body.is-edge-peeking.has-dedicated-top-peek[data-peek-side="top"] .pet-weather-umbrella {
+  opacity: 0 !important;
+}
+
+/* Top-edge pull-out inverted dangle (top_pull) before upright flip recovery */
+body.is-top-pull:not(.is-top-pull-recovering) .prop-swarm-crown {
+  top: var(--prop-tp-crown-top, 80%);
+  bottom: auto;
+  left: 50%;
+  transform: translateX(-50%) rotate(175deg) scale(0.94);
+}
+
+body.is-top-pull:not(.is-top-pull-recovering) .prop-compact-star {
+  top: var(--prop-tp-star-top, 62%);
+  bottom: auto;
+  left: var(--prop-tp-star-left, 12%);
+  right: auto;
+  transform: scale(0.92);
+}
+
+body.is-top-pull:not(.is-top-pull-recovering) .prop-night-coffee,
+body.is-top-pull:not(.is-top-pull-recovering) .pet-weather-umbrella {
+  opacity: 0 !important;
+}
+
+/* Dedicated right-edge & left-edge peek: tilt crown & tuck star next to side-peeking head */
+body.is-edge-peeking[data-peek-side="right"] .pet-stage:not(.is-fallback-peek) .prop-swarm-crown {
+  top: auto;
+  bottom: 75%;
+  left: 72%;
+  transform: translateX(-50%) rotate(-24deg) scale(0.9);
+}
+
+body.is-edge-peeking[data-peek-side="right"] .pet-stage:not(.is-fallback-peek) .prop-compact-star {
+  top: 26%;
+  bottom: auto;
+  left: 41%;
+  right: auto;
+  transform: scale(0.9);
+}
+
+body.is-edge-peeking[data-peek-side="right"] .pet-stage:not(.is-fallback-peek) .pet-weather-umbrella {
+  top: auto;
+  bottom: 77%;
+  left: 72%;
+  transform: translateX(-50%) rotate(-20deg) scale(0.84);
+}
+
+body.is-edge-peeking[data-peek-side="left"] .pet-stage:not(.is-fallback-peek) .prop-swarm-crown {
+  top: auto;
+  bottom: 75%;
+  left: 28%;
+  transform: translateX(-50%) rotate(24deg) scale(0.9);
+}
+
+body.is-edge-peeking[data-peek-side="left"] .pet-stage:not(.is-fallback-peek) .prop-compact-star {
+  top: 26%;
+  bottom: auto;
+  left: auto;
+  right: 41%;
+  transform: scale(0.9);
+}
+
+body.is-edge-peeking[data-peek-side="left"] .pet-stage:not(.is-fallback-peek) .pet-weather-umbrella {
+  top: auto;
+  bottom: 77%;
+  left: 28%;
+  transform: translateX(-50%) rotate(20deg) scale(0.84);
+}
+
+.pet-weather-snow {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.pet-weather-snow i {
+  position: absolute;
+  top: -6px;
+  font-style: normal;
+  font-size: 10px;
+  color: rgba(224, 242, 254, 0.86);
+  animation: gpSnowFall 5.2s linear infinite;
+}
+
+.pet-weather-snow i:nth-child(1) { left: 18%; animation-delay: 0s; }
+.pet-weather-snow i:nth-child(2) { left: 54%; animation-delay: 1.8s; font-size: 8px; }
+.pet-weather-snow i:nth-child(3) { left: 80%; animation-delay: 3.4s; }
+
+@keyframes gpPropSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes gpSnowFall {
+  0% { transform: translateY(0); opacity: 0; }
+  15% { opacity: 0.9; }
+  85% { opacity: 0.7; }
+  100% { transform: translateY(112px); opacity: 0; }
+}
+
+/* F16: Circadian ambient tint (subtle eye-comfort tone) */
+.pet-hd-rig[data-circadian="morning"] .pet-hd-halo {
+  background: radial-gradient(circle, rgba(56, 189, 248, 0.24) 0%, transparent 70%);
+}
+.pet-hd-rig[data-circadian="dusk"] .pet-hd-halo {
+  background: radial-gradient(circle, rgba(251, 146, 60, 0.26) 0%, transparent 70%);
+}
+.pet-hd-rig[data-circadian="night"] {
+  filter: brightness(0.9) saturate(0.92);
+}
+
+body.is-ghost-mode .pet-stage {
+  filter: saturate(0.82);
+}
+
+body.is-suspended .prop-cache-halo,
+body.is-suspended .pet-weather-snow i,
+.pet-stage[data-mood="sleep"] .prop-cache-halo,
+.pet-stage[data-mood="sleep"] .pet-weather-snow i {
+  animation-play-state: paused !important;
+}
+
+html[data-theme="light"] .pet-action-badge {
+  background: rgba(255, 255, 255, 0.94);
+  color: #0369a1;
+  border-color: rgba(14, 165, 233, 0.42);
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.14);
+}
+html[data-theme="light"] .pet-action-badge[data-tone="warn"] {
+  background: rgba(255, 251, 235, 0.96);
+  color: #b45309;
+  border-color: rgba(217, 119, 6, 0.48);
+}
+html[data-theme="light"] .pet-action-badge[data-tone="danger"] {
+  background: rgba(255, 241, 242, 0.96);
+  color: #be123c;
+  border-color: rgba(225, 29, 72, 0.48);
+}
+html[data-theme="light"] .pet-focus-ring {
+  background: rgba(255, 255, 255, 0.92);
+  color: #0369a1;
+  border-color: rgba(14, 165, 233, 0.35);
+}
+html[data-theme="light"] .hover-hud-subagents {
+  color: #334155;
+  border-top-color: rgba(15, 23, 42, 0.1);
+}
+html[data-theme="light"] .popover-parallel-roots {
+  background: rgba(15, 23, 42, 0.035);
+  border-color: rgba(15, 23, 42, 0.1);
+}
+html[data-theme="light"] .parallel-root-row {
+  color: #0f172a;
 }
 
 
@@ -10516,8 +11297,12 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
 </svg>`;
   }
 
+  function sanitizeHexColor(color, fallback = '#38bdf8') {
+    return typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color.trim()) ? color.trim() : fallback;
+  }
+
   function createFourPointStarSvg(color) {
-    const c = escAttr(color || '#38bdf8');
+    const c = escAttr(sanitizeHexColor(color, '#38bdf8'));
     return `<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><path d="M12 1.5 C13.4 8.6 15.4 10.6 22.5 12 C15.4 13.4 13.4 15.4 12 22.5 C10.6 15.4 8.6 13.4 1.5 12 C8.6 10.6 10.6 8.6 12 1.5 Z" fill="${c}"/></svg>`;
   }
 
@@ -10548,6 +11333,10 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
         return ['rest', 'stretch', 'sit', 'idle'];
       case 'done':
         return ['done', 'cheer', 'happy', 'idle'];
+      case 'waiting_user':
+        return ['waiting_user', 'wave', 'look', 'thinking', 'idle'];
+      case 'error_halted':
+        return ['error_halted', 'dizzy', 'thinking', 'idle'];
       case 'pat':
         return ['pat', 'happy', 'idle'];
       case 'dizzy':
@@ -10693,7 +11482,7 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     return cache;
   }
 
-  function createFxLayers(rigEl) {
+  function createFxLayers(rigEl, propHostEl = rigEl) {
     const halo = document.createElement('span');
     halo.className = 'pet-hd-halo';
     halo.setAttribute('aria-hidden', 'true');
@@ -10737,10 +11526,56 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     particleLayer.className = 'pet-particle-layer';
     particleLayer.setAttribute('aria-hidden', 'true');
 
+    const propLayer = document.createElement('div');
+    propLayer.className = 'pet-prop-layer';
+    propLayer.setAttribute('aria-hidden', 'true');
+
     fx.append(blush, sweat, dizzyCrown, sparkA, sparkB, zzz);
     rigEl.append(halo, fx, particleLayer);
+    (propHostEl || rigEl).appendChild(propLayer);
 
-    return { halo, fx, particleLayer };
+    return { halo, fx, propLayer, particleLayer };
+  }
+
+  function buildPropOverlayMarkup(propId) {
+    switch (propId) {
+      case 'cache_halo':
+        return '<span class="pet-prop-item prop-cache-halo" aria-hidden="true"><svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="52" fill="none" stroke="rgba(56,189,248,0.68)" stroke-width="2.2" stroke-dasharray="10 7"/></svg></span>';
+      case 'swarm_crown':
+        return '<span class="pet-prop-item prop-swarm-crown" aria-hidden="true"><svg viewBox="0 0 32 22"><path d="M3 18 L6 6 L12 12 L16 3 L20 12 L26 6 L29 18 Z" fill="#fbbf24" stroke="#92400e" stroke-width="1.4" stroke-linejoin="round"/><circle cx="16" cy="13.5" r="2" fill="#38bdf8"/></svg></span>';
+      case 'night_coffee':
+        return '<span class="pet-prop-item prop-night-coffee" aria-hidden="true"><svg viewBox="0 0 28 28"><path d="M6 11 H20 V19 C20 22 17.5 24 13 24 C8.5 24 6 22 6 19 Z" fill="#fef3c7" stroke="#92400e" stroke-width="1.5"/><path d="M20 13 H22.5 C24 13 24.5 14 24.5 15.5 C24.5 17 24 18 22.5 18 H20" fill="none" stroke="#92400e" stroke-width="1.5"/><path d="M10 8 Q11 5.5 10 4 M15 8 Q16 5.5 15 4" fill="none" stroke="rgba(251,191,36,0.9)" stroke-width="1.4" stroke-linecap="round"/></svg></span>';
+      case 'compact_star':
+        return '<span class="pet-prop-item prop-compact-star" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 2 C13.5 8.5 15.5 10.5 22 12 C15.5 13.5 13.5 15.5 12 22 C10.5 15.5 8.5 13.5 2 12 C8.5 10.5 10.5 8.5 12 2 Z" fill="#c084fc" stroke="#ffffff" stroke-width="1.2"/></svg></span>';
+      default:
+        return '';
+    }
+  }
+
+  function buildWeatherOverlayMarkup(condition) {
+    if (condition === 'rain' || condition === 'storm') {
+      return '<span class="pet-weather-umbrella" aria-hidden="true"><svg viewBox="0 0 56 36"><path d="M6 22 C8 8 18 3 28 3 C38 3 48 8 50 22 Q43 18 36 22 Q28 18 20 22 Q13 18 6 22 Z" fill="rgba(56,189,248,0.42)" stroke="rgba(186,230,253,0.92)" stroke-width="1.6"/><path d="M28 20 V31 C28 33.5 25 34.5 23.5 33" fill="none" stroke="#cbd5e1" stroke-width="1.8" stroke-linecap="round"/></svg></span>';
+    }
+    if (condition === 'snow') {
+      return '<span class="pet-weather-snow" aria-hidden="true"><i>❄</i><i>✦</i><i>❄</i></span>';
+    }
+    return '';
+  }
+
+  function createOverlayController(rigEl, propLayer) {
+    let lastSig = '';
+    return function setVisualOverlays(opts = {}) {
+      if (!rigEl || !propLayer) return;
+      const props = Array.isArray(opts.equippedProps) ? opts.equippedProps.slice(0, 2) : [];
+      const weather = typeof opts.weatherCondition === 'string' ? opts.weatherCondition : 'none';
+      const circadian = typeof opts.circadianPhase === 'string' ? opts.circadianPhase : 'off';
+      const sig = `${props.join(',')}|${weather}|${circadian}`;
+      if (sig === lastSig) return;
+      lastSig = sig;
+      rigEl.dataset.circadian = circadian;
+      const html = props.map(buildPropOverlayMarkup).join('') + buildWeatherOverlayMarkup(weather);
+      propLayer.innerHTML = html;
+    };
   }
 
   /**
@@ -10780,8 +11615,9 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     let isToolBurst = false;
     let tokPerSec = 0;
 
-    // 3D Orbiting swarm stars
+    // 3D Orbiting swarm stars (F03: model-colored per subagent node)
     let targetSwarmCount = 0;
+    let orbitStarColors = [];
     let orbitPhase = 0;
     const orbitStars = [];
 
@@ -10800,16 +11636,26 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     function syncOrbitStarPool() {
       while (orbitStars.length < targetSwarmCount) {
         const idx = orbitStars.length;
+        const c = orbitStarColors[idx] || SWARM_STAR_COLORS[idx % SWARM_STAR_COLORS.length];
         const el = document.createElement('span');
         el.className = 'pet-orbit-star';
-        el.style.color = SWARM_STAR_COLORS[idx % SWARM_STAR_COLORS.length];
-        el.innerHTML = createFourPointStarSvg(SWARM_STAR_COLORS[idx % SWARM_STAR_COLORS.length]);
+        el.dataset.starColor = c;
+        el.style.color = c;
+        el.innerHTML = createFourPointStarSvg(c);
         rigEl.insertBefore(el, fxEl);
         orbitStars.push(el);
       }
       while (orbitStars.length > targetSwarmCount) {
         const el = orbitStars.pop();
         if (el) el.remove();
+      }
+      for (let i = 0; i < orbitStars.length; i++) {
+        const nextC = orbitStarColors[i] || SWARM_STAR_COLORS[i % SWARM_STAR_COLORS.length];
+        if (orbitStars[i].dataset.starColor !== nextC) {
+          orbitStars[i].dataset.starColor = nextC;
+          orbitStars[i].style.color = nextC;
+          orbitStars[i].innerHTML = createFourPointStarSvg(nextC);
+        }
       }
     }
 
@@ -11177,12 +12023,22 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
         rigEl.classList.toggle('is-tool-burst', isToolBurst);
         const haloSpinDur = 6.2 / (1 + clamp(tokPerSec / 75, 0, 1.6));
         rigEl.style.setProperty('--halo-spin-dur', `${haloSpinDur.toFixed(2)}s`);
-        const subCount = Number(meta.activeSubagents) || 0;
+        const nodes = Array.isArray(meta.activeSubagentNodes) ? meta.activeSubagentNodes : [];
+        const subCount = Math.max(Number(meta.activeSubagents) || 0, nodes.length);
         const wantSwarm = subCount > 0 || meta.mood === 'swarm';
         const nextCount = wantSwarm ? Math.min(6, Math.max(1, subCount || 3)) : 0;
-        if (nextCount !== targetSwarmCount) {
+        const nextColors = nodes.slice(0, 6).map((n, i) => n?.color || SWARM_STAR_COLORS[i % SWARM_STAR_COLORS.length]);
+        const colorsChanged =
+          nextColors.length !== orbitStarColors.length ||
+          nextColors.some((c, i) => c !== orbitStarColors[i]);
+        const prevCount = targetSwarmCount;
+        orbitStarColors = nextColors;
+        if (nextCount !== targetSwarmCount || colorsChanged) {
           targetSwarmCount = nextCount;
           syncOrbitStarPool();
+          if (prevCount > nextCount && prevCount > 0) {
+            burstParticles('stars', 4);
+          }
         }
         ensureRunning();
       },
@@ -11205,17 +12061,28 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     };
   }
 
-  function renderSpritesheet(container, pack, initialState) {
+  function renderSpritesheet(container, pack, initialState, opts = {}) {
     const sheet = pack.spritesheet || pack.sheet || {};
-    const imgUrl = resolveAssetUrl(pack, sheet.image || sheet.src || pack.image || 'spritesheet.png', 'sheet');
+    const imgUrl = resolveAssetUrl(pack, sheet.src || sheet.image || pack.image || 'spritesheet.png', 'sheet');
     const fw = Math.max(16, Number(sheet.frameWidth || sheet.width || 96));
     const fh = Math.max(16, Number(sheet.frameHeight || sheet.height || 96));
-    const defaultCols = Math.max(1, Number(sheet.framesPerRow || sheet.cols || 4));
+    const defaultCols = Math.max(1, Number(sheet.framesPerRow || sheet.cols || sheet.columns || 4));
+    const totalRows = Math.max(1, Number(sheet.totalRows || sheet.rowsCount || 1));
     const defaultFps = Math.max(1, Number(sheet.fps || 8));
-    const rowsMap = sheet.rows || {};
+    const rowsMap = sheet.rows || sheet.stateRows || {};
+    const frameSequences = sheet.frameSequences && typeof sheet.frameSequences === 'object' ? sheet.frameSequences : null;
+    const isPreview = Boolean(opts?.preview);
+
+    // Scale display dimensions cleanly to match built-in pet proportions while keeping Retina crispness
+    const targetDisplayW = isPreview
+      ? 54
+      : (frameSequences ? 96 : Math.min(132, Math.max(64, fw)));
+    const displayW = Math.round(targetDisplayW);
+    const displayH = Math.max(24, Math.round(displayW * (fh / fw)));
 
     const rig = document.createElement('div');
     rig.className = 'pet-hd-rig pet-spritesheet-rig';
+    if (pack?.id) rig.dataset.petId = pack.id;
     rig.style.setProperty('--pet-accent', pack?.accentColor || '#6366f1');
 
     const dangleWrap = document.createElement('div');
@@ -11226,11 +12093,47 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
 
     const wrap = document.createElement('div');
     wrap.className = 'pet-spritesheet';
-    wrap.style.width = `${fw}px`;
-    wrap.style.height = `${fh}px`;
-    wrap.style.backgroundImage = `url("${escAttr(imgUrl)}")`;
+    wrap.style.width = `${displayW}px`;
+    wrap.style.height = `${displayH}px`;
+    if (isPreview) {
+      wrap.style.transform = 'none';
+    }
+    const safeCssUrl = String(imgUrl || '').replace(/["\\]/g, '\\$&');
+    wrap.style.backgroundImage = `url("${safeCssUrl}")`;
     wrap.style.backgroundRepeat = 'no-repeat';
     wrap.style.backgroundPosition = '0px 0px';
+
+    let sheetCols = defaultCols;
+    let sheetTotalRows = totalRows;
+    let curDisplayW = displayW;
+    let curDisplayH = displayH;
+    function applySheetBgSize() {
+      wrap.style.width = `${curDisplayW}px`;
+      wrap.style.height = `${curDisplayH}px`;
+      wrap.style.backgroundSize = `${sheetCols * curDisplayW}px ${sheetTotalRows * curDisplayH}px`;
+    }
+    if ((frameSequences && !sheet.autoTileAspect) || sheet.totalRows || sheet.cols || sheet.columns) {
+      applySheetBgSize();
+    }
+    if (sheet.autoTileAspect || (!frameSequences && !sheet.totalRows && !sheet.cols && !sheet.columns)) {
+      const probe = new Image();
+      probe.onload = () => {
+        if (sheet.autoTileAspect && probe.naturalWidth > 0 && probe.naturalHeight > 0 && sheetCols > 0 && sheetTotalRows > 0) {
+          const tileW = probe.naturalWidth / sheetCols;
+          const tileH = probe.naturalHeight / sheetTotalRows;
+          if (tileW > 0 && tileH > 0) {
+            curDisplayH = Math.max(24, Math.round(curDisplayW * (tileH / tileW)));
+            applySheetBgSize();
+          }
+        } else if (probe.naturalWidth >= fw && probe.naturalHeight >= fh) {
+          sheetCols = Math.max(1, Math.round(probe.naturalWidth / fw));
+          sheetTotalRows = Math.max(1, Math.round(probe.naturalHeight / fh));
+          applySheetBgSize();
+        }
+      };
+      probe.src = imgUrl;
+    }
+
     const isPixelated = Boolean(sheet.pixelated ?? pack?.pixelated);
     if (isPixelated) {
       rig.classList.add('is-pixelated');
@@ -11240,7 +12143,8 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     flipWrap.appendChild(wrap);
     dangleWrap.appendChild(flipWrap);
     rig.appendChild(dangleWrap);
-    const { fx, particleLayer } = createFxLayers(rig);
+    const { fx, propLayer, particleLayer } = createFxLayers(rig, dangleWrap);
+    const setVisualOverlays = createOverlayController(rig, propLayer);
 
     container.textContent = '';
     container.appendChild(rig);
@@ -11250,6 +12154,27 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     let lastTs = 0;
     let sheetRafId = 0;
     let destroyed = false;
+    let lastPaintedCellKey = '';
+
+    function paintCell(col, row) {
+      const c = Math.max(0, Math.min(sheetCols - 1, col));
+      const r = Math.max(0, Math.min(sheetTotalRows - 1, row));
+      const cellKey = `${c}:${r}:${curDisplayW}:${curDisplayH}`;
+      if (cellKey === lastPaintedCellKey) return;
+      lastPaintedCellKey = cellKey;
+      wrap.style.backgroundPosition = `-${c * curDisplayW}px -${r * curDisplayH}px`;
+    }
+
+    function getSequenceForState(st) {
+      if (!frameSequences) return null;
+      const chain = getFallbackChain(st);
+      for (const key of chain) {
+        if (Array.isArray(frameSequences[key]) && frameSequences[key].length > 0) {
+          return frameSequences[key];
+        }
+      }
+      return Array.isArray(frameSequences.idle) && frameSequences.idle.length > 0 ? frameSequences.idle : [0];
+    }
 
     function getRowSpec(st) {
       const chain = getFallbackChain(st);
@@ -11261,11 +12186,11 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
         }
       }
       if (typeof spec === 'number') {
-        return { row: spec, frames: defaultCols, fps: defaultFps };
+        return { row: spec, frames: sheetCols, fps: defaultFps };
       }
       return {
         row: Number(spec?.row ?? 0),
-        frames: Math.max(1, Number(spec?.frames ?? defaultCols)),
+        frames: Math.max(1, Number(spec?.frames ?? sheetCols)),
         fps: Math.max(1, Number(spec?.fps ?? defaultFps)),
       };
     }
@@ -11278,9 +12203,15 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
       particleLayer,
       onWalkStepIndex(stepIdx) {
         if (currentState !== 'walk') return;
+        const seq = getSequenceForState('walk');
+        if (seq) {
+          const tile = seq[stepIdx % seq.length];
+          paintCell(tile % sheetCols, Math.floor(tile / sheetCols));
+          return;
+        }
         const spec = getRowSpec('walk');
         frameIdx = stepIdx % spec.frames;
-        wrap.style.backgroundPosition = `-${frameIdx * fw}px -${spec.row * fh}px`;
+        paintCell(frameIdx, spec.row);
       },
     });
     engine.setMood(currentState, false);
@@ -11289,12 +12220,23 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
       sheetRafId = 0;
       if (destroyed || engine.isPaused()) return;
       if (currentState !== 'walk') {
-        const spec = getRowSpec(currentState);
-        const interval = 1000 / spec.fps;
-        if (!lastTs || ts - lastTs >= interval) {
-          lastTs = ts;
-          frameIdx = (frameIdx + 1) % spec.frames;
-          wrap.style.backgroundPosition = `-${frameIdx * fw}px -${spec.row * fh}px`;
+        const seq = getSequenceForState(currentState);
+        if (seq) {
+          const interval = 1000 / defaultFps;
+          if (!lastTs || ts - lastTs >= interval) {
+            lastTs = ts;
+            frameIdx = (frameIdx + 1) % seq.length;
+            const tile = seq[frameIdx];
+            paintCell(tile % sheetCols, Math.floor(tile / sheetCols));
+          }
+        } else {
+          const spec = getRowSpec(currentState);
+          const interval = 1000 / spec.fps;
+          if (!lastTs || ts - lastTs >= interval) {
+            lastTs = ts;
+            frameIdx = (frameIdx + 1) % spec.frames;
+            paintCell(frameIdx, spec.row);
+          }
         }
       }
       sheetRafId = requestAnimationFrame(stepSheet);
@@ -11339,7 +12281,9 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
       setRosyBlush: engine.setRosyBlush,
       setDizzy: engine.setDizzy,
       setTelemetryFx: engine.setTelemetryFx,
+      setVisualOverlays,
       burstParticles: engine.burstParticles,
+      getVisualElement: () => wrap,
       setSuspended(flag) {
         engine.setSuspended(flag);
         syncSheetLoop();
@@ -11351,6 +12295,7 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
   function renderHdPack(container, pack, initialState) {
     const rig = document.createElement('div');
     rig.className = 'pet-hd-rig';
+    if (pack?.id) rig.dataset.petId = pack.id;
     rig.style.setProperty('--pet-accent', pack?.accentColor || '#6366f1');
 
     const dangleWrap = document.createElement('div');
@@ -11371,7 +12316,8 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     flipWrap.appendChild(img);
     dangleWrap.appendChild(flipWrap);
     rig.appendChild(dangleWrap);
-    const { fx, particleLayer } = createFxLayers(rig);
+    const { fx, propLayer, particleLayer } = createFxLayers(rig, dangleWrap);
+    const setVisualOverlays = createOverlayController(rig, propLayer);
 
     const preloaded = preloadPackAssets(pack);
 
@@ -11676,6 +12622,7 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
       setRosyBlush: engine.setRosyBlush,
       setDizzy: engine.setDizzy,
       setTelemetryFx: engine.setTelemetryFx,
+      setVisualOverlays,
       burstParticles: engine.burstParticles,
       hasPose: (poseKey) => hasPose(pack, poseKey),
       getVisualElement: () => img,
@@ -11697,7 +12644,7 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     const initialState = typeof opts === 'string' ? opts : (opts.state || 'idle');
 
     if (type === 'spritesheet') {
-      return renderSpritesheet(container, normalizedPack, initialState);
+      return renderSpritesheet(container, normalizedPack, initialState, typeof opts === 'object' ? opts : {});
     }
 
     return renderHdPack(container, normalizedPack, initialState);
@@ -11739,6 +12686,7 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
   const ROAM_SCOPE_OPTIONS = [
     ['fullscreen', '全屏自由漫步'],
     ['bottom', '仅底部巡逻'],
+    ['notch', '刘海屏栖息'],
   ];
   const TOGGLE_ITEMS = [
     ['desktopPetEnabled', '桌面悬浮星灵'],
@@ -11747,8 +12695,13 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     ['compactPill', '紧凑胶囊'],
     ['roamEnabled', '桌面漫步'],
     ['edgePeekEnabled', '空闲自动躲边框探头'],
-    ['restReminderEnabled', '久坐护眼提醒 (45m)'],
+    ['restReminderEnabled', '久坐护眼智能顺延 (45m)'],
     ['alwaysOnTop', '窗口置顶'],
+    ['completionChimeEnabled', '🔔 后台完成轻星铃'],
+    ['clipboardGuardEnabled', '🛡️ 剪贴板密钥脱敏守卫'],
+    ['ghostModeEnabled', '👻 幽灵穿透锁'],
+    ['circadianGlowEnabled', '昼夜护眼光晕'],
+    ['weatherSyncEnabled', '天气小伞同步 (2h · 请求 wttr.in)'],
   ];
   const DEFAULT_TRUE_TOGGLES = new Set([
     'desktopPetEnabled',
@@ -11757,6 +12710,7 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     'edgePeekEnabled',
     'restReminderEnabled',
     'alertEnabled',
+    'circadianGlowEnabled',
   ]);
   const THEME_OPTIONS = [
     ['light', '☀ 浅色'],
@@ -11816,6 +12770,14 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     restReminderEnabled: true,
     alwaysOnTop: true,
     themeMode: 'system',
+    completionChimeEnabled: false,
+    clipboardGuardEnabled: false,
+    ghostModeEnabled: false,
+    circadianGlowEnabled: true,
+    weatherSyncEnabled: false,
+    focusMinutes: 0,
+    focusEndAtMs: 0,
+    equippedProps: [],
     customPhrases: {},
   };
 
@@ -11824,8 +12786,8 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
   let statusClearTimer = null;
   let pendingPatch = {};
   let importTab = 'single';
-  let state = { pets: [], settings: { ...DEFAULTS }, mcpSandbox: false, statusText: '', statusErr: false };
-  let draft = { name: '', author: '', desc: '', single: '', states: {}, sheet: '', fw: 64, fh: 64, fps: 8 };
+  let state = { pets: [], settings: { ...DEFAULTS }, achievements: null, mcpSandbox: false, statusText: '', statusErr: false };
+  let draft = { name: '', author: '', desc: '', single: '', states: {}, sheet: '', fw: 64, fh: 64, fps: 8, esheepXml: '' };
   let controlsRefs = null;
 
   const h = (tag, cls, text) => {
@@ -11919,12 +12881,14 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
   }
 
   async function loadStudioData() {
-    const [petsRes, setRes] = await Promise.all([
+    const [petsRes, setRes, achRes] = await Promise.all([
       apiJson('/api/pets', { cache: 'no-store' }),
       apiJson('/api/pet-settings', { cache: 'no-store' }),
+      apiJson('/api/achievements', { cache: 'no-store' }),
     ]);
     state.mcpSandbox = Boolean(petsRes.data?.mcpSandbox || setRes.data?.mcpSandbox || (!petsRes.ok && !setRes.ok));
     state.pets = Array.isArray(petsRes.data?.pets) && petsRes.data.pets.length ? petsRes.data.pets : FALLBACK_PETS;
+    state.achievements = achRes.data?.achievements || petsRes.data?.achievements || state.achievements || null;
     if (setRes.data?.settings) {
       state.settings = { ...DEFAULTS, ...setRes.data.settings };
       if (window.GemiPulseTheme?.syncFromSettings && state.settings.themeMode) {
@@ -12066,7 +13030,7 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     }
 
     // 6b. Roam scope segmented switcher
-    const curRoamScope = s.roamScope === 'bottom' ? 'bottom' : 'fullscreen';
+    const curRoamScope = ['fullscreen', 'bottom', 'notch'].includes(s.roamScope) ? s.roamScope : 'fullscreen';
     for (const btn of rootEl.querySelectorAll('.roam-scope-btn')) {
       btn.classList.toggle('active', btn.dataset.roamScope === curRoamScope);
       btn.disabled = state.mcpSandbox;
@@ -12096,7 +13060,9 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
       const preview = h('div', 'skin-preview');
       renderPreviewInto(preview, pet);
       const top = h('div', 'skin-card-top');
-      const typeBadge = pet.pixelated ? '像素多状态' : (TYPE_LABELS[pet.type] || '自定义');
+      const typeBadge = pet.pixelated
+        ? '像素多状态'
+        : (TYPE_LABELS[pet.type] || '自定义');
       top.append(h('span', 'skin-name', pet.name || pet.id), h('span', 'skin-type-badge', typeBadge));
       const desc = h('div', 'skin-desc', pet.description || (pet.author ? `作者: ${pet.author}` : '自定义星灵'));
       const actions = h('div', 'skin-actions');
@@ -12109,7 +13075,7 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
         patchControlsInPlace();
       });
       actions.appendChild(useBtn);
-      if (!pet.builtin) {
+      if (!pet.builtin && !pet.readonly) {
         const delBtn = Object.assign(h('button', 'btn-xs danger', '删除'), {
           type: 'button',
           disabled: state.mcpSandbox,
@@ -12269,16 +13235,20 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
         checked: isChecked,
         disabled: state.mcpSandbox,
       });
-      chk.addEventListener('change', () => queueSaveSettings({ [key]: chk.checked }, true));
+      chk.addEventListener('change', () => {
+        queueSaveSettings({ [key]: chk.checked }, true);
+      });
       toggleMap[key] = chk;
       wrap.append(chk, h('span', '', label));
       toggles.appendChild(wrap);
     }
 
-    // Roam scope segmented control
-    const currentRoamScope = state.settings.roamScope === 'bottom' ? 'bottom' : 'fullscreen';
+    // Roam / perch scope segmented control (F09: fullscreen / bottom / notch)
+    const currentRoamScope = ['fullscreen', 'bottom', 'notch'].includes(state.settings.roamScope)
+      ? state.settings.roamScope
+      : 'fullscreen';
     const roamScopeRow = h('div', 'studio-theme-row');
-    roamScopeRow.appendChild(h('span', 'studio-field-lbl', '漫步范围'));
+    roamScopeRow.appendChild(h('span', 'studio-field-lbl', '停靠 / 漫步范围'));
     const roamScopeSeg = h('div', 'theme-switcher');
     for (const [scope, label] of ROAM_SCOPE_OPTIONS) {
       const btn = Object.assign(
@@ -12296,6 +13266,28 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
       roamScopeSeg.appendChild(btn);
     }
     roamScopeRow.appendChild(roamScopeSeg);
+
+    // F12: Quick focus timer controls (25m / 45m / Cancel)
+    const focusRow = h('div', 'studio-theme-row studio-focus-row');
+    focusRow.appendChild(h('span', 'studio-field-lbl', '🍅 心流专注计时'));
+    const focusSeg = h('div', 'theme-switcher');
+    const nowMs = Date.now();
+    const activeFocusMin = Number(state.settings.focusEndAtMs || 0) > nowMs ? Number(state.settings.focusMinutes || 0) : 0;
+    for (const [mins, label] of [[25, '25m 番茄'], [45, '45m 深度'], [0, '取消']]) {
+      const btn = Object.assign(
+        h('button', `theme-switch-btn${mins > 0 && activeFocusMin === mins ? ' active' : ''}`, label),
+        { type: 'button', disabled: state.mcpSandbox || (mins === 0 && activeFocusMin === 0) }
+      );
+      btn.addEventListener('click', () => {
+        const patch = mins > 0
+          ? { focusMinutes: mins, focusEndAtMs: Date.now() + mins * 60_000 }
+          : { focusMinutes: 0, focusEndAtMs: 0 };
+        queueSaveSettings(patch, true);
+        render();
+      });
+      focusSeg.appendChild(btn);
+    }
+    focusRow.appendChild(focusSeg);
 
     // Custom phrases (reads current activePetId dynamically so switching skin updates smoothly!)
     const activeId = state.settings.activePetId || 'gemini-neko-tan';
@@ -12332,9 +13324,109 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
       phraseTa: ta,
     };
 
-    body.append(themeRow, scaleBox, opBox, alertBox, toggles, roamScopeRow, phraseBox);
+    body.append(themeRow, scaleBox, opBox, alertBox, toggles, roamScopeRow, focusRow, phraseBox);
     card.append(head, body);
     return card;
+  }
+
+  function setInstantTip(el, text) {
+    if (!el || !text) return;
+    if (window.AgyCharts?.setElementTooltip) {
+      window.AgyCharts.setElementTooltip(el, text);
+    } else {
+      el.dataset.gtip = text;
+    }
+  }
+
+  function renderAchievementsSection() {
+    const ach = state.achievements;
+    const details = h('details', 'dsh-card studio-ach-card');
+    details.open = true;
+    const summary = h('summary', 'dsh-card-head studio-ach-summary');
+    const titleWrap = h('span', 'dsh-card-title', '🎖️ 算力结晶与成就挂件馆');
+    const subTxt = ach ? `Lv.${ach.level} · ${ach.rankTitle} (${ach.xp} XP)` : '只读历史算力派生 · 零衰减';
+    summary.append(titleWrap, h('span', 'dsh-card-sub tabular', subTxt));
+    details.appendChild(summary);
+
+    const body = h('div', 'studio-ach-body');
+    if (!ach) {
+      body.appendChild(h('div', 'studio-hint', '正在从只读历史账本结算星灵等级与成就...'));
+      details.appendChild(body);
+      return details;
+    }
+
+    // XP progress bar
+    const xpRow = h('div', 'studio-xp-wrap');
+    const xpMeta = h('div', 'studio-xp-meta tabular');
+    xpMeta.append(
+      h('span', 'studio-xp-rank', `Lv.${ach.level} ${ach.rankTitle}`),
+      h('span', 'studio-xp-num', `${ach.xp} / ${ach.nextLevelXp} XP (${ach.progressPct}%)`)
+    );
+    const barTrack = h('div', 'studio-xp-track');
+    const barFill = h('div', 'studio-xp-fill');
+    barFill.style.width = `${clamp(ach.progressPct, 2, 100, 2)}%`;
+    barTrack.appendChild(barFill);
+    xpRow.append(xpMeta, barTrack);
+    body.appendChild(xpRow);
+
+    // Wearable Props shelf (max 2 simultaneously)
+    const equipped = new Set(Array.isArray(state.settings.equippedProps) ? state.settings.equippedProps : []);
+    const propHead = h('div', 'studio-field-lbl', `可叠戴星灵挂件（已佩戴 ${equipped.size}/2）`);
+    const propGrid = h('div', 'studio-props-grid');
+    for (const prop of (ach.props || [])) {
+      const isWorn = equipped.has(prop.id);
+      const chip = Object.assign(
+        h('button', `studio-prop-chip${prop.unlocked ? '' : ' is-locked'}${isWorn ? ' is-worn' : ''}`),
+        { type: 'button', disabled: state.mcpSandbox || !prop.unlocked }
+      );
+      setInstantTip(chip, prop.unlocked ? `${prop.name} · 点击${isWorn ? '摘下' : '佩戴到桌面星灵'}` : prop.description);
+      chip.append(
+        h('span', 'studio-prop-icon', prop.icon),
+        h('span', 'studio-prop-name', prop.name),
+        h('span', 'studio-prop-state', !prop.unlocked ? '未解锁' : (isWorn ? '已佩戴' : '佩戴'))
+      );
+      chip.addEventListener('click', () => {
+        if (!prop.unlocked || state.mcpSandbox) return;
+        const nextList = [...equipped];
+        const idx = nextList.indexOf(prop.id);
+        if (idx >= 0) {
+          nextList.splice(idx, 1);
+        } else {
+          if (nextList.length >= 2) nextList.shift();
+          nextList.push(prop.id);
+        }
+        state.settings.equippedProps = nextList;
+        queueSaveSettings({ equippedProps: nextList }, true);
+        render();
+      });
+      propGrid.appendChild(chip);
+    }
+    body.append(propHead, propGrid);
+
+    // Compact badges showcase
+    const badgeGrid = h('div', 'studio-badges-grid');
+    for (const b of (ach.badges || [])) {
+      const card = h('div', `studio-badge-item${b.unlocked ? ' is-unlocked' : ' is-locked'}`);
+      setInstantTip(card, `${b.name} · ${b.detail}`);
+      card.append(
+        h('span', 'studio-badge-icon', b.icon),
+        h('span', 'studio-badge-name', b.name),
+        h('span', 'studio-badge-detail tabular', b.detail)
+      );
+      badgeGrid.appendChild(card);
+    }
+    body.appendChild(badgeGrid);
+    details.appendChild(body);
+    return details;
+  }
+
+  function readTextFile(file) {
+    return new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(String(r.result || ''));
+      r.onerror = () => reject(new Error('读取文件失败'));
+      r.readAsText(file);
+    });
   }
 
   function renderImporterSection() {
@@ -12342,7 +13434,12 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     const head = h('div', 'dsh-card-head');
     head.append(h('span', 'dsh-card-title', '自定义星灵导入'));
     const seg = h('div', 'seg-mini');
-    for (const [tab, label] of [['single', '单图'], ['states', '多状态'], ['spritesheet', '帧表']]) {
+    for (const [tab, label] of [
+      ['single', '单图'],
+      ['states', '多状态'],
+      ['spritesheet', '帧表'],
+      ['esheep', 'eSheep'],
+    ]) {
       const btn = Object.assign(h('button', `seg-mini-btn${importTab === tab ? ' active' : ''}`, label), { type: 'button' });
       btn.addEventListener('click', () => { importTab = tab; render(); });
       seg.appendChild(btn);
@@ -12350,7 +13447,7 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     head.appendChild(seg);
 
     const form = h('form', 'studio-import-form');
-    const nameIn = Object.assign(h('input', 'cal-input'), { placeholder: '星灵名称 (必填)', required: true, value: draft.name || '' });
+    const nameIn = Object.assign(h('input', 'cal-input'), { placeholder: importTab === 'esheep' ? '星灵名称 (可选，默认取 XML)' : '星灵名称 (必填)', required: importTab !== 'esheep', value: draft.name || '' });
     const authorIn = Object.assign(h('input', 'cal-input'), { placeholder: '作者 (可选)', value: draft.author || '' });
     const descIn = Object.assign(h('input', 'cal-input'), { placeholder: '简介 (可选)', value: draft.desc || '' });
     nameIn.addEventListener('input', () => { draft.name = nameIn.value; });
@@ -12368,6 +13465,22 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
         sGrid.appendChild(buildDropzone(label, draft.states[key] || '', (url) => { draft.states[key] = url; }));
       }
       form.appendChild(sGrid);
+    } else if (importTab === 'esheep') {
+      const xmlZone = h('label', `dropzone${draft.esheepXml ? ' has-file' : ''}`);
+      const xmlIn = Object.assign(h('input', 'dropzone-input'), { type: 'file', accept: '.xml,text/xml,application/xml' });
+      xmlZone.append(h('span', 'dropzone-text', draft.esheepXml ? 'animations.xml · 已读取 (点击替换)' : '拖入或选择 eSheep animations.xml'), xmlIn);
+      xmlIn.addEventListener('change', async () => {
+        const f = xmlIn.files?.[0];
+        if (!f) return;
+        try {
+          draft.esheepXml = await readTextFile(f);
+          render();
+        } catch (err) {
+          setStatus(err.message, true);
+        }
+      });
+      form.appendChild(xmlZone);
+      form.appendChild(buildDropzone('可选：外部精灵图 PNG（若 XML 未内嵌 <png> 时上传）', draft.sheet, (url) => { draft.sheet = url; }));
     } else {
       form.appendChild(buildDropzone('拖拽或点击上传 Spritesheet 帧表图片', draft.sheet, (url) => { draft.sheet = url; }));
       const spRow = h('div', 'studio-meta-row');
@@ -12379,11 +13492,7 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
           value: String(draft[k]),
         });
         inp.setAttribute('aria-label', title);
-        if (window.AgyCharts?.setElementTooltip) {
-          window.AgyCharts.setElementTooltip(inp, title);
-        } else {
-          inp.dataset.gtip = title;
-        }
+        setInstantTip(inp, title);
         inp.addEventListener('input', () => { draft[k] = Number(inp.value) || (k === 'fps' ? 8 : 64); });
         spRow.appendChild(inp);
       }
@@ -12402,11 +13511,11 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
       e.preventDefault();
       if (state.mcpSandbox) return setStatus('请在 Antigravity 的 GemiPulse 侧边栏面板中上传', true);
       const name = nameIn.value.trim();
-      if (!name) return setStatus('请填写星灵名称', true);
+      if (!name && importTab !== 'esheep') return setStatus('请填写星灵名称', true);
       const slug = name.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32);
       const id = slug ? `${slug}-${Date.now().toString(36).slice(-4)}` : `pet-${Date.now().toString(36)}`;
       const payload = {
-        id,
+        id: name ? id : '',
         name,
         type: importTab,
         author: authorIn.value.trim(),
@@ -12419,6 +13528,10 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
       } else if (importTab === 'states') {
         if (!draft.states.idle) return setStatus('请至少上传 idle 状态图', true);
         payload.assets = { ...draft.states };
+      } else if (importTab === 'esheep') {
+        if (!draft.esheepXml) return setStatus('请先选择 eSheep animations.xml', true);
+        payload.animationsXml = draft.esheepXml;
+        if (draft.sheet) payload.assets = { sheet: draft.sheet };
       } else {
         if (!draft.sheet) return setStatus('请先上传 Spritesheet 图片', true);
         payload.assets = { sheet: draft.sheet };
@@ -12438,8 +13551,8 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
       });
       submitBtn.disabled = false;
       if (res.ok) {
-        draft = { name: '', author: '', desc: '', single: '', states: {}, sheet: '', fw: 64, fh: 64, fps: 8 };
-        setStatus(`已导入并启用 ${name}`);
+        draft = { name: '', author: '', desc: '', single: '', states: {}, sheet: '', fw: 64, fh: 64, fps: 8, esheepXml: '' };
+        setStatus(`已导入并启用 ${res.data?.pet?.name || name || '自定义星灵'}`);
         await loadStudioData();
       } else {
         setStatus(res.data?.error || '导入失败', true);
@@ -12457,7 +13570,7 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     const bar = h('div', 'studio-topbar');
     const notice = state.mcpSandbox
       ? h('span', 'studio-sandbox-pill', 'MCP 沙盒预览模式（只读）· 保存配置请打开 GemiPulse 侧边栏面板')
-      : h('span', 'studio-hint', '切换星灵皮肤、透明度、低额度预警或导入图包后会即时同步至桌面悬浮星灵');
+      : h('span', 'studio-hint', '切换星灵皮肤、佩戴成就挂件、开启刘海栖息或导入 eSheep/自定义图包后会即时同步至桌面星灵');
     const topStatus = Object.assign(h('span', `cal-status studio-status-msg${state.statusErr ? ' error' : ''}`, state.statusText), {
       id: 'studioStatusMsg',
     });
@@ -12467,7 +13580,7 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     const stickyMsg = h('span', `cal-status studio-status-msg${state.statusErr ? ' error' : ''}`, state.statusText);
     stickyBar.appendChild(stickyMsg);
 
-    rootEl.append(bar, renderGallerySection(), renderControlsSection(), renderImporterSection(), stickyBar);
+    rootEl.append(bar, renderGallerySection(), renderAchievementsSection(), renderControlsSection(), renderImporterSection(), stickyBar);
   }
 
   window.addEventListener('gemipulse:theme-changed', (ev) => {
@@ -12778,6 +13891,14 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
         return jsonRes(await callTool('reveal_brain_path', body));
       } catch (err) {
         return jsonRes({ ok: false, error: err?.message || 'Reveal path rejected' }, 403);
+      }
+    }
+    if (url.pathname === '/api/achievements') {
+      try {
+        const data = await fetchPetStudio();
+        return jsonRes({ ok: true, achievements: data?.achievements || null });
+      } catch (err) {
+        return jsonRes({ ok: false, error: err?.message || 'Achievements failed' }, 500);
       }
     }
     if (url.pathname === '/api/doctor') {
@@ -14202,6 +15323,7 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
         lv.lastTurnCacheHitRate,
         lv.currentSessionCacheHitRate,
         lv.tokPerSec,
+        lv.avgTokPerSec,
         lv.context?.usedTokens,
         lv.context?.pct,
         Number(k.todayCostUsd || 0).toFixed(4),
@@ -17226,6 +18348,8 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     const cacheReadTok = Number(kpi.cacheReadTokens ?? sess.cacheReadTokens ?? 0);
     const activeSec = Number(timing.activeTimeSec ?? timing.activeDurationSec ?? sess.activeTimeSec ?? sess.activeSec ?? 0);
     const decodeTps = Number(timing.decodeTps ?? sess.decodeTps ?? 0);
+    const mainTps = Number(timing.mainDecodeTps ?? sess.mainDecodeTps ?? 0);
+    const subTps = Number(timing.subagentDecodeTps ?? sess.subagentDecodeTps ?? 0);
 
     if (els.sKpiCtx) els.sKpiCtx.textContent = formatTokens(used);
     if (els.sKpiCtxSub) els.sKpiCtxSub.textContent = `上限 ${formatTokens(limit)} (${pct.toFixed(1)}%)`;
@@ -17235,7 +18359,14 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     if (els.sKpiCache) els.sKpiCache.textContent = `${formatPct1(drillHitPct)}%`;
     if (els.sKpiCacheSub) els.sKpiCacheSub.textContent = `命中 ${formatTokens(cacheReadTok)}`;
     if (els.sKpiTiming) els.sKpiTiming.textContent = formatDuration(activeSec);
-    if (els.sKpiTimingSub) els.sKpiTimingSub.textContent = decodeTps > 0 ? `${decodeTps.toFixed(1)} tok/s` : `${Number(kpi.toolCallCount || 0)} 次工具`;
+    if (els.sKpiTimingSub) {
+      els.sKpiTimingSub.textContent =
+        mainTps > 0 && subTps > 0
+          ? `主 ${Math.round(mainTps)} · 子 ${Math.round(subTps)} tok/s`
+          : decodeTps > 0
+            ? `${decodeTps.toFixed(1)} tok/s`
+            : `${Number(kpi.toolCallCount || 0)} 次工具`;
+    }
     if (els.sessionCtxPct) els.sessionCtxPct.textContent = `${pct.toFixed(1)}%`;
 
     window.AgyCharts?.updateContextBarInPlace?.(els.sessionContextBar, {

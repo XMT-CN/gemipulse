@@ -56,6 +56,14 @@
     alwaysOnTop: true,
     themeMode: 'system',
     clickBehavior: 'interact',
+    completionChimeEnabled: false,
+    clipboardGuardEnabled: false,
+    ghostModeEnabled: false,
+    circadianGlowEnabled: true,
+    weatherSyncEnabled: false,
+    focusMinutes: 0,
+    focusEndAtMs: 0,
+    equippedProps: [],
     customPhrases: {},
   };
 
@@ -112,6 +120,7 @@
     popoverAlertBanner: document.getElementById('popoverAlertBanner'),
     accountSwitchBanner: document.getElementById('accountSwitchBanner'),
     popoverPools: document.getElementById('popoverPools'),
+    popoverParallelRoots: document.getElementById('popoverParallelRoots'),
     quickCalBar: document.getElementById('quickCalBar'),
     quickPasteCalBtn: document.getElementById('quickPasteCalBtn'),
     switchAccountResetBtn: document.getElementById('switchAccountResetBtn'),
@@ -151,6 +160,11 @@
     hoverHud5h: document.getElementById('hoverHud5h'),
     hoverHud7d: document.getElementById('hoverHud7d'),
     hoverHudReset: document.getElementById('hoverHudReset'),
+    hoverHudSubagents: document.getElementById('hoverHudSubagents'),
+    petActionBadge: document.getElementById('petActionBadge'),
+    petFocusRing: document.getElementById('petFocusRing'),
+    petFocusBar: document.getElementById('petFocusBar'),
+    petFocusText: document.getElementById('petFocusText'),
     petAlertIndicator: document.getElementById('petAlertIndicator'),
     petStage: document.getElementById('petStage'),
     petSkinHost: document.getElementById('petSkinHost'),
@@ -165,9 +179,22 @@
   let activeSkinCtrl = null;
   let renderedPetKey = '';
   let liveMood = 'idle';
-  let livePetMeta = { mood: 'idle', activeSubagents: 0, tokPerSec: 0, isToolBurst: false };
+  let livePetMeta = { mood: 'idle', activeSubagents: 0, activeSubagentNodes: [], tokPerSec: 0, isToolBurst: false };
   let isDraggingNative = false;
   let walkDir = 0;
+  let lastNotifiedHitlKey = '';
+  let lastNotifiedCompletionId = '';
+  let clipboardSecretAlert = null; // { count, estTokens, expiresAt }
+  let clipboardSecretClearTimer = null;
+  let currentActionBadgeSpec = null;
+  let lastActionBadgeSig = '';
+  let focusTickTimer = null;
+  let circadianBoundaryTimer = null;
+  let focusPendingDeferredAlert = false;
+  let eyeCarePendingDeferredAlert = false;
+  let restPendingDeferredAlert = false;
+  let lastEyeCareTipAt = 0;
+  let wasLiveAgentActive = false;
   let nativeWalkZeroMoveTicks = 0;
   let nativeWalkWatchdogTimer = null;
   let peekLayoutFollowupTimer = null;
@@ -545,7 +572,7 @@
   }
 
   function isCuriousTelemetryMood(mood) {
-    return mood === 'thinking' || mood === 'working' || mood === 'tool' || mood === 'swarm';
+    return mood === 'thinking' || mood === 'working' || mood === 'tool' || mood === 'swarm' || mood === 'waiting_user' || mood === 'error_halted';
   }
 
   function syncCuriousPeekState() {
@@ -775,6 +802,7 @@
       refreshPackAlphaBounds();
     }
     applyEffectiveMood();
+    syncVisualOverlays();
   }
 
   function applyEdgeHorizontalClamping() {
@@ -1230,7 +1258,328 @@
       els.hoverHudTrust.classList.remove('is-alert');
     }
 
+    if (els.hoverHudSubagents) {
+      const nodes = Array.isArray(st.pet?.activeSubagentNodes) ? st.pet.activeSubagentNodes : [];
+      const stall = st.pet?.ttftStall;
+      if (nodes.length > 0) {
+        els.hoverHudSubagents.textContent = '';
+        for (const node of nodes.slice(0, 4)) {
+          const item = document.createElement('span');
+          item.className = 'hover-hud-sub-chip';
+          const dot = document.createElement('span');
+          dot.className = 'hover-hud-sub-dot';
+          dot.style.background = node.color || '#38bdf8';
+          const shortTitle = String(node.title || node.modelDisplay || 'Sub').slice(0, 12);
+          const sec = Number.isFinite(Number(node.elapsedSec)) ? ` ${node.elapsedSec}s` : '';
+          item.append(dot, document.createTextNode(`${shortTitle}${sec}`));
+          els.hoverHudSubagents.appendChild(item);
+        }
+        els.hoverHudSubagents.classList.remove('hidden');
+      } else if (stall?.stalled) {
+        els.hoverHudSubagents.textContent = `📡 首字等待 ${stall.waitSec}s（高于 P90 ${stall.p90Sec}s）`;
+        els.hoverHudSubagents.classList.remove('hidden');
+      } else {
+        els.hoverHudSubagents.classList.add('hidden');
+        els.hoverHudSubagents.textContent = '';
+      }
+    }
+
     applyEdgeHorizontalClamping();
+  }
+
+  function resolveCircadianPhase() {
+    if (petSettings.circadianGlowEnabled === false) return 'off';
+    const now = new Date();
+    const mins = now.getHours() * 60 + now.getMinutes();
+    if (mins >= 23 * 60 + 30 || mins < 5 * 60 + 30) return 'night';
+    if (mins >= 5 * 60 + 30 && mins < 11 * 60) return 'morning';
+    if (mins >= 17 * 60 && mins < 21 * 60) return 'dusk';
+    if (mins >= 21 * 60) return 'evening';
+    return 'day';
+  }
+
+  function scheduleNextCircadianBoundary() {
+    if (circadianBoundaryTimer) {
+      clearTimeout(circadianBoundaryTimer);
+      circadianBoundaryTimer = null;
+    }
+    if (petSettings.circadianGlowEnabled === false || window.__agyIsSuspended) return;
+    const now = new Date();
+    const curMin = now.getHours() * 60 + now.getMinutes();
+    const curSec = now.getSeconds();
+    const boundaries = [5 * 60 + 30, 11 * 60, 17 * 60, 21 * 60, 23 * 60 + 30];
+    let nextMin = boundaries.find((m) => m > curMin);
+    const deltaMin = nextMin !== undefined ? (nextMin - curMin) : (24 * 60 - curMin + boundaries[0]);
+    const delayMs = Math.max(10_000, (deltaMin * 60 - curSec + 2) * 1000);
+    circadianBoundaryTimer = setTimeout(() => {
+      circadianBoundaryTimer = null;
+      syncVisualOverlays();
+      scheduleNextCircadianBoundary();
+    }, delayMs);
+  }
+
+  function syncVisualOverlays() {
+    const unlockedSet = new Set(currentState?.achievements?.unlockedPropIds || []);
+    const rawEquipped = Array.isArray(petSettings.equippedProps) ? petSettings.equippedProps : [];
+    const equippedProps = unlockedSet.size > 0
+      ? rawEquipped.filter((id) => unlockedSet.has(id)).slice(0, 2)
+      : rawEquipped.slice(0, 2);
+    const weatherCondition = petSettings.weatherSyncEnabled
+      ? (currentState?.weather?.condition || 'none')
+      : 'none';
+    activeSkinCtrl?.setVisualOverlays?.({
+      equippedProps,
+      weatherCondition,
+      circadianPhase: resolveCircadianPhase(),
+    });
+    if (!circadianBoundaryTimer && petSettings.circadianGlowEnabled !== false && !window.__agyIsSuspended) {
+      scheduleNextCircadianBoundary();
+    }
+  }
+
+  function clearFocusTickTimer() {
+    if (focusTickTimer) {
+      clearInterval(focusTickTimer);
+      focusTickTimer = null;
+    }
+  }
+
+  function triggerDeferredWellnessNudge(kind) {
+    if (popoverOpen || window.__agyIsSuspended || isDraggingNative) return false;
+    if (kind === 'focus') {
+      showSpeechBubble('🍅 专注计时完成啦！起来伸个懒腰，远眺 20 秒吧 ✦', 5200);
+    } else if (kind === 'eye_care') {
+      showSpeechBubble('👀 20-20-20 护眼时间：连续专注 20 分钟啦，远眺窗外 20 秒放松眼睛吧 ✦', 4600);
+    } else {
+      const msg = pickPackPhrase('rest', REST_FALLBACK_PHRASES);
+      if (msg) showSpeechBubble(msg, 4800);
+    }
+    activeSkinCtrl?.impulse?.({ s: 0.08, yv: -65 });
+    activeSkinCtrl?.burstParticles?.('stars', 4);
+    return true;
+  }
+
+  function flushPendingWellnessNudges() {
+    if (popoverOpen || window.__agyIsSuspended || currentState?.live?.isActive) return;
+    if (focusPendingDeferredAlert) {
+      if (triggerDeferredWellnessNudge('focus')) {
+        focusPendingDeferredAlert = false;
+      }
+      return;
+    }
+    if (restPendingDeferredAlert && petSettings.restReminderEnabled !== false) {
+      if (Date.now() - lastRestTipAt > 180000) {
+        if (triggerDeferredWellnessNudge('rest')) {
+          lastRestTipAt = Date.now();
+          restPendingDeferredAlert = false;
+          eyeCarePendingDeferredAlert = false;
+        }
+      } else {
+        restPendingDeferredAlert = false;
+      }
+      return;
+    }
+    if (eyeCarePendingDeferredAlert && petSettings.restReminderEnabled !== false) {
+      if (Date.now() - lastEyeCareTipAt > 20 * 60_000) {
+        if (triggerDeferredWellnessNudge('eye_care')) {
+          lastEyeCareTipAt = Date.now();
+          eyeCarePendingDeferredAlert = false;
+        }
+      } else {
+        eyeCarePendingDeferredAlert = false;
+      }
+    }
+  }
+
+  function renderFocusTimerTick() {
+    if (!els.petFocusRing || !els.petFocusText || !els.petFocusBar) return;
+    const totalMin = Number(petSettings.focusMinutes) || 0;
+    const endAt = Number(petSettings.focusEndAtMs) || 0;
+    const nowMs = Date.now();
+    if (totalMin <= 0 || endAt <= 0) {
+      els.petFocusRing.classList.add('hidden');
+      clearFocusTickTimer();
+      return;
+    }
+    const remMs = endAt - nowMs;
+    if (remMs <= 0) {
+      els.petFocusRing.classList.add('hidden');
+      clearFocusTickTimer();
+      // Smart Defer (F12): never interrupt while the agent is actively sprinting!
+      const isAgentBusy = Boolean(currentState?.live?.isActive);
+      petSettings.focusMinutes = 0;
+      petSettings.focusEndAtMs = 0;
+      apiFetch('/api/pet-settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ focusMinutes: 0, focusEndAtMs: 0 }),
+      }).catch(() => {});
+      if (isAgentBusy) {
+        focusPendingDeferredAlert = true;
+      } else if (!triggerDeferredWellnessNudge('focus')) {
+        focusPendingDeferredAlert = true;
+      }
+      return;
+    }
+    const totalSec = Math.max(1, totalMin * 60);
+    const remSec = Math.ceil(remMs / 1000);
+    const mm = String(Math.floor(remSec / 60)).padStart(2, '0');
+    const ss = String(remSec % 60).padStart(2, '0');
+    els.petFocusText.textContent = `${mm}:${ss}`;
+    const circ = 2 * Math.PI * 14;
+    const ratio = clamp(remSec / totalSec, 0, 1);
+    els.petFocusBar.style.strokeDasharray = `${circ.toFixed(1)}`;
+    els.petFocusBar.style.strokeDashoffset = `${(circ * (1 - ratio)).toFixed(1)}`;
+    els.petFocusRing.classList.remove('hidden');
+  }
+
+  function syncFocusTimerUi() {
+    const totalMin = Number(petSettings.focusMinutes) || 0;
+    const endAt = Number(petSettings.focusEndAtMs) || 0;
+    if (totalMin <= 0 || endAt <= Date.now()) {
+      renderFocusTimerTick();
+      return;
+    }
+    renderFocusTimerTick();
+    if (!focusTickTimer && !window.__agyIsSuspended) {
+      focusTickTimer = setInterval(() => {
+        if (window.__agyIsSuspended || document.hidden) return;
+        renderFocusTimerTick();
+      }, 1000);
+    }
+  }
+
+  function updateActionBadge() {
+    if (!els.petActionBadge) return;
+    const now = Date.now();
+    if (clipboardSecretAlert && now >= clipboardSecretAlert.expiresAt) {
+      clipboardSecretAlert = null;
+    }
+
+    let spec = null;
+    const pet = currentState?.pet || {};
+    if (clipboardSecretAlert) {
+      spec = {
+        kind: 'secret',
+        tone: 'danger',
+        text: `🛡️ 含${clipboardSecretAlert.count}密钥·脱敏`,
+        tip: '点击一键就地脱敏剪贴板敏感凭证',
+      };
+    } else if (pet.hitl?.active) {
+      spec = {
+        kind: 'hitl',
+        tone: 'warn',
+        text: `? ${pet.hitl.label || '待拍板'}`,
+        tip: `「${pet.hitl.title || 'Antigravity'}」等待你的确认 · 点击直达窗口`,
+      };
+    } else if (pet.compact?.recommended && !edgePeekSide && !popoverOpen) {
+      const kTok = Math.round((Number(pet.compact.contextTokens) || 0) / 1000);
+      spec = {
+        kind: 'compact',
+        tone: 'info',
+        text: `📚 /compact`,
+        tip: `上下文已达 ${kTok}K (${pet.compact.contextPct}%) · 点击复制 /compact 并切回窗口`,
+      };
+    } else if (pet.ttftStall?.stalled && !popoverOpen) {
+      spec = {
+        kind: 'ttft_stall',
+        tone: 'warn',
+        text: `📡 ${pet.ttftStall.waitSec}s`,
+        tip: `首字等待 ${pet.ttftStall.waitSec}s（高于该模型 P90 ${pet.ttftStall.p90Sec}s）`,
+      };
+    }
+
+    if (popoverOpen || isDraggingNative || window.__agyIsSuspended) {
+      spec = null;
+    }
+
+    currentActionBadgeSpec = spec;
+    const sig = spec ? `${spec.kind}|${spec.tone}|${spec.text}|${spec.tip}` : 'hidden';
+    if (sig === lastActionBadgeSig) return;
+    lastActionBadgeSig = sig;
+
+    if (!spec) {
+      els.petActionBadge.classList.add('hidden');
+      els.petActionBadge.textContent = '';
+      els.petActionBadge.dataset.kind = '';
+      els.petActionBadge.dataset.tone = '';
+    } else {
+      els.petActionBadge.textContent = spec.text;
+      els.petActionBadge.dataset.kind = spec.kind;
+      els.petActionBadge.dataset.tone = spec.tone;
+      setPetTip(els.petActionBadge, spec.tip);
+      els.petActionBadge.classList.remove('hidden');
+    }
+    measureAndReportLayout(false);
+  }
+
+  function renderParallelRoots(roots) {
+    if (!els.popoverParallelRoots) return;
+    const list = Array.isArray(roots) ? roots.slice(0, 3) : [];
+    if (list.length <= 1 && !list.some((r) => r.status === 'running' || r.status === 'waiting')) {
+      els.popoverParallelRoots.classList.add('hidden');
+      els.popoverParallelRoots.textContent = '';
+      return;
+    }
+    els.popoverParallelRoots.textContent = '';
+    const head = document.createElement('div');
+    head.className = 'parallel-roots-head';
+    head.textContent = `并行会话雷达 (${list.length})`;
+    els.popoverParallelRoots.appendChild(head);
+
+    for (const item of list) {
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.className = `parallel-root-row status-${item.status || 'idle'}`;
+      const dot = document.createElement('span');
+      dot.className = `parallel-root-dot status-${item.status || 'idle'}`;
+      const titleSpan = document.createElement('span');
+      titleSpan.className = 'parallel-root-title gp-sensitive';
+      titleSpan.textContent = item.title || item.workspaceName || 'Antigravity';
+      const metaSpan = document.createElement('span');
+      metaSpan.className = 'parallel-root-meta tabular';
+      const statusLabel = item.status === 'waiting'
+        ? (item.hitlLabel || '待确认')
+        : item.status === 'running'
+          ? '运行中'
+          : item.status === 'error'
+            ? '中断'
+            : `${Math.round(item.contextPct || 0)}%`;
+      metaSpan.textContent = statusLabel;
+      setPetTip(row, `${item.workspaceName || ''} · 上下文 ${Number(item.contextPct || 0).toFixed(0)}% · 点击切回 Antigravity`);
+      row.addEventListener('click', (e) => {
+        e.stopPropagation();
+        postBridge({ action: 'activateAntigravityApp' });
+      });
+      row.append(dot, titleSpan, metaSpan);
+      els.popoverParallelRoots.appendChild(row);
+    }
+    els.popoverParallelRoots.classList.remove('hidden');
+  }
+
+  if (els.petActionBadge) {
+    els.petActionBadge.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (!currentActionBadgeSpec) return;
+      const kind = currentActionBadgeSpec.kind;
+      if (kind === 'secret') {
+        clipboardSecretAlert = null;
+        clearTimeout(clipboardSecretClearTimer);
+        updateActionBadge();
+        postBridge({ action: 'redactClipboardSecrets' });
+      } else if (kind === 'hitl') {
+        postBridge({ action: 'activateAntigravityApp' });
+      } else if (kind === 'compact') {
+        postBridge({ action: 'copyTextAndActivate', text: '/compact', activate: true });
+        if (!isNative && navigator.clipboard?.writeText) {
+          navigator.clipboard.writeText('/compact').catch(() => {});
+        }
+        showSpeechBubble('📚 已复制 /compact · 粘贴到输入框即可压缩上下文', 3400);
+      } else if (kind === 'ttft_stall') {
+        const s = currentState?.pet?.ttftStall;
+        showSpeechBubble(`📡 已等待 ${s?.waitSec || 0}s（模型 P90 ${s?.p90Sec || 12}s），可检查网络/代理链路`, 3600);
+      }
+    });
   }
 
   function applyPetSettings(next, notifyNative = true) {
@@ -1255,6 +1604,10 @@
     }
     resetIdlePeekTimer();
     applyPetSkin(false);
+    document.body.classList.toggle('is-ghost-mode', Boolean(petSettings.ghostModeEnabled));
+    syncFocusTimerUi();
+    syncVisualOverlays();
+    updateActionBadge();
     applyEdgeHorizontalClamping();
     updateHoverHud();
     measureAndReportLayout(false);
@@ -1265,23 +1618,31 @@
 
   function showSpeechBubble(text, durationMs = 3400, opts = {}) {
     const allowDrag = Boolean(opts.allowWhileDragging || interactionOverride === 'top_pull');
-    if (petSettings.showSpeechBubble === false || (isDraggingNative && !allowDrag) || popoverOpen || edgePeekSide) return;
+    const allowPeek = Boolean(opts.allowWhilePeeking);
+    if (petSettings.showSpeechBubble === false || (isDraggingNative && !allowDrag) || popoverOpen || (edgePeekSide && !allowPeek)) return;
     const msg = String(text || '').trim();
     if (!msg) return;
     clearTimeout(bubbleTimer);
+    const shouldPlaceBelow =
+      edgePeekSide === 'top' ||
+      document.body.dataset.peekSide === 'top' ||
+      document.body.classList.contains('is-top-pull') ||
+      interactionOverride === 'top_pull' ||
+      Boolean(opts.belowPet);
+    els.petSpeechBubble.classList.toggle('is-below', shouldPlaceBelow);
     els.petSpeechBubble.textContent = msg;
     els.petSpeechBubble.classList.add('visible');
     updateHoverHud();
     applyEdgeHorizontalClamping();
     bubbleTimer = setTimeout(() => {
-      els.petSpeechBubble.classList.remove('visible');
+      els.petSpeechBubble.classList.remove('visible', 'is-below');
       updateHoverHud();
     }, durationMs);
   }
 
   function hideSpeechBubble() {
     clearTimeout(bubbleTimer);
-    els.petSpeechBubble.classList.remove('visible');
+    els.petSpeechBubble.classList.remove('visible', 'is-below');
     updateHoverHud();
   }
 
@@ -1549,6 +1910,10 @@
       const r = toRoundedRect(pillBox, 3);
       if (r) rects.push(r);
     }
+    if (els.petActionBadge && !els.petActionBadge.classList.contains('hidden')) {
+      const badgeR = toRoundedRect(els.petActionBadge.getBoundingClientRect(), 4);
+      if (badgeR) rects.push(badgeR);
+    }
     if (popoverOpen && !els.quotaPopover.classList.contains('hidden')) {
       const popR = toRoundedRect(els.quotaPopover.getBoundingClientRect(), 2);
       if (popR) rects.push(popR);
@@ -1687,7 +2052,9 @@
     } else if (calibrateOpen) {
       setCalibrateOpen(false, false);
     }
+    updateActionBadge();
     updateHoverHud();
+    if (!popoverOpen) flushPendingWellnessNudges();
     noteUserInteraction();
     measureAndReportLayout(true);
   }
@@ -2300,6 +2667,7 @@
     }
 
     renderPools(pools);
+    renderParallelRoots(state.parallelRoots);
 
     const pet = state.pet || {};
     const validMoods = new Set([
@@ -2309,6 +2677,8 @@
       'working',
       'tool',
       'swarm',
+      'waiting_user',
+      'error_halted',
       'done',
       'high_burn',
       'rest',
@@ -2334,13 +2704,73 @@
     livePetMeta = {
       mood: nextMood,
       activeSubagents: Math.max(0, Number(pet.activeSubagents) || 0),
+      activeSubagentNodes: Array.isArray(pet.activeSubagentNodes) ? pet.activeSubagentNodes : [],
       tokPerSec: Math.max(0, Number(state.live?.tokPerSec ?? pet.tokPerSec) || 0),
       isToolBurst: Boolean(pet.isToolBurst),
     };
 
     applyEffectiveMood();
     syncCuriousPeekState();
+    syncVisualOverlays();
+    updateActionBadge();
     updateHoverHud();
+
+    // F12: Smart Defer — 20-20-20 eye-care & 45m stretch & focus timer fire only at natural breath gaps (P2-9, P2-11)
+    const isNowActive = Boolean(state.live?.isActive);
+    if (pet.restDeferred) {
+      restPendingDeferredAlert = true;
+    }
+    if (pet.eyeCareDeferred) {
+      eyeCarePendingDeferredAlert = true;
+    } else if (
+      hasRenderedOnce &&
+      pet.eyeCareDue &&
+      !isNowActive &&
+      petSettings.restReminderEnabled !== false &&
+      Date.now() - lastEyeCareTipAt > 20 * 60_000
+    ) {
+      eyeCarePendingDeferredAlert = true;
+    }
+    if ((wasLiveAgentActive && !isNowActive) || (!isNowActive && (focusPendingDeferredAlert || restPendingDeferredAlert || eyeCarePendingDeferredAlert))) {
+      flushPendingWellnessNudges();
+    }
+    wasLiveAgentActive = isNowActive;
+
+    // F01: HITL background peek alert (P1-2: soft tool_approval only displays badge, never fires background alert)
+    if (pet.hitl?.active && !pet.hitl.isSoft) {
+      const hitlKey = `${pet.hitl.conversationId || ''}:${pet.hitl.reason || ''}`;
+      if (hitlKey !== lastNotifiedHitlKey) {
+        lastNotifiedHitlKey = hitlKey;
+        if (hasRenderedOnce) {
+          postBridge({ action: 'notifyBackgroundAlert', reason: 'hitl', allowChime: false });
+          if (!popoverOpen && !edgePeekSide) {
+            showSpeechBubble(`? 「${pet.hitl.title || 'Antigravity'}」${pet.hitl.label || '等你拍板'} ✦`, 4200);
+          }
+        }
+      }
+    } else {
+      lastNotifiedHitlKey = '';
+    }
+
+    // F02: Long-task completion / error split (P2-2: seed eventId on cold first frame so reload never replays stale chimes!)
+    if (!hasRenderedOnce) {
+      if (pet.completion?.eventId) {
+        lastNotifiedCompletionId = pet.completion.eventId;
+      }
+    } else if (pet.completion?.eventId && pet.completion.eventId !== lastNotifiedCompletionId) {
+      lastNotifiedCompletionId = pet.completion.eventId;
+      if (pet.completion.isLongTask || pet.completion.outcome === 'error_halted') {
+        postBridge({
+          action: 'notifyBackgroundAlert',
+          reason: pet.completion.outcome || 'done_success',
+          allowChime: true,
+        });
+      }
+      if (pet.completion.outcome === 'error_halted' && !popoverOpen && !edgePeekSide) {
+        showSpeechBubble(`⚠ 后台任务「${pet.completion.title || 'Antigravity'}」异常中断`, 4200);
+        activeSkinCtrl?.impulse?.({ s: -0.08, yv: -45 });
+      }
+    }
 
     if (livePetMeta.isToolBurst && !prevBurst && !isDraggingNative && !edgePeekSide) {
       activeSkinCtrl?.burstParticles?.('stars', 4);
@@ -2865,6 +3295,7 @@
       applyEffectiveMood();
     }
 
+    updateActionBadge();
     resetIdlePeekTimer();
     measureAndReportLayout(true);
     clearTimeout(peekLayoutFollowupTimer);
@@ -3282,12 +3713,66 @@
     applyPrivacyBlurState(petSettings.privacyBlur);
   };
 
+  window.__agySetGhostMode = (enabled) => {
+    petSettings.ghostModeEnabled = Boolean(enabled);
+    document.body.classList.toggle('is-ghost-mode', petSettings.ghostModeEnabled);
+  };
+
+  window.__agyNativeDropHover = (hovering) => {
+    const on = Boolean(hovering);
+    els.petStage.classList.toggle('is-drop-hover', on);
+    if (on) {
+      activeSkinCtrl?.impulse?.({ s: 0.08, yv: -28 });
+    }
+  };
+
+  window.__agyOnDropIngested = (summary, _kind) => {
+    els.petStage.classList.remove('is-drop-hover');
+    activeSkinCtrl?.impulse?.({ s: 0.12, yv: -115 });
+    activeSkinCtrl?.burstParticles?.('stars', 6);
+    if (summary) {
+      showSpeechBubble(`🍱 ${summary}`, 4600);
+    }
+  };
+
+  window.__agyOnClipboardAlert = (kind, secretCount, estTokens) => {
+    if (kind === 'secret' && Number(secretCount) > 0) {
+      clipboardSecretAlert = {
+        count: Number(secretCount),
+        estTokens: Number(estTokens) || 0,
+        expiresAt: Date.now() + 8000,
+      };
+      clearTimeout(clipboardSecretClearTimer);
+      clipboardSecretClearTimer = setTimeout(() => {
+        clipboardSecretAlert = null;
+        updateActionBadge();
+      }, 8100);
+      updateActionBadge();
+      activeSkinCtrl?.impulse?.({ s: 0.06, yv: -24 });
+    } else if (kind === 'long_text' && Number(estTokens) >= 2000 && !popoverOpen && !edgePeekSide) {
+      const kTok = (Number(estTokens) / 1000).toFixed(1);
+      showSpeechBubble(`📋 剪贴板约 ~${kTok}K tokens，长文本建议用 flash 子代理消化`, 3200);
+    }
+  };
+
   window.__agyFeedTreat = () => {
     triggerFeedTreat();
   };
 
   window.__agySetSuspended = (suspended) => {
     const next = Boolean(suspended);
+    document.body.classList.toggle('is-suspended', next);
+    if (next) {
+      clearFocusTickTimer();
+      if (circadianBoundaryTimer) {
+        clearTimeout(circadianBoundaryTimer);
+        circadianBoundaryTimer = null;
+      }
+    } else {
+      syncFocusTimerUi();
+      syncVisualOverlays();
+      scheduleNextCircadianBoundary();
+    }
     if (window.__agyIsSuspended === next) return;
     window.__agyIsSuspended = next;
     document.body.classList.toggle('is-suspended', next);

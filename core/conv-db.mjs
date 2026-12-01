@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
+import { classifyDecodeTpsSample } from "./decode-tps.mjs";
 import { resolveModelInfo } from "./model-catalog.mjs";
 
 const DEFAULT_ANTIGRAVITY_DIR = path.join(os.homedir(), ".gemini", "antigravity");
@@ -420,6 +421,10 @@ function createEmptyAccumulator() {
     ttftCalls: 0,
     streamBlocks: 0,
     streamOutputTokens: 0,
+    tpsCleanOut: 0,
+    tpsCleanStream: 0,
+    tpsFallbackOut: 0,
+    tpsFallbackStream: 0,
     rawCalls: [],
     userTurns: 0,
     plannerSteps: 0,
@@ -490,7 +495,20 @@ function appendGmRows(acc, gmRows) {
     if (streaming !== null && streaming > 0) {
       acc.streamingSec += streaming;
       acc.streamBlocks += 1;
-      if (outputTokens > 0) acc.streamOutputTokens += outputTokens;
+      if (outputTokens > 0) {
+        acc.streamOutputTokens += outputTokens;
+        const sample = classifyDecodeTpsSample(outputTokens, streaming);
+        if (sample) {
+          if (sample.isPrimary) {
+            acc.tpsCleanOut += sample.outputTokens;
+            acc.tpsCleanStream += sample.streamingSec;
+          }
+          if (sample.isFallback) {
+            acc.tpsFallbackOut += sample.outputTokens;
+            acc.tpsFallbackStream += sample.streamingSec;
+          }
+        }
+      }
     }
 
     if (totalTokens > 0) {
@@ -629,9 +647,11 @@ function finalizeAccumulator(acc, fallbackMtimeMs) {
   const toolTimeSec = sumMergedIntervals(acc.toolIntervalsSec);
   const activeTimeSec = acc.ttftSec + acc.streamingSec + toolTimeSec;
   const decodeTps =
-    acc.streamingSec > 0 && acc.streamOutputTokens > 0
-      ? Number((acc.streamOutputTokens / acc.streamingSec).toFixed(1))
-      : 0;
+    acc.tpsCleanStream > 0 && acc.tpsCleanOut > 0
+      ? Number((acc.tpsCleanOut / acc.tpsCleanStream).toFixed(1))
+      : acc.tpsFallbackStream > 0 && acc.tpsFallbackOut > 0
+        ? Number((acc.tpsFallbackOut / acc.tpsFallbackStream).toFixed(1))
+        : 0;
 
   const hasExplicitLimit = acc.explicitLimitTokens !== null && acc.explicitLimitTokens > 0;
   const limitTokens = hasExplicitLimit

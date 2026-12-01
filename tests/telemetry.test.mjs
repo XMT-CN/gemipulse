@@ -37,12 +37,25 @@ import {
   computeMultiModelLoess,
 } from "../core/loess.mjs";
 import { getPoolById, listPools, resolveModelInfo } from "../core/model-catalog.mjs";
+import { computeAchievements } from "../core/achievements.mjs";
+import {
+  estimateTextTokens,
+  ingestDroppedItems,
+  scanAndRedactSecrets,
+} from "../core/dropzone.mjs";
+import {
+  getCachedWeatherState,
+  mapWeatherCodeToCondition,
+  resetWeatherCacheForTests,
+} from "../core/weather.mjs";
 import {
   DEFAULT_PET_SETTINGS,
+  ROAM_SCOPES,
   deleteUserPetPack,
   getPetAsset,
   listPets,
   loadPetSettings,
+  parseEsheepXml,
   savePetSettings,
   uploadPetPack,
 } from "../core/pet-store.mjs";
@@ -90,16 +103,20 @@ import {
   rollForwardFiveHourWindow,
   tryApplyPassiveGemini5hAnchor,
 } from "../core/quota.mjs";
-import { startServer } from "../core/server.mjs";
+import { startServer, stateSignature } from "../core/server.mjs";
 import {
+  DECODE_TPS_FALLBACK_GATE,
+  DECODE_TPS_PRIMARY_GATE,
   buildDoctorInfo,
   buildExportReportPayload,
   buildUsageChartSeries,
   classifyHeatmapLevel,
   clearTelemetryCache,
   computeAnalytics,
+  computeCleanAggregateDecodeTps,
   computeHeatmapScale,
   computePetState,
+  computeValidDecodeTps,
   extractEffortTier,
   flushTelemetryParseCache,
   formatDisplayTime,
@@ -1884,10 +1901,11 @@ test("v3.1: desktopPetEnabled toggle, planTier estimatedRemainingPct, batch cali
     // computePetState pill exposes estimatedFiveHourRemainingPct & estimatedWeeklyRemainingPct
     const emptySnapshot = loadTelemetrySnapshot({
       antigravityDir: fx.antigravityDir,
+      configDir: fx.configDir,
       timeZone: "Asia/Shanghai",
       nowMs,
     });
-    const petStatePro = computePetState(emptySnapshot, proPools, { nowMs });
+    const petStatePro = computePetState(emptySnapshot, proPools, { configDir: fx.configDir, nowMs });
     assert.equal(petStatePro.pill.sourceMode, "usage");
     assert.equal(petStatePro.pill.fiveHourRemainingPct, null);
     assert.equal(petStatePro.pill.weeklyRemainingPct, null);
@@ -2806,13 +2824,13 @@ test("v3.2: quota burn-rate forecast, all 8 rich pet moods, atomic pet settings,
       });
     }
     writeTranscript(fxRest.brainDir, restId, focusRecords);
-    const restSnap = loadTelemetrySnapshot({ antigravityDir: fxRest.antigravityDir, nowMs });
-    const restState = computePetState(restSnap, [], { nowMs });
+    const restSnap = loadTelemetrySnapshot({ antigravityDir: fxRest.antigravityDir, configDir: fxRest.configDir, nowMs });
+    const restState = computePetState(restSnap, [], { configDir: fxRest.configDir, nowMs });
     assert.ok(restState.pet.continuousActiveMinutes >= 45);
     assert.equal(restState.pet.mood, "rest");
 
     // 25m later with no new turns -> 'sleep'
-    const sleepState = computePetState(restSnap, [], { nowMs: nowMs + 25 * 60_000 });
+    const sleepState = computePetState(restSnap, [], { configDir: fxRest.configDir, nowMs: nowMs + 25 * 60_000 });
     assert.equal(sleepState.pet.mood, "sleep");
 
     // High-burn state between turns (3m after turn, <20% 5h remaining + active burn)
@@ -7719,7 +7737,7 @@ test("full-stack cache hit rate telemetry, LOESS cacheHitVsContext [0, 100] boun
     assert.ok(Math.abs(allRes.projectRankings[0].cacheHitRate - 23000 / 38000) < 1e-6);
 
     // Pet state instant vs today cumulative
-    const petState = computePetState(snap, {
+    const petState = computePetState(snap, [], {
       antigravityDir: fx.antigravityDir,
       configDir: fx.configDir,
       nowMs,
@@ -7768,5 +7786,1232 @@ test("full-stack cache hit rate telemetry, LOESS cacheHitVsContext [0, 100] boun
     assert.equal(/\bnormPct\s*\(/.test(modalAppSrc), false, "Ambiguous normPct() must not exist in modal-app.js");
   } finally {
     fx.cleanup();
+  }
+});
+
+
+test("v3.4 Feature Suite (F01-F03, F05, F07, F12, F18): HITL, long-task split, colored swarm, compact 160K, TTFT stall & parallel roots", () => {
+  clearTelemetryCache();
+  const fx = createTempFixture();
+  try {
+    const nowMs = Date.parse("2026-11-30T12:00:00Z");
+    const rootHitl = "f1000000-0000-4000-8000-000000000001";
+    const rootDone = "f2000000-0000-4000-8000-000000000002";
+    const rootErr = "f3000000-0000-4000-8000-000000000003";
+    const subFlash = "f4000000-0000-4000-8000-000000000004";
+    const subOpus = "f5000000-0000-4000-8000-000000000005";
+
+    // 1. HITL ask_question + compact >= 160K on heavy model + parallelRoots ordering
+    createSummariesDb(fx.dbPath, [
+      {
+        conversation_id: rootHitl,
+        title: "Plan Approval Session",
+        status: "CASCADE_RUN_STATUS_RUNNING",
+        last_modified_time: new Date(nowMs - 5_000).toISOString(),
+      },
+      {
+        conversation_id: rootDone,
+        title: "Completed Background Goal",
+        status: "CASCADE_RUN_STATUS_IDLE",
+        last_modified_time: new Date(nowMs - 15_000).toISOString(),
+      },
+      {
+        conversation_id: rootErr,
+        title: "Killed Task",
+        status: "CASCADE_RUN_STATUS_IDLE",
+        killed: 1,
+        last_modified_time: new Date(nowMs - 18_000).toISOString(),
+      },
+    ]);
+    writeTranscript(fx.brainDir, rootHitl, [
+      {
+        step_index: 0,
+        type: "USER_INPUT",
+        created_at: new Date(nowMs - 65_000).toISOString(),
+        content: "Design desktop pet roadmap",
+      },
+      {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        created_at: new Date(nowMs - 5_000).toISOString(),
+        model: "gemini-4-carbon-high",
+        input_tokens: 10_000,
+        cache_read_tokens: 165_000,
+        output_tokens: 500,
+        tool_calls: [{ name: "ask_question", args: { questions: "[]" } }],
+      },
+    ]);
+    writeTranscript(fx.brainDir, rootDone, [
+      {
+        step_index: 0,
+        type: "USER_INPUT",
+        created_at: new Date(nowMs - 70_000).toISOString(),
+        content: "Run migration audit",
+      },
+      {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        created_at: new Date(nowMs - 15_000).toISOString(),
+        model: "gemini-3.8-flash",
+        input_tokens: 2000,
+        output_tokens: 300,
+        content: "All checks passed",
+      },
+    ]);
+    writeTranscript(fx.brainDir, rootErr, [
+      {
+        step_index: 0,
+        type: "PLANNER_RESPONSE",
+        created_at: new Date(nowMs - 18_000).toISOString(),
+        model: "gemini-3.8-flash",
+        input_tokens: 1000,
+        output_tokens: 50,
+        status: "ERROR",
+      },
+    ]);
+
+    const snap1 = loadTelemetrySnapshot({
+      antigravityDir: fx.antigravityDir,
+      dbPath: fx.dbPath,
+      brainDir: fx.brainDir,
+      configDir: fx.configDir,
+      nowMs,
+      timeZone: "Asia/Shanghai",
+    });
+    const st1 = computePetState(snap1, [], { configDir: fx.configDir, nowMs, timeZone: "Asia/Shanghai", noNetwork: true });
+    assert.equal(st1.pet.mood, "waiting_user");
+    assert.equal(st1.pet.hitl.active, true);
+    assert.equal(st1.pet.hitl.reason, "question");
+    assert.equal(st1.pet.compact.recommended, true);
+    assert.equal(st1.pet.compact.reason, "heavy_160k");
+    assert.equal(st1.parallelRoots.length, 3);
+    assert.equal(st1.parallelRoots[0].conversationId, rootHitl);
+    assert.equal(st1.parallelRoots[0].status, "waiting");
+
+    // 2. Colored Swarm Subagent Nodes (F03) + long-task completion split (F02) + error_halted
+    clearTelemetryCache();
+    fs.rmSync(fx.dbPath, { force: true });
+    createSummariesDb(fx.dbPath, [
+      {
+        conversation_id: rootDone,
+        title: "Swarm Lead",
+        status: "CASCADE_RUN_STATUS_RUNNING",
+        last_modified_time: new Date(nowMs - 3_000).toISOString(),
+      },
+      {
+        conversation_id: subFlash,
+        parent_conversation_id: rootDone,
+        title: "Flash Researcher",
+        nesting_depth: 1,
+        status: "CASCADE_RUN_STATUS_RUNNING",
+        last_modified_time: new Date(nowMs - 4_000).toISOString(),
+      },
+      {
+        conversation_id: subOpus,
+        parent_conversation_id: rootDone,
+        title: "Opus Reviewer",
+        nesting_depth: 1,
+        status: "CASCADE_RUN_STATUS_RUNNING",
+        last_modified_time: new Date(nowMs - 6_000).toISOString(),
+      },
+    ]);
+    writeTranscript(fx.brainDir, subFlash, [
+      {
+        step_index: 0,
+        type: "PLANNER_RESPONSE",
+        created_at: new Date(nowMs - 14_000).toISOString(),
+        model: "gemini-3.8-flash",
+        input_tokens: 500,
+        output_tokens: 100,
+      },
+    ]);
+    writeTranscript(fx.brainDir, subOpus, [
+      {
+        step_index: 0,
+        type: "PLANNER_RESPONSE",
+        created_at: new Date(nowMs - 20_000).toISOString(),
+        model: "claude-opus-5-5",
+        input_tokens: 800,
+        output_tokens: 200,
+      },
+    ]);
+    const snap2 = loadTelemetrySnapshot({
+      antigravityDir: fx.antigravityDir,
+      dbPath: fx.dbPath,
+      brainDir: fx.brainDir,
+      configDir: fx.configDir,
+      nowMs,
+      timeZone: "Asia/Shanghai",
+    });
+    const st2 = computePetState(snap2, [], { configDir: fx.configDir, nowMs, timeZone: "Asia/Shanghai", noNetwork: true });
+    assert.equal(st2.pet.mood, "swarm");
+    assert.equal(st2.pet.activeSubagentNodes.length, 2);
+    const flashNode = st2.pet.activeSubagentNodes.find((n) => n.id === subFlash);
+    const opusNode = st2.pet.activeSubagentNodes.find((n) => n.id === subOpus);
+    assert.equal(flashNode.color, "#38bdf8");
+    assert.equal(opusNode.color, "#f59e0b");
+
+    // 3. Killed error_halted split & TTFT stall detection (F02, F07)
+    clearTelemetryCache();
+    fs.rmSync(fx.dbPath, { force: true });
+    fs.rmSync(path.join(fx.brainDir, rootHitl), { recursive: true, force: true });
+    createSummariesDb(fx.dbPath, [
+      {
+        conversation_id: rootErr,
+        title: "Killed Job",
+        status: "CASCADE_RUN_STATUS_IDLE",
+        killed: 1,
+        last_modified_time: new Date(nowMs - 8_000).toISOString(),
+      },
+    ]);
+    writeTranscript(fx.brainDir, rootErr, [
+      {
+        step_index: 0,
+        type: "PLANNER_RESPONSE",
+        created_at: new Date(nowMs - 8_000).toISOString(),
+        model: "gemini-4-neon-xhigh",
+        input_tokens: 1000,
+        output_tokens: 20,
+        status: "ERROR",
+      },
+    ]);
+    const snap3 = loadTelemetrySnapshot({
+      antigravityDir: fx.antigravityDir,
+      dbPath: fx.dbPath,
+      brainDir: fx.brainDir,
+      configDir: fx.configDir,
+      nowMs,
+      timeZone: "Asia/Shanghai",
+    });
+    const st3 = computePetState(snap3, [], { configDir: fx.configDir, nowMs, timeZone: "Asia/Shanghai", noNetwork: true });
+    assert.equal(st3.pet.mood, "error_halted");
+    assert.equal(st3.pet.completion.outcome, "error_halted");
+    assert.equal(st3.pet.completion.isLongTask, true);
+
+    // TTFT stall: thinking for 26s (> default 17s threshold)
+    clearTelemetryCache();
+    fs.rmSync(fx.dbPath, { force: true });
+    createSummariesDb(fx.dbPath, [
+      {
+        conversation_id: rootDone,
+        title: "Slow Gateway",
+        status: "CASCADE_RUN_STATUS_RUNNING",
+        last_modified_time: new Date(nowMs - 26_000).toISOString(),
+      },
+    ]);
+    writeTranscript(fx.brainDir, rootDone, [
+      {
+        step_index: 0,
+        type: "USER_INPUT",
+        created_at: new Date(nowMs - 26_000).toISOString(),
+        content: "Long prompt",
+      },
+    ]);
+    const snap4 = loadTelemetrySnapshot({
+      antigravityDir: fx.antigravityDir,
+      dbPath: fx.dbPath,
+      brainDir: fx.brainDir,
+      configDir: fx.configDir,
+      nowMs,
+      timeZone: "Asia/Shanghai",
+    });
+    const st4 = computePetState(snap4, [], { configDir: fx.configDir, nowMs, timeZone: "Asia/Shanghai", noNetwork: true });
+    assert.equal(st4.pet.mood, "thinking");
+    assert.equal(st4.pet.ttftStall.stalled, true);
+    assert.ok(st4.pet.ttftStall.waitSec >= 25);
+  } finally {
+    fx.cleanup();
+    clearTelemetryCache();
+  }
+});
+
+test("v3.4 Feature Suite (F06, F08): dropzone text/secret/path-safety & HTTP /api/dropzone/ingest + /api/achievements", async () => {
+  const fx = createTempFixture();
+  try {
+    // 1. Token estimation & secret redaction
+    assert.ok(estimateTextTokens("你好世界 Hello World") >= 4);
+    const leaked = "API=AIzaSyDummyKey1234567890123456789012345 and sk-proj-abcdef1234567890abcdef123456";
+    const scanned = scanAndRedactSecrets(leaked);
+    assert.equal(scanned.count, 2);
+    assert.ok(!scanned.redacted.includes("AIzaSy"));
+    assert.ok(!scanned.redacted.includes("sk-proj-"));
+    assert.ok(scanned.redacted.includes("<REDACTED_SECRET>"));
+
+    // 2. Large text file drop generates flash delegation prompt
+    const bigLog = path.join(fx.root, "server-trace.log");
+    fs.writeFileSync(bigLog, "INFO line of log output for debugging\n".repeat(900), "utf8");
+    const dropTextRes = await ingestDroppedItems({ files: [bigLog] }, { configDir: fx.configDir });
+    assert.equal(dropTextRes.ok, true);
+    assert.equal(dropTextRes.kind, "text_file");
+    assert.equal(dropTextRes.isLargeFile, true);
+    assert.match(dropTextRes.clipboardText, /flash/);
+
+    // 3. Raw secret text drop auto-redacts
+    const rawDrop = await ingestDroppedItems({ text: leaked }, { configDir: fx.configDir });
+    assert.equal(rawDrop.ok, true);
+    assert.equal(rawDrop.secretCount, 2);
+    assert.ok(!rawDrop.clipboardText.includes("AIzaSy"));
+
+    // 4. Rejects blocked system paths
+    await assert.rejects(
+      () => ingestDroppedItems({ files: ["/etc/hosts"] }, { configDir: fx.configDir }),
+      (err) => err?.statusCode === 403
+    );
+
+    // 5. HTTP routes /api/dropzone/ingest & /api/achievements work end-to-end
+    const srv = await startServer({
+      port: 0,
+      host: "127.0.0.1",
+      antigravityDir: fx.antigravityDir,
+      dbPath: fx.dbPath,
+      brainDir: fx.brainDir,
+      configDir: fx.configDir,
+      uiDir: path.join(PROJECT_ROOT, "ui"),
+      petsDir: path.join(PROJECT_ROOT, "pets"),
+    });
+    try {
+      const achRes = await fetch(`http://127.0.0.1:${srv.port}/api/achievements`);
+      assert.equal(achRes.status, 200);
+      const achJson = await achRes.json();
+      assert.equal(achJson.ok, true);
+      assert.ok(achJson.achievements.level >= 1);
+      assert.equal(achJson.achievements.props.length, 4);
+
+      const dzRes = await fetch(`http://127.0.0.1:${srv.port}/api/dropzone/ingest`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: "hello dropzone test" }),
+      });
+      assert.equal(dzRes.status, 200);
+      const dzJson = await dzRes.json();
+      assert.equal(dzJson.ok, true);
+      assert.equal(dzJson.kind, "text");
+    } finally {
+      await srv.close();
+    }
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test("v3.4 Feature Suite (F09, F14, F15, F16, F19): Notch, eSheep XML, Achievements XP, Weather offline guard & Edge-Peek Prop Adaptation", () => {
+  const fx = createTempFixture();
+  try {
+    // 1. Settings defaults & normalization (F02 silent default, F09 notch, F15 equippedProps cap, F19 ghostMode)
+    assert.ok(ROAM_SCOPES.includes("notch"));
+    assert.equal(DEFAULT_PET_SETTINGS.completionChimeEnabled, false);
+    assert.equal(DEFAULT_PET_SETTINGS.weatherSyncEnabled, false);
+    const saved = savePetSettings(
+      {
+        roamScope: "notch",
+        completionChimeEnabled: true,
+        ghostModeEnabled: true,
+        equippedProps: ["cache_halo", "swarm_crown", "night_coffee", "invalid_id"],
+      },
+      fx.configDir
+    );
+    assert.equal(saved.roamScope, "notch");
+    assert.equal(saved.completionChimeEnabled, true);
+    assert.equal(saved.ghostModeEnabled, true);
+    assert.deepEqual(saved.equippedProps, ["cache_halo", "swarm_crown"]);
+
+    // 2. Removed Codex pet compatibility: graceful fallback & upload rejection
+    const fallbackSaved = savePetSettings({ activePetId: "codex-wing-zero" }, fx.configDir);
+    assert.equal(fallbackSaved.activePetId, DEFAULT_PET_SETTINGS.activePetId);
+    const tinyPng = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+      "base64"
+    );
+    assert.throws(
+      () =>
+        uploadPetPack(
+          { type: "codex-v2", name: "Legacy Codex", assets: { sheet: `data:image/png;base64,${tinyPng.toString("base64")}` } },
+          { petsDir: path.join(PROJECT_ROOT, "pets"), configDir: fx.configDir }
+        ),
+      (err) => err?.statusCode === 400
+    );
+    const listedPets = listPets({
+      petsDir: path.join(PROJECT_ROOT, "pets"),
+      configDir: fx.configDir,
+    });
+    assert.equal(listedPets.some((p) => p.source === "codex" || p.id.startsWith("codex-")), false);
+
+    // 3. eSheep animations.xml parser & upload conversion (F14)
+    const sampleXml = `
+      <animations>
+        <header><title>Classic Sheep</title><author>eSheep</author><info>Retro sheep</info></header>
+        <image><tilesx>4</tilesx><tilesy>2</tilesy><png>${tinyPng.toString("base64")}</png></image>
+        <animation name="walk"><sequence><frame>0</frame><frame>1</frame><frame>2</frame></sequence></animation>
+        <animation name="sleep"><sequence><frame>4</frame><frame>5</frame></sequence></animation>
+      </animations>
+    `;
+    const parsedXml = parseEsheepXml(sampleXml);
+    assert.equal(parsedXml.title, "Classic Sheep");
+    assert.equal(parsedXml.cols, 4);
+    assert.deepEqual(parsedXml.frameSequences.walk, [0, 1, 2]);
+    const uploadedEsheep = uploadPetPack(
+      { type: "esheep", animationsXml: sampleXml },
+      { petsDir: path.join(PROJECT_ROOT, "pets"), configDir: fx.configDir }
+    );
+    assert.equal(uploadedEsheep.pet.type, "spritesheet");
+    assert.equal(uploadedEsheep.pet.name, "Classic Sheep");
+    assert.deepEqual(uploadedEsheep.pet.spritesheet.frameSequences.sleep, [4, 5]);
+
+    // 4. Achievements monotonic XP & unlocks (F15)
+    const ach = computeAchievements(
+      {
+        allTurns: Array.from({ length: 25 }, (_, i) => ({
+          totalTokens: 2_500_000,
+          outputTokens: 20_000,
+          inputTokens: 200_000,
+          cacheReadTokens: 2_280_000,
+          cacheSavedUsd: 3.0,
+          createdAtMs: Date.parse("2026-11-30T16:10:00Z") + i * 1000, // 00:10 Asia/Shanghai
+          localDate: "2026-12-01",
+        })),
+        conversations: new Map(
+          Array.from({ length: 6 }, (_, i) => [`sub-${i}`, { isSubagent: true }])
+        ),
+      },
+      { timeZone: "Asia/Shanghai" }
+    );
+    assert.ok(ach.level >= 2);
+    assert.ok(ach.unlockedPropIds.includes("cache_halo"));
+    assert.ok(ach.unlockedPropIds.includes("swarm_crown"));
+    assert.ok(ach.unlockedPropIds.includes("night_coffee"));
+    assert.ok(ach.unlockedPropIds.includes("compact_star"));
+
+    // 5. Weather strictly zero-network when disabled (F16)
+    resetWeatherCacheForTests();
+    let fetchCalls = 0;
+    const wOff = getCachedWeatherState({
+      enabled: false,
+      configDir: fx.configDir,
+      fetcher: () => { fetchCalls += 1; return Promise.resolve({ ok: false }); },
+    });
+    assert.equal(wOff.enabled, false);
+    assert.equal(wOff.condition, "none");
+    assert.equal(fetchCalls, 0);
+    assert.equal(mapWeatherCodeToCondition(296, "Light rain"), "rain");
+    assert.equal(mapWeatherCodeToCondition(338, "Heavy snow"), "snow");
+    assert.equal(mapWeatherCodeToCondition(200, "Thundery outbreaks"), "storm");
+    assert.equal(mapWeatherCodeToCondition(113, "Sunny"), "clear");
+
+    // 6. Swift & UI integration guards
+    const swiftSrc = fs.readFileSync(path.join(PROJECT_ROOT, "macos", "GemiPulseOverlay.swift"), "utf8");
+    assert.ok(swiftSrc.includes("enablePetDropzone"));
+    assert.ok(swiftSrc.includes("auxiliaryTopRightArea"));
+    assert.ok(swiftSrc.includes("ghostModeEnabled"));
+    assert.ok(swiftSrc.includes("completionChimeEnabled"));
+    assert.ok(swiftSrc.includes("handleRedactClipboardSecrets"));
+    assert.ok(swiftSrc.includes("activateAntigravityHostApp"));
+    assert.ok(swiftSrc.includes("shouldGravityBounce"), "Drag release should trigger gravity bounce physics");
+    assert.equal(swiftSrc.includes('if roamScope == "fullscreen" || roamScope == "notch"'), false, "Fullscreen drag release must not bypass gravity border bounce");
+    const petHtmlSrc = fs.readFileSync(path.join(PROJECT_ROOT, "ui", "pet.html"), "utf8");
+    assert.equal(/\btitle\s*=/.test(petHtmlSrc), false, "pet.html must keep 0 native title attributes");
+    const petCssSrc = fs.readFileSync(path.join(PROJECT_ROOT, "ui", "pet.css"), "utf8");
+    assert.ok(petCssSrc.includes('has-dedicated-bottom-peek[data-peek-side="bottom"] .prop-swarm-crown'));
+    assert.ok(petCssSrc.includes('has-dedicated-top-peek[data-peek-side="top"] .prop-swarm-crown'));
+    assert.ok(petCssSrc.includes('rotate(175deg)'));
+    assert.ok(petCssSrc.includes('data-peek-side="right"] .pet-stage:not(.is-fallback-peek) .prop-swarm-crown'));
+    assert.ok(petCssSrc.includes('data-peek-side="left"] .pet-stage:not(.is-fallback-peek) .prop-swarm-crown'));
+    assert.ok(petCssSrc.includes('body.is-edge-peeking[data-peek-side="top"] .pet-speech-bubble'));
+    assert.ok(petCssSrc.includes('body.is-top-pull .pet-speech-bubble'));
+    assert.ok(petCssSrc.includes('body.is-edge-peeking[data-peek-side="top"] .pet-action-badge'));
+  } finally {
+    fx.cleanup();
+    resetWeatherCacheForTests();
+  }
+});
+
+test("v3.4 Opus 5.5 Review Regression Suite (P0-1, P1-1..P1-10, P2-1..P2-11)", async () => {
+  clearTelemetryCache();
+  resetWeatherCacheForTests();
+  const fx = createTempFixture();
+  try {
+    const nowMs = Date.parse("2026-11-30T12:00:00Z");
+
+    // 1. P0-1: stateSignature must be byte-identical across idle ticks (+3s) with parallelRoots, hitl & activeSubagentNodes
+    const idleRoot = "a0000000-0000-4000-8000-000000000001";
+    createSummariesDb(fx.dbPath, [
+      {
+        conversation_id: idleRoot,
+        title: "Idle Session",
+        status: "CASCADE_RUN_STATUS_IDLE",
+        last_modified_time: new Date(nowMs - 45_000).toISOString(),
+      },
+    ]);
+    writeTranscript(fx.brainDir, idleRoot, [
+      {
+        step_index: 0,
+        type: "USER_INPUT",
+        created_at: new Date(nowMs - 90_000).toISOString(),
+        content: "hello",
+      },
+      {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        created_at: new Date(nowMs - 45_000).toISOString(),
+        model: "gemini-3.8-flash",
+        input_tokens: 1000,
+        output_tokens: 200,
+      },
+    ]);
+    const snapIdleA = loadTelemetrySnapshot({
+      antigravityDir: fx.antigravityDir,
+      dbPath: fx.dbPath,
+      brainDir: fx.brainDir,
+      configDir: fx.configDir,
+      nowMs,
+      timeZone: "Asia/Shanghai",
+    });
+    const stIdleA = computePetState(snapIdleA, [], { configDir: fx.configDir, nowMs, timeZone: "Asia/Shanghai", noNetwork: true });
+    const snapIdleB = loadTelemetrySnapshot({
+      antigravityDir: fx.antigravityDir,
+      dbPath: fx.dbPath,
+      brainDir: fx.brainDir,
+      configDir: fx.configDir,
+      nowMs: nowMs + 3000,
+      timeZone: "Asia/Shanghai",
+    });
+    const stIdleB = computePetState(snapIdleB, [], { configDir: fx.configDir, nowMs: nowMs + 3000, timeZone: "Asia/Shanghai", noNetwork: true });
+    assert.equal(
+      stateSignature(stIdleA),
+      stateSignature(stIdleB),
+      "P0-1: stateSignature must not churn on idle ticks when updatedAgoSec/waitSec advance"
+    );
+
+    // 2. P1-1: Answered ask_question & historical RequestFeedback: true must NOT stick waiting_user or swallow done
+    clearTelemetryCache();
+    fs.rmSync(fx.dbPath, { force: true });
+    const answeredId = "a1000000-0000-4000-8000-000000000001";
+    createSummariesDb(fx.dbPath, [
+      {
+        conversation_id: answeredId,
+        title: "Answered Question & Approved Plan",
+        status: "CASCADE_RUN_STATUS_IDLE",
+        last_modified_time: new Date(nowMs - 5_000).toISOString(),
+      },
+    ]);
+    writeTranscript(fx.brainDir, answeredId, [
+      {
+        step_index: 0,
+        type: "PLANNER_RESPONSE",
+        created_at: new Date(nowMs - 60_000).toISOString(),
+        model: "gemini-4-carbon-high",
+        input_tokens: 2000,
+        output_tokens: 200,
+        tool_calls: [
+          { name: "ask_question", args: { questions: "[]" } },
+          { name: "write_file", args: { ArtifactMetadata: { RequestFeedback: true } } },
+        ],
+      },
+      {
+        step_index: 1,
+        type: "GENERIC",
+        created_at: new Date(nowMs - 40_000).toISOString(),
+        content: "User approved plan and answered question",
+      },
+      {
+        step_index: 2,
+        type: "PLANNER_RESPONSE",
+        created_at: new Date(nowMs - 5_000).toISOString(),
+        model: "gemini-4-carbon-high",
+        input_tokens: 2500,
+        output_tokens: 300,
+        content: "Implementation finished.",
+      },
+    ]);
+    const snapAnswered = loadTelemetrySnapshot({
+      antigravityDir: fx.antigravityDir,
+      dbPath: fx.dbPath,
+      brainDir: fx.brainDir,
+      configDir: fx.configDir,
+      nowMs,
+      timeZone: "Asia/Shanghai",
+    });
+    const stAnswered = computePetState(snapAnswered, [], { configDir: fx.configDir, nowMs, timeZone: "Asia/Shanghai", noNetwork: true });
+    assert.equal(stAnswered.pet.hitl.active, false, "P1-1: answered ask_question/plan_review must clear HITL");
+    assert.notEqual(stAnswered.pet.mood, "waiting_user", "P1-1: completed session must not remain stuck in waiting_user");
+
+    // 3. P1-2: Auto-run run_command at 12s must stay mood=tool (not waiting_user); stalled >=20s emits soft hint without overriding mood
+    clearTelemetryCache();
+    fs.rmSync(fx.dbPath, { force: true });
+    const toolRunId = "a2000000-0000-4000-8000-000000000001";
+    createSummariesDb(fx.dbPath, [
+      {
+        conversation_id: toolRunId,
+        title: "Running Shell Command",
+        status: "CASCADE_RUN_STATUS_RUNNING",
+        last_modified_time: new Date(nowMs - 12_000).toISOString(),
+      },
+    ]);
+    writeTranscript(fx.brainDir, toolRunId, [
+      {
+        step_index: 0,
+        type: "PLANNER_RESPONSE",
+        created_at: new Date(nowMs - 12_000).toISOString(),
+        model: "gemini-4-carbon-high",
+        input_tokens: 1500,
+        output_tokens: 120,
+        tool_calls: [{ name: "run_command", args: { CommandLine: "npm test" } }],
+      },
+    ]);
+    // Ensure transcript mtime aligns with 12s ago so flush age is 12s
+    const toolTranscriptPath = path.join(fx.brainDir, toolRunId, ".system_generated", "logs", "transcript.jsonl");
+    const t12 = new Date(nowMs - 12_000);
+    fs.utimesSync(toolTranscriptPath, t12, t12);
+    const snapTool12 = loadTelemetrySnapshot({
+      antigravityDir: fx.antigravityDir,
+      dbPath: fx.dbPath,
+      brainDir: fx.brainDir,
+      configDir: fx.configDir,
+      nowMs,
+      timeZone: "Asia/Shanghai",
+    });
+    const stTool12 = computePetState(snapTool12, [], { configDir: fx.configDir, nowMs, timeZone: "Asia/Shanghai", noNetwork: true });
+    assert.equal(stTool12.pet.mood, "tool", "P1-2: 12s running shell command must remain mood=tool");
+    assert.equal(stTool12.pet.hitl.active, false, "P1-2: 12s running shell command must not false-trigger tool_approval");
+
+    // Advance transcript mtime & created_at to 25s ago -> soft tool_approval hint without hijacking mood
+    clearTelemetryCache();
+    fs.rmSync(fx.dbPath, { force: true });
+    createSummariesDb(fx.dbPath, [
+      {
+        conversation_id: toolRunId,
+        title: "Stalled Approval Command",
+        status: "CASCADE_RUN_STATUS_RUNNING",
+        last_modified_time: new Date(nowMs - 25_000).toISOString(),
+      },
+    ]);
+    writeTranscript(fx.brainDir, toolRunId, [
+      {
+        step_index: 0,
+        type: "PLANNER_RESPONSE",
+        created_at: new Date(nowMs - 25_000).toISOString(),
+        model: "gemini-4-carbon-high",
+        input_tokens: 1500,
+        output_tokens: 120,
+        tool_calls: [{ name: "run_command", args: { CommandLine: "npm test" } }],
+      },
+    ]);
+    const t25 = new Date(nowMs - 25_000);
+    fs.utimesSync(toolTranscriptPath, t25, t25);
+    const snapTool25 = loadTelemetrySnapshot({
+      antigravityDir: fx.antigravityDir,
+      dbPath: fx.dbPath,
+      brainDir: fx.brainDir,
+      configDir: fx.configDir,
+      nowMs,
+      timeZone: "Asia/Shanghai",
+    });
+    const stTool25 = computePetState(snapTool25, [], { configDir: fx.configDir, nowMs, timeZone: "Asia/Shanghai", noNetwork: true });
+    assert.equal(stTool25.pet.mood, "tool", "P1-2: soft tool_approval must not hijack tool mood into waiting_user");
+    assert.equal(stTool25.pet.hitl.active, true);
+    assert.equal(stTool25.pet.hitl.reason, "tool_approval");
+    assert.equal(stTool25.pet.hitl.isSoft, true);
+
+    // 4. P1-3: GENERIC step started 40s ago with Completed At 3s ago must NOT false-trigger ttftStall
+    clearTelemetryCache();
+    fs.rmSync(fx.dbPath, { force: true });
+    const genericDoneId = "a3000000-0000-4000-8000-000000000001";
+    createSummariesDb(fx.dbPath, [
+      {
+        conversation_id: genericDoneId,
+        title: "Long Tool Just Completed",
+        status: "CASCADE_RUN_STATUS_RUNNING",
+        last_modified_time: new Date(nowMs - 3_000).toISOString(),
+      },
+    ]);
+    const completedAtIso = new Date(nowMs - 3_000).toISOString();
+    writeTranscript(fx.brainDir, genericDoneId, [
+      {
+        step_index: 0,
+        type: "GENERIC",
+        created_at: new Date(nowMs - 40_000).toISOString(),
+        content: `Created At: ${new Date(nowMs - 40_000).toISOString()}\nCompleted At: ${completedAtIso}\nOK`,
+      },
+    ]);
+    const snapGeneric = loadTelemetrySnapshot({
+      antigravityDir: fx.antigravityDir,
+      dbPath: fx.dbPath,
+      brainDir: fx.brainDir,
+      configDir: fx.configDir,
+      nowMs,
+      timeZone: "Asia/Shanghai",
+    });
+    const stGeneric = computePetState(snapGeneric, [], { configDir: fx.configDir, nowMs, timeZone: "Asia/Shanghai", noNetwork: true });
+    assert.equal(stGeneric.pet.ttftStall.stalled, false, "P1-3: step with Completed At 3s ago must not trigger ttftStall");
+
+    // 5. P2-10: User-cancelled session (CANCEL status, not killed) must NOT be misclassified as error_halted
+    clearTelemetryCache();
+    fs.rmSync(fx.dbPath, { force: true });
+    const cancelId = "a4000000-0000-4000-8000-000000000001";
+    createSummariesDb(fx.dbPath, [
+      {
+        conversation_id: cancelId,
+        title: "User Cancelled Turn",
+        status: "CASCADE_RUN_STATUS_IDLE",
+        killed: 0,
+        last_modified_time: new Date(nowMs - 8_000).toISOString(),
+      },
+    ]);
+    writeTranscript(fx.brainDir, cancelId, [
+      {
+        step_index: 0,
+        type: "PLANNER_RESPONSE",
+        created_at: new Date(nowMs - 8_000).toISOString(),
+        model: "gemini-3.8-flash",
+        input_tokens: 1000,
+        output_tokens: 20,
+        status: "CANCELLED",
+      },
+    ]);
+    const snapCancel = loadTelemetrySnapshot({
+      antigravityDir: fx.antigravityDir,
+      dbPath: fx.dbPath,
+      brainDir: fx.brainDir,
+      configDir: fx.configDir,
+      nowMs,
+      timeZone: "Asia/Shanghai",
+    });
+    const stCancel = computePetState(snapCancel, [], { configDir: fx.configDir, nowMs, timeZone: "Asia/Shanghai", noNetwork: true });
+    assert.notEqual(stCancel.pet.mood, "error_halted", "P2-10: CANCELLED status should not trigger error_halted");
+
+    // 6. P1-6 & P2-5 & P2-7: Dropzone mixed-aspect 4-image ffmpeg setsar=1 contact sheet, TIFF magic conversion, ~/.ssh block & Origin guard
+    const tiffPath = path.join(fx.root, "sample.tiff");
+    const pngPaths = [];
+    // Generate 4 tiny PNGs with DIFFERENT aspect ratios via Python/Canvas-free minimal valid PNG or sips
+    const tinyPng1x1 = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+      "base64"
+    );
+    const { execFileSync } = await import("node:child_process");
+    const dims = [
+      [120, 80],
+      [80, 140],
+      [160, 90],
+      [100, 100],
+    ];
+    for (let i = 0; i < dims.length; i++) {
+      const p = path.join(fx.root, `img_${i}.png`);
+      fs.writeFileSync(p, tinyPng1x1);
+      execFileSync("/usr/bin/sips", ["-z", String(dims[i][1]), String(dims[i][0]), p, "--out", p], { stdio: "ignore" });
+      pngPaths.push(p);
+    }
+    // Create a real TIFF file from img_0.png using sips
+    execFileSync("/usr/bin/sips", ["-s", "format", "tiff", pngPaths[0], "--out", tiffPath], { stdio: "ignore" });
+    const tiffBuf = fs.readFileSync(tiffPath);
+    const tiffDrop = await ingestDroppedItems({ imageBase64: tiffBuf.toString("base64") }, { configDir: fx.configDir });
+    assert.equal(tiffDrop.ok, true);
+    assert.equal(tiffDrop.kind, "image");
+    const outMagic = fs.readFileSync(tiffDrop.outputPaths[0]).subarray(0, 4);
+    assert.ok(
+      (outMagic[0] === 0xff && outMagic[1] === 0xd8) ||
+        (outMagic[0] === 0x89 && outMagic[1] === 0x50 && outMagic[2] === 0x4e && outMagic[3] === 0x47),
+      "P2-5: TIFF imageBase64 drop must convert to real JPEG or PNG magic bytes"
+    );
+
+    const sheetDrop = await ingestDroppedItems({ files: pngPaths }, { configDir: fx.configDir });
+    assert.equal(sheetDrop.ok, true);
+    assert.equal(sheetDrop.kind, "contact_sheet", "P1-6: 4 mixed-aspect images must produce contact_sheet (setsar=1)");
+    assert.ok(fs.existsSync(sheetDrop.outputPaths[0]));
+
+    await assert.rejects(
+      () => ingestDroppedItems({ files: [path.join(os.homedir(), ".ssh", "id_rsa")] }, { configDir: fx.configDir }),
+      (err) => err?.statusCode === 403,
+      "P2-7: ~/.ssh paths must be rejected with 403"
+    );
+
+    const srv = await startServer({
+      port: 0,
+      host: "127.0.0.1",
+      antigravityDir: fx.antigravityDir,
+      dbPath: fx.dbPath,
+      brainDir: fx.brainDir,
+      configDir: fx.configDir,
+      uiDir: path.join(PROJECT_ROOT, "ui"),
+      petsDir: path.join(PROJECT_ROOT, "pets"),
+    });
+    try {
+      const evilOriginRes = await fetch(`http://127.0.0.1:${srv.port}/api/dropzone/ingest`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "http://127.0.0.1:9999",
+        },
+        body: JSON.stringify({ text: "cross-port probe" }),
+      });
+      assert.equal(evilOriginRes.status, 403, "P2-7: cross-port loopback Origin on /api/dropzone/ingest must return 403");
+    } finally {
+      await srv.close();
+    }
+
+    // 7. P1-7: eSheep real-world CDATA <png><![CDATA[...]]></png> must parse cleanly
+    const cdataXml = `
+      <animations>
+        <header><title>CDATA Sheep</title><author>Test</author></header>
+        <image><tilesx>2</tilesx><tilesy>2</tilesy><png><![CDATA[${tinyPng1x1.toString("base64")}]]></png></image>
+        <animation name="walk"><sequence><frame>0</frame><frame>1</frame></sequence></animation>
+      </animations>
+    `;
+    const parsedCdata = parseEsheepXml(cdataXml);
+    assert.equal(parsedCdata.title, "CDATA Sheep");
+    assert.ok(parsedCdata.embeddedPngDataUri.startsWith("data:image/png;base64,"));
+    assert.equal(Buffer.from(parsedCdata.embeddedPngDataUri.split(",")[1], "base64")[0], 0x89);
+    const uploadedCdata = uploadPetPack(
+      { type: "esheep", animationsXml: cdataXml },
+      { petsDir: path.join(PROJECT_ROOT, "pets"), configDir: fx.configDir }
+    );
+    assert.equal(uploadedCdata.pet.spritesheet.autoTileAspect, true);
+
+    // 8. P1-8: Weather non-2xx (HTTP 503) must apply 10-minute backoff so rapid calls only fetch once
+    resetWeatherCacheForTests();
+    let failFetchCalls = 0;
+    const failingFetcher = async () => {
+      failFetchCalls += 1;
+      return { ok: false, status: 503 };
+    };
+    getCachedWeatherState({ enabled: true, configDir: fx.configDir, fetcher: failingFetcher });
+    await new Promise((r) => setTimeout(r, 40));
+    getCachedWeatherState({ enabled: true, configDir: fx.configDir, fetcher: failingFetcher });
+    getCachedWeatherState({ enabled: true, configDir: fx.configDir, fetcher: failingFetcher });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(failFetchCalls, 1, "P1-8: HTTP 503 weather failure must trigger backoff and not retry on every poll");
+
+    // 9. P1-9 & P2-8: Achievements high-water mark preserves XP/level after turns shrink & runs fast
+    const bigTurns = Array.from({ length: 40 }, (_, i) => ({
+      totalTokens: 1_500_000,
+      outputTokens: 10_000,
+      inputTokens: 100_000,
+      cacheReadTokens: 1_390_000,
+      cacheSavedUsd: 2.0,
+      createdAtMs: Date.parse("2026-11-30T16:10:00Z") + i * 1000,
+      localDate: "2026-12-01",
+    }));
+    const achHigh = computeAchievements(
+      { allTurns: bigTurns, conversations: new Map([["s1", { isSubagent: true }]]) },
+      { configDir: fx.configDir, timeZone: "Asia/Shanghai" }
+    );
+    const achShrunk = computeAchievements(
+      { allTurns: bigTurns.slice(0, 2), conversations: new Map() },
+      { configDir: fx.configDir, timeZone: "Asia/Shanghai" }
+    );
+    assert.ok(achShrunk.xp >= achHigh.xp, "P2-8: achievements XP must be strictly monotonic via high-water mark");
+    assert.ok(achShrunk.level >= achHigh.level, "P2-8: achievements level must never regress when Brain trims logs");
+    assert.ok(fs.existsSync(path.join(fx.configDir, "achievements_hwm.json")));
+
+    // 10. P1-10, P1-4, P1-5, P2-3: Privacy default OFF for clipboard guard + Swift exact bundleId, ConcealedType & Notch roam guard
+    assert.equal(DEFAULT_PET_SETTINGS.clipboardGuardEnabled, false, "P1-10: clipboardGuardEnabled must default OFF");
+    const swiftSrc = fs.readFileSync(path.join(PROJECT_ROOT, "macos", "GemiPulseOverlay.swift"), "utf8");
+    assert.ok(swiftSrc.includes('bundleIdentifier == "com.google.antigravity"'), "P1-4: must match exact Antigravity bundleId");
+    assert.ok(swiftSrc.includes("org.nspasteboard.ConcealedType"), "P1-10: must skip concealed password manager pasteboard entries");
+    assert.ok(swiftSrc.includes("timeoutInterval = 90.0"), "P1-5: dropzone HTTP timeout must be 90s");
+    assert.ok(swiftSrc.includes('roamScope == "notch"'), "P2-3: notch perch must stay locked out of normal desktop roam");
+
+    // 11. Round-2 polish N-1 & N-3: hard HITL prioritizes over newer soft tool_approval; case-insensitive ~/.SSH rejected
+    clearTelemetryCache();
+    fs.rmSync(fx.dbPath, { force: true });
+    const softConv = "b1000000-0000-4000-8000-000000000001";
+    const hardConv = "b2000000-0000-4000-8000-000000000002";
+    createSummariesDb(fx.dbPath, [
+      {
+        conversation_id: softConv,
+        title: "Long Command",
+        status: "CASCADE_RUN_STATUS_RUNNING",
+        last_modified_time: new Date(nowMs - 22_000).toISOString(),
+      },
+      {
+        conversation_id: hardConv,
+        title: "Hard Question",
+        status: "CASCADE_RUN_STATUS_RUNNING",
+        last_modified_time: new Date(nowMs - 30_000).toISOString(),
+      },
+    ]);
+    writeTranscript(fx.brainDir, softConv, [
+      {
+        step_index: 0,
+        type: "PLANNER_RESPONSE",
+        created_at: new Date(nowMs - 22_000).toISOString(),
+        model: "gemini-4-carbon-high",
+        input_tokens: 1000,
+        output_tokens: 100,
+        tool_calls: [{ name: "run_command", args: { CommandLine: "sleep 1" } }],
+      },
+    ]);
+    const softTp = path.join(fx.brainDir, softConv, ".system_generated", "logs", "transcript.jsonl");
+    const t22 = new Date(nowMs - 22_000);
+    fs.utimesSync(softTp, t22, t22);
+    writeTranscript(fx.brainDir, hardConv, [
+      {
+        step_index: 0,
+        type: "PLANNER_RESPONSE",
+        created_at: new Date(nowMs - 30_000).toISOString(),
+        model: "gemini-4-carbon-high",
+        input_tokens: 1000,
+        output_tokens: 100,
+        tool_calls: [{ name: "ask_question", args: { questions: "[]" } }],
+      },
+    ]);
+    const snapN1 = loadTelemetrySnapshot({
+      antigravityDir: fx.antigravityDir,
+      dbPath: fx.dbPath,
+      brainDir: fx.brainDir,
+      configDir: fx.configDir,
+      nowMs,
+      timeZone: "Asia/Shanghai",
+    });
+    const stN1 = computePetState(snapN1, [], { configDir: fx.configDir, nowMs, timeZone: "Asia/Shanghai", noNetwork: true });
+    assert.equal(stN1.pet.hitl.conversationId, hardConv, "N-1: hard HITL ask_question must not be shadowed by newer soft tool_approval");
+    assert.equal(stN1.pet.hitl.isSoft, false);
+    assert.equal(stN1.pet.mood, "waiting_user");
+
+    await assert.rejects(
+      () => ingestDroppedItems({ files: [path.join(os.homedir(), ".SSH", "id_rsa")] }, { configDir: fx.configDir }),
+      (err) => err?.statusCode === 403,
+      "N-3: case-insensitive ~/.SSH path must be rejected with 403"
+    );
+  } finally {
+    fx.cleanup();
+    clearTelemetryCache();
+    resetWeatherCacheForTests();
+  }
+});
+
+test("Clean Decode TPS alignment: primary/fallback gates, activeTimeSec preservation, weighted scale-invariant LOESS, and session main/subagent split", () => {
+  clearTelemetryCache();
+  clearConvDbCache();
+  const fx = createTempFixture();
+  try {
+    // 1. Shared contract constants & helper gating
+    assert.deepEqual(DECODE_TPS_PRIMARY_GATE, {
+      minStreamingSec: 0.8,
+      minOutputTokens: 50,
+      minTps: 5,
+      maxTps: 1000,
+    });
+    assert.deepEqual(DECODE_TPS_FALLBACK_GATE, {
+      minStreamingSec: 0.2,
+      minOutputTokens: 10,
+      minTps: 5,
+      maxTps: 1000,
+    });
+
+    // <0.8s buffer dump (500 tok / 0.35s = 1428.6 tok/s > 1000) & <5 tok/s stalled block (60 tok / 50s = 1.2)
+    assert.equal(computeValidDecodeTps({ outputTokens: 500, streamingSec: 0.35 }), null);
+    assert.equal(computeValidDecodeTps({ outputTokens: 500, streamingSec: 0.35 }, { allowFallback: true }), null);
+    assert.equal(computeValidDecodeTps({ outputTokens: 60, streamingSec: 50 }), null);
+    assert.equal(computeValidDecodeTps({ outputTokens: 60, streamingSec: 50 }, { allowFallback: true }), null);
+    // 0.5s / 400 tok (800 tok/s): filtered by primary, allowed in fallback
+    assert.equal(computeValidDecodeTps({ outputTokens: 400, streamingSec: 0.5 }), null);
+    assert.equal(computeValidDecodeTps({ outputTokens: 400, streamingSec: 0.5 }, { allowFallback: true }), 800);
+    // Short session 30 tok / 0.4s -> 75.0 tok/s only in fallback
+    assert.equal(computeValidDecodeTps({ outputTokens: 30, streamingSec: 0.4 }), null);
+    assert.equal(computeValidDecodeTps({ outputTokens: 30, streamingSec: 0.4 }, { allowFallback: true }), 75);
+    // Primary clean turn
+    assert.equal(computeValidDecodeTps({ outputTokens: 500, streamingSec: 5.0 }), 100);
+    assert.equal(
+      computeCleanAggregateDecodeTps([
+        { source: "sqlite", outputTokens: 500, streamingSec: 0.35 },
+        { source: "sqlite", outputTokens: 60, streamingSec: 50.0 },
+        { source: "sqlite", outputTokens: 1000, streamingSec: 10.0 },
+      ]),
+      100
+    );
+    assert.equal(
+      computeCleanAggregateDecodeTps([{ source: "sqlite", outputTokens: 30, streamingSec: 0.4 }]),
+      75
+    );
+    assert.equal(
+      computeCleanAggregateDecodeTps([{ outputTokens: 240, turnDurationSec: 4.0 }]),
+      60
+    );
+
+    // 2. SQLite conv-db + buildTimingSummary + computeAnalytics preserve activeTimeSec while filtering junk TPS
+    const tz = "Asia/Shanghai";
+    const nowMs = Date.parse("2026-12-01T04:00:00Z");
+    const convDir = path.join(fx.antigravityDir, "conversations");
+    fs.mkdirSync(convDir, { recursive: true });
+
+    const cleanFilterConv = "c1000000-0000-4000-8000-000000000001";
+    {
+      const db = new DatabaseSync(path.join(convDir, `${cleanFilterConv}.db`));
+      db.exec(`
+        CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+        CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB);
+      `);
+      const insGm = db.prepare("INSERT INTO gen_metadata (idx, data) VALUES (?, ?)");
+      const insStep = db.prepare("INSERT INTO steps (idx, step_type, metadata) VALUES (?, ?, ?)");
+      const t0 = Math.floor(Date.parse("2026-12-01T01:00:00Z") / 1000);
+
+      // Row 0: buffer dump 500 tok / 0.35s
+      insGm.run(0, encodeGenMetaWithTiming({
+        uuid: "clean-0", model: "gemini-4-carbon-high", displayName: "Gemini 4 Carbon (High)",
+        inputTokens: 1000, cacheReadTokens: 4000, outputTokens: 500, ctxUsed: 5000, ttftSec: 1.0, streamingSec: 0.35,
+      }));
+      insStep.run(0, 15, encodeStep15Timestamp(1, t0));
+      // Row 1: stalled block 60 tok / 50s
+      insGm.run(1, encodeGenMetaWithTiming({
+        uuid: "clean-1", model: "gemini-4-carbon-high", displayName: "Gemini 4 Carbon (High)",
+        inputTokens: 1000, cacheReadTokens: 4500, outputTokens: 60, ctxUsed: 5500, ttftSec: 1.0, streamingSec: 50.0,
+      }));
+      insStep.run(1, 15, encodeStep15Timestamp(1, t0 + 120));
+      // Row 2: clean turn 1000 tok / 10s -> 100.0 tok/s
+      insGm.run(2, encodeGenMetaWithTiming({
+        uuid: "clean-2", model: "gemini-4-carbon-high", displayName: "Gemini 4 Carbon (High)",
+        inputTokens: 1000, cacheReadTokens: 5000, outputTokens: 1000, ctxUsed: 6000, ttftSec: 1.0, streamingSec: 10.0,
+      }));
+      insStep.run(2, 15, encodeStep15Timestamp(1, t0 + 240));
+      db.close();
+    }
+
+    const dbMetricsClean = readConversationDbMetrics(cleanFilterConv, { antigravityDir: fx.antigravityDir });
+    assert.equal(dbMetricsClean.decodeTps, 100.0, "conv-db must filter <0.8s burst and <5 tok/s stall");
+    assert.ok(Math.abs(dbMetricsClean.streamingSec - 60.35) < 1e-6, "conv-db streamingSec must preserve full duration");
+    assert.ok(Math.abs(dbMetricsClean.activeTimeSec - 63.35) < 1e-6, "conv-db activeTimeSec must not drop filtered turns");
+
+    const snapClean = loadTelemetrySnapshot({
+      antigravityDir: fx.antigravityDir, dbPath: fx.dbPath, brainDir: fx.brainDir, configDir: fx.configDir, timeZone: tz, nowMs,
+    });
+    const ovClean = computeAnalytics({ view: "overview", range: "all" }, { snapshot: snapClean, timeZone: tz, nowMs, pools: [] });
+    assert.equal(ovClean.insights.timing.decodeTps, 100.0);
+    assert.ok(Math.abs(ovClean.insights.timing.streamingSec - 60.35) < 1e-2);
+    assert.ok(Math.abs(ovClean.insights.timing.activeTimeSec - 63.35) < 1e-2);
+    assert.equal(ovClean.live.tokPerSec, 100.0);
+    assert.equal(ovClean.live.avgTokPerSec, 100.0);
+    // stepDetails are sorted newest-first (idx 2, 1, 0)
+    assert.equal(ovClean.stepDetails[0].decodeTps, 100.0);
+    assert.equal(ovClean.stepDetails[1].decodeTps, null);
+    assert.equal(ovClean.stepDetails[2].decodeTps, null);
+
+    // 3. Short-session fallback: single 30 tok / 0.4s turn returns 75.0 tok/s across DB, live, overview, session & pet
+    clearTelemetryCache();
+    clearConvDbCache();
+    fs.rmSync(path.join(convDir, `${cleanFilterConv}.db`), { force: true });
+    const shortConv = "c2000000-0000-4000-8000-000000000002";
+    {
+      const db = new DatabaseSync(path.join(convDir, `${shortConv}.db`));
+      db.exec(`
+        CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+        CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB);
+      `);
+      db.prepare("INSERT INTO gen_metadata (idx, data) VALUES (?, ?)").run(0, encodeGenMetaWithTiming({
+        uuid: "short-0", model: "gemini-4-neon-xhigh", displayName: "Gemini 4 Neon (XHigh)",
+        inputTokens: 800, cacheReadTokens: 2000, outputTokens: 30, ctxUsed: 2800, ttftSec: 0.5, streamingSec: 0.4,
+      }));
+      db.prepare("INSERT INTO steps (idx, step_type, metadata) VALUES (?, ?, ?)").run(
+        0, 15, encodeStep15Timestamp(1, Math.floor(Date.parse("2026-12-01T02:00:00Z") / 1000))
+      );
+      db.close();
+    }
+    const dbMetricsShort = readConversationDbMetrics(shortConv, { antigravityDir: fx.antigravityDir });
+    assert.equal(dbMetricsShort.decodeTps, 75.0);
+    const snapShort = loadTelemetrySnapshot({
+      antigravityDir: fx.antigravityDir, dbPath: fx.dbPath, brainDir: fx.brainDir, configDir: fx.configDir, timeZone: tz, nowMs,
+    });
+    const ovShort = computeAnalytics({ view: "overview", range: "all" }, { snapshot: snapShort, timeZone: tz, nowMs, pools: [] });
+    const svShort = computeAnalytics({ view: "session", session: shortConv }, { snapshot: snapShort, timeZone: tz, nowMs, pools: [] });
+    const petShort = computePetState(snapShort, [], { configDir: fx.configDir, nowMs, timeZone: tz, noNetwork: true });
+    assert.equal(ovShort.live.tokPerSec, 75.0);
+    assert.equal(ovShort.live.avgTokPerSec, 75.0);
+    assert.equal(ovShort.insights.timing.decodeTps, 75.0);
+    assert.equal(svShort.session.decodeTps, 75.0);
+    assert.equal(svShort.timing.decodeTps, 75.0);
+    assert.equal(petShort.live.tokPerSec, 75.0);
+    assert.equal(petShort.pet.tokPerSec, 75.0);
+
+    // 4. Weighted tpsVsContext LOESS converges to sum(out)/sum(stream) & strict scale invariance (w * 1000)
+    const loessTurns = [];
+    let sumOut = 0;
+    let sumStream = 0;
+    for (let i = 0; i < 12; i++) {
+      const isShortBurst = i % 2 === 0;
+      const streamingSec = isShortBurst ? 0.9 : 15.0;
+      const outputTokens = isShortBurst ? 540 : 1500; // 600 tok/s vs 100 tok/s
+      sumOut += outputTokens;
+      sumStream += streamingSec;
+      loessTurns.push({
+        model: "gemini-4-hydrogen-high",
+        inputTokens: 10_000,
+        cacheReadTokens: 40_000, // constant x -> weighted mean = sum(out)/sum(stream)
+        outputTokens,
+        streamingSec,
+      });
+    }
+    // Add invalid outlier turns that must be filtered out by >=0.8s & >=5 tok/s & <=1000 tok/s
+    loessTurns.push(
+      { model: "gemini-4-hydrogen-high", inputTokens: 10_000, cacheReadTokens: 40_000, outputTokens: 500, streamingSec: 0.35 },
+      { model: "gemini-4-hydrogen-high", inputTokens: 10_000, cacheReadTokens: 40_000, outputTokens: 60, streamingSec: 50.0 }
+    );
+    const multiLoess = computeMultiModelLoess(loessTurns);
+    const tpsModel = multiLoess.metrics.tpsVsContext.models[0];
+    assert.equal(tpsModel.count, 12, "invalid <0.8s and <5 tok/s turns must be filtered from tpsVsContext");
+    const expectedWeightedTps = sumOut / sumStream; // (6*540 + 6*1500) / (6*0.9 + 6*15) = 12240 / 95.4 ≈ 128.3019
+    assert.ok(
+      Math.abs(tpsModel.curve[0].y - expectedWeightedTps) < 1e-3,
+      `Expected weighted TPS ${expectedWeightedTps.toFixed(4)}, got ${tpsModel.curve[0].y}`
+    );
+
+    // Scale invariance across OLS (n=4), standard LOESS (n=24), and grid LOESS (n=240)
+    for (const count of [4, 24, 240]) {
+      const basePts = Array.from({ length: count }, (_, i) => ({
+        x: 5_000 + i * 2_000,
+        y: 80 + Math.sin(i * 0.4) * 25 + i * 0.15,
+        w: 0.85 + (i % 7) * 3.1,
+      }));
+      const scaledPts = basePts.map((pt) => ({ x: pt.x, y: pt.y, w: pt.w * 1000 }));
+      const fitA = computeLoessCurve(basePts, { span: 0.5, gridSize: 40, minVal: 0 });
+      const fitB = computeLoessCurve(scaledPts, { span: 0.5, gridSize: 40, minVal: 0 });
+      assert.equal(fitA.method, fitB.method);
+      assert.ok(Math.abs(fitA.dfRes - fitB.dfRes) < 1e-12, `dfRes must be scale-invariant for n=${count}`);
+      assert.equal(fitA.curve.length, fitB.curve.length);
+      for (let k = 0; k < fitA.curve.length; k++) {
+        assert.ok(Math.abs(fitA.curve[k].y - fitB.curve[k].y) < 1e-11, `curve[${k}].y scale-invariant (n=${count})`);
+        assert.ok(Math.abs(fitA.curve[k].ciLow - fitB.curve[k].ciLow) < 1e-11, `curve[${k}].ciLow scale-invariant (n=${count})`);
+        assert.ok(Math.abs(fitA.curve[k].ciHigh - fitB.curve[k].ciHigh) < 1e-11, `curve[${k}].ciHigh scale-invariant (n=${count})`);
+        assert.equal(Number(fitA.curve[k].y.toFixed(6)), Number(fitB.curve[k].y.toFixed(6)));
+        assert.equal(Number(fitA.curve[k].ciLow.toFixed(6)), Number(fitB.curve[k].ciLow.toFixed(6)));
+        assert.equal(Number(fitA.curve[k].ciHigh.toFixed(6)), Number(fitB.curve[k].ciHigh.toFixed(6)));
+      }
+      for (let i = 0; i < fitA.points.length; i++) {
+        assert.ok(Math.abs(fitA.points[i].yHat - fitB.points[i].yHat) < 1e-11);
+        assert.ok(Math.abs(fitA.points[i].ciLow - fitB.points[i].ciLow) < 1e-11);
+        assert.ok(Math.abs(fitA.points[i].ciHigh - fitB.points[i].ciHigh) < 1e-11);
+      }
+    }
+
+    // End-to-end computeMultiModelLoess bit-identical assertion when streamingSec & outputTokens both scale x1000 (w -> 1000*w)
+    const turns24 = Array.from({ length: 24 }, (_, i) => {
+      const streamingSec = 0.85 + (i % 7) * 2.5;
+      const tps = 80 + Math.sin(i * 0.4) * 25 + i * 0.15;
+      return {
+        model: "gemini-4-hydrogen-high",
+        inputTokens: 5_000 + i * 2_000,
+        cacheReadTokens: 10_000 + i * 3_000,
+        outputTokens: tps * streamingSec,
+        streamingSec,
+      };
+    });
+    const turns24Scaled = turns24.map((t) => ({
+      ...t,
+      outputTokens: t.outputTokens * 1000,
+      streamingSec: t.streamingSec * 1000,
+    }));
+    const multiA = computeMultiModelLoess(turns24);
+    const multiB = computeMultiModelLoess(turns24Scaled);
+    assert.deepEqual(
+      multiA.metrics.tpsVsContext.models[0].curve,
+      multiB.metrics.tpsVsContext.models[0].curve,
+      "computeMultiModelLoess tpsVsContext curve (y, ciLow, ciHigh) must be bit-identical after w*1000"
+    );
+
+    // 5. Session drill-down main/subagent TPS split & live avgTokPerSec isolation
+    clearTelemetryCache();
+    clearConvDbCache();
+    fs.rmSync(path.join(convDir, `${shortConv}.db`), { force: true });
+
+    const rootSess = "c3000000-0000-4000-8000-000000000003";
+    const subSess = "c4000000-0000-4000-8000-000000000004";
+    const baseSec = Math.floor(Date.parse("2026-12-01T03:00:00Z") / 1000);
+
+    {
+      const db = new DatabaseSync(path.join(convDir, `${rootSess}.db`));
+      db.exec(`
+        CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+        CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB);
+      `);
+      // Older main turn on Neon (140 tok/s) + latest main turn on Carbon (80 tok/s) at baseSec + 60
+      db.prepare("INSERT INTO gen_metadata (idx, data) VALUES (?, ?)").run(0, encodeGenMetaWithTiming({
+        uuid: "main-neon", model: "gemini-4-neon-xhigh", displayName: "Gemini 4 Neon (XHigh)",
+        inputTokens: 2000, cacheReadTokens: 10_000, outputTokens: 1400, ctxUsed: 12_000, ttftSec: 1.5, streamingSec: 10.0,
+      }));
+      db.prepare("INSERT INTO steps (idx, step_type, metadata) VALUES (?, ?, ?)").run(0, 15, encodeStep15Timestamp(1, baseSec));
+      db.prepare("INSERT INTO gen_metadata (idx, data) VALUES (?, ?)").run(1, encodeGenMetaWithTiming({
+        uuid: "main-carbon", model: "gemini-4-carbon-xhigh", displayName: "Gemini 4 Carbon (XHigh)",
+        inputTokens: 2000, cacheReadTokens: 20_000, outputTokens: 800, ctxUsed: 22_000, ttftSec: 2.0, streamingSec: 10.0,
+      }));
+      db.prepare("INSERT INTO steps (idx, step_type, metadata) VALUES (?, ?, ?)").run(1, 15, encodeStep15Timestamp(1, baseSec + 60));
+      db.close();
+    }
+    {
+      const db = new DatabaseSync(path.join(convDir, `${subSess}.db`));
+      db.exec(`
+        CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+        CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB);
+      `);
+      // Subagent on Hydrogen Tiered High (260 tok/s) at baseSec + 45
+      db.prepare("INSERT INTO gen_metadata (idx, data) VALUES (?, ?)").run(0, encodeGenMetaWithTiming({
+        uuid: "sub-hydro", model: "gemini-4-hydrogen-tiered-high", displayName: "Gemini 4 Hydrogen (Tiered High)",
+        inputTokens: 1000, cacheReadTokens: 5000, outputTokens: 2600, ctxUsed: 6000, ttftSec: 0.8, streamingSec: 10.0,
+      }));
+      db.prepare("INSERT INTO steps (idx, step_type, metadata) VALUES (?, ?, ?)").run(0, 15, encodeStep15Timestamp(1, baseSec + 45));
+      db.close();
+    }
+    createSummariesDb(fx.dbPath, [
+      {
+        conversation_id: rootSess,
+        title: "Main Carbon Session",
+        status: "CASCADE_RUN_STATUS_IDLE",
+        last_modified_time: new Date((baseSec + 60) * 1000).toISOString(),
+        nesting_depth: 0,
+      },
+      {
+        conversation_id: subSess,
+        title: "Fast Hydrogen Helper",
+        status: "CASCADE_RUN_STATUS_IDLE",
+        last_modified_time: new Date((baseSec + 45) * 1000).toISOString(),
+        parent_conversation_id: rootSess,
+        nesting_depth: 1,
+      },
+    ]);
+
+    const snapSplit = loadTelemetrySnapshot({
+      antigravityDir: fx.antigravityDir, dbPath: fx.dbPath, brainDir: fx.brainDir, configDir: fx.configDir, timeZone: tz, nowMs,
+    });
+    const svSplit = computeAnalytics(
+      { view: "session", session: rootSess },
+      { snapshot: snapSplit, timeZone: tz, nowMs, pools: [] }
+    );
+    assert.equal(svSplit.session.primaryModelDisplay, "Gemini 4 Carbon (XHigh)");
+    assert.equal(svSplit.session.mainDecodeTps, 80.0);
+    assert.equal(svSplit.session.subagentDecodeTps, 260.0);
+    assert.equal(svSplit.session.decodeTps, 80.0);
+    assert.equal(svSplit.timing.decodeTps, 80.0);
+    assert.equal(svSplit.timing.mainDecodeTps, 80.0);
+    assert.equal(svSplit.timing.subagentDecodeTps, 260.0);
+    // Live avgTokPerSec matches active main model Carbon (80.0), unpolluted by Neon (140) or subagent Hydrogen (260)
+    assert.equal(svSplit.live.avgTokPerSec, 80.0);
+
+    // 5b. When subagent turn is newest in sessionTurns, avgTokPerSec relaxes to all !isSubagent turns ((1400+800)/20 = 110.0), never subagent 260.0
+    {
+      const db = new DatabaseSync(path.join(convDir, `${subSess}.db`));
+      db.prepare("INSERT INTO gen_metadata (idx, data) VALUES (?, ?)").run(1, encodeGenMetaWithTiming({
+        uuid: "sub-hydro-2", model: "gemini-4-hydrogen-tiered-high", displayName: "Gemini 4 Hydrogen (Tiered High)",
+        inputTokens: 1000, cacheReadTokens: 5000, outputTokens: 2600, ctxUsed: 6000, ttftSec: 0.8, streamingSec: 10.0,
+      }));
+      db.prepare("INSERT INTO steps (idx, step_type, metadata) VALUES (?, ?, ?)").run(1, 15, encodeStep15Timestamp(1, baseSec + 90));
+      db.close();
+    }
+    refreshTelemetryCache();
+    const snapSplit2 = loadTelemetrySnapshot({
+      antigravityDir: fx.antigravityDir, dbPath: fx.dbPath, brainDir: fx.brainDir, configDir: fx.configDir, timeZone: tz, nowMs,
+    });
+    const ovSplit2 = computeAnalytics(
+      { view: "overview", range: "all" },
+      { snapshot: snapSplit2, timeZone: tz, nowMs, pools: [] }
+    );
+    assert.equal(ovSplit2.live.avgTokPerSec, 110.0);
+
+    const modalAppSrc = fs.readFileSync(path.join(PROJECT_ROOT, "ui", "modal-app.js"), "utf8");
+    assert.ok(modalAppSrc.includes("mainDecodeTps"), "ui/modal-app.js must read mainDecodeTps");
+    assert.ok(modalAppSrc.includes("subagentDecodeTps"), "ui/modal-app.js must read subagentDecodeTps");
+    assert.ok(modalAppSrc.includes("主 ${Math.round(mainTps)} · 子 ${Math.round(subTps)} tok/s"));
+
+    const sidecarSrc = fs.readFileSync(path.join(PROJECT_ROOT, "plugin", "sidecars", "gemipulse", "main.mjs"), "utf8");
+    assert.ok(sidecarSrc.includes("'decode-tps.mjs'"), "sidecar WATCHED_CODE_FILES must include decode-tps.mjs");
+  } finally {
+    fx.cleanup();
+    clearTelemetryCache();
+    clearConvDbCache();
   }
 });

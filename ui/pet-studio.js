@@ -22,6 +22,7 @@
   const ROAM_SCOPE_OPTIONS = [
     ['fullscreen', '全屏自由漫步'],
     ['bottom', '仅底部巡逻'],
+    ['notch', '刘海屏栖息'],
   ];
   const TOGGLE_ITEMS = [
     ['desktopPetEnabled', '桌面悬浮星灵'],
@@ -30,8 +31,13 @@
     ['compactPill', '紧凑胶囊'],
     ['roamEnabled', '桌面漫步'],
     ['edgePeekEnabled', '空闲自动躲边框探头'],
-    ['restReminderEnabled', '久坐护眼提醒 (45m)'],
+    ['restReminderEnabled', '久坐护眼智能顺延 (45m)'],
     ['alwaysOnTop', '窗口置顶'],
+    ['completionChimeEnabled', '🔔 后台完成轻星铃'],
+    ['clipboardGuardEnabled', '🛡️ 剪贴板密钥脱敏守卫'],
+    ['ghostModeEnabled', '👻 幽灵穿透锁'],
+    ['circadianGlowEnabled', '昼夜护眼光晕'],
+    ['weatherSyncEnabled', '天气小伞同步 (2h · 请求 wttr.in)'],
   ];
   const DEFAULT_TRUE_TOGGLES = new Set([
     'desktopPetEnabled',
@@ -40,6 +46,7 @@
     'edgePeekEnabled',
     'restReminderEnabled',
     'alertEnabled',
+    'circadianGlowEnabled',
   ]);
   const THEME_OPTIONS = [
     ['light', '☀ 浅色'],
@@ -99,6 +106,14 @@
     restReminderEnabled: true,
     alwaysOnTop: true,
     themeMode: 'system',
+    completionChimeEnabled: false,
+    clipboardGuardEnabled: false,
+    ghostModeEnabled: false,
+    circadianGlowEnabled: true,
+    weatherSyncEnabled: false,
+    focusMinutes: 0,
+    focusEndAtMs: 0,
+    equippedProps: [],
     customPhrases: {},
   };
 
@@ -107,8 +122,8 @@
   let statusClearTimer = null;
   let pendingPatch = {};
   let importTab = 'single';
-  let state = { pets: [], settings: { ...DEFAULTS }, mcpSandbox: false, statusText: '', statusErr: false };
-  let draft = { name: '', author: '', desc: '', single: '', states: {}, sheet: '', fw: 64, fh: 64, fps: 8 };
+  let state = { pets: [], settings: { ...DEFAULTS }, achievements: null, mcpSandbox: false, statusText: '', statusErr: false };
+  let draft = { name: '', author: '', desc: '', single: '', states: {}, sheet: '', fw: 64, fh: 64, fps: 8, esheepXml: '' };
   let controlsRefs = null;
 
   const h = (tag, cls, text) => {
@@ -202,12 +217,14 @@
   }
 
   async function loadStudioData() {
-    const [petsRes, setRes] = await Promise.all([
+    const [petsRes, setRes, achRes] = await Promise.all([
       apiJson('/api/pets', { cache: 'no-store' }),
       apiJson('/api/pet-settings', { cache: 'no-store' }),
+      apiJson('/api/achievements', { cache: 'no-store' }),
     ]);
     state.mcpSandbox = Boolean(petsRes.data?.mcpSandbox || setRes.data?.mcpSandbox || (!petsRes.ok && !setRes.ok));
     state.pets = Array.isArray(petsRes.data?.pets) && petsRes.data.pets.length ? petsRes.data.pets : FALLBACK_PETS;
+    state.achievements = achRes.data?.achievements || petsRes.data?.achievements || state.achievements || null;
     if (setRes.data?.settings) {
       state.settings = { ...DEFAULTS, ...setRes.data.settings };
       if (window.GemiPulseTheme?.syncFromSettings && state.settings.themeMode) {
@@ -349,7 +366,7 @@
     }
 
     // 6b. Roam scope segmented switcher
-    const curRoamScope = s.roamScope === 'bottom' ? 'bottom' : 'fullscreen';
+    const curRoamScope = ['fullscreen', 'bottom', 'notch'].includes(s.roamScope) ? s.roamScope : 'fullscreen';
     for (const btn of rootEl.querySelectorAll('.roam-scope-btn')) {
       btn.classList.toggle('active', btn.dataset.roamScope === curRoamScope);
       btn.disabled = state.mcpSandbox;
@@ -379,7 +396,9 @@
       const preview = h('div', 'skin-preview');
       renderPreviewInto(preview, pet);
       const top = h('div', 'skin-card-top');
-      const typeBadge = pet.pixelated ? '像素多状态' : (TYPE_LABELS[pet.type] || '自定义');
+      const typeBadge = pet.pixelated
+        ? '像素多状态'
+        : (TYPE_LABELS[pet.type] || '自定义');
       top.append(h('span', 'skin-name', pet.name || pet.id), h('span', 'skin-type-badge', typeBadge));
       const desc = h('div', 'skin-desc', pet.description || (pet.author ? `作者: ${pet.author}` : '自定义星灵'));
       const actions = h('div', 'skin-actions');
@@ -392,7 +411,7 @@
         patchControlsInPlace();
       });
       actions.appendChild(useBtn);
-      if (!pet.builtin) {
+      if (!pet.builtin && !pet.readonly) {
         const delBtn = Object.assign(h('button', 'btn-xs danger', '删除'), {
           type: 'button',
           disabled: state.mcpSandbox,
@@ -552,16 +571,20 @@
         checked: isChecked,
         disabled: state.mcpSandbox,
       });
-      chk.addEventListener('change', () => queueSaveSettings({ [key]: chk.checked }, true));
+      chk.addEventListener('change', () => {
+        queueSaveSettings({ [key]: chk.checked }, true);
+      });
       toggleMap[key] = chk;
       wrap.append(chk, h('span', '', label));
       toggles.appendChild(wrap);
     }
 
-    // Roam scope segmented control
-    const currentRoamScope = state.settings.roamScope === 'bottom' ? 'bottom' : 'fullscreen';
+    // Roam / perch scope segmented control (F09: fullscreen / bottom / notch)
+    const currentRoamScope = ['fullscreen', 'bottom', 'notch'].includes(state.settings.roamScope)
+      ? state.settings.roamScope
+      : 'fullscreen';
     const roamScopeRow = h('div', 'studio-theme-row');
-    roamScopeRow.appendChild(h('span', 'studio-field-lbl', '漫步范围'));
+    roamScopeRow.appendChild(h('span', 'studio-field-lbl', '停靠 / 漫步范围'));
     const roamScopeSeg = h('div', 'theme-switcher');
     for (const [scope, label] of ROAM_SCOPE_OPTIONS) {
       const btn = Object.assign(
@@ -579,6 +602,28 @@
       roamScopeSeg.appendChild(btn);
     }
     roamScopeRow.appendChild(roamScopeSeg);
+
+    // F12: Quick focus timer controls (25m / 45m / Cancel)
+    const focusRow = h('div', 'studio-theme-row studio-focus-row');
+    focusRow.appendChild(h('span', 'studio-field-lbl', '🍅 心流专注计时'));
+    const focusSeg = h('div', 'theme-switcher');
+    const nowMs = Date.now();
+    const activeFocusMin = Number(state.settings.focusEndAtMs || 0) > nowMs ? Number(state.settings.focusMinutes || 0) : 0;
+    for (const [mins, label] of [[25, '25m 番茄'], [45, '45m 深度'], [0, '取消']]) {
+      const btn = Object.assign(
+        h('button', `theme-switch-btn${mins > 0 && activeFocusMin === mins ? ' active' : ''}`, label),
+        { type: 'button', disabled: state.mcpSandbox || (mins === 0 && activeFocusMin === 0) }
+      );
+      btn.addEventListener('click', () => {
+        const patch = mins > 0
+          ? { focusMinutes: mins, focusEndAtMs: Date.now() + mins * 60_000 }
+          : { focusMinutes: 0, focusEndAtMs: 0 };
+        queueSaveSettings(patch, true);
+        render();
+      });
+      focusSeg.appendChild(btn);
+    }
+    focusRow.appendChild(focusSeg);
 
     // Custom phrases (reads current activePetId dynamically so switching skin updates smoothly!)
     const activeId = state.settings.activePetId || 'gemini-neko-tan';
@@ -615,9 +660,109 @@
       phraseTa: ta,
     };
 
-    body.append(themeRow, scaleBox, opBox, alertBox, toggles, roamScopeRow, phraseBox);
+    body.append(themeRow, scaleBox, opBox, alertBox, toggles, roamScopeRow, focusRow, phraseBox);
     card.append(head, body);
     return card;
+  }
+
+  function setInstantTip(el, text) {
+    if (!el || !text) return;
+    if (window.AgyCharts?.setElementTooltip) {
+      window.AgyCharts.setElementTooltip(el, text);
+    } else {
+      el.dataset.gtip = text;
+    }
+  }
+
+  function renderAchievementsSection() {
+    const ach = state.achievements;
+    const details = h('details', 'dsh-card studio-ach-card');
+    details.open = true;
+    const summary = h('summary', 'dsh-card-head studio-ach-summary');
+    const titleWrap = h('span', 'dsh-card-title', '🎖️ 算力结晶与成就挂件馆');
+    const subTxt = ach ? `Lv.${ach.level} · ${ach.rankTitle} (${ach.xp} XP)` : '只读历史算力派生 · 零衰减';
+    summary.append(titleWrap, h('span', 'dsh-card-sub tabular', subTxt));
+    details.appendChild(summary);
+
+    const body = h('div', 'studio-ach-body');
+    if (!ach) {
+      body.appendChild(h('div', 'studio-hint', '正在从只读历史账本结算星灵等级与成就...'));
+      details.appendChild(body);
+      return details;
+    }
+
+    // XP progress bar
+    const xpRow = h('div', 'studio-xp-wrap');
+    const xpMeta = h('div', 'studio-xp-meta tabular');
+    xpMeta.append(
+      h('span', 'studio-xp-rank', `Lv.${ach.level} ${ach.rankTitle}`),
+      h('span', 'studio-xp-num', `${ach.xp} / ${ach.nextLevelXp} XP (${ach.progressPct}%)`)
+    );
+    const barTrack = h('div', 'studio-xp-track');
+    const barFill = h('div', 'studio-xp-fill');
+    barFill.style.width = `${clamp(ach.progressPct, 2, 100, 2)}%`;
+    barTrack.appendChild(barFill);
+    xpRow.append(xpMeta, barTrack);
+    body.appendChild(xpRow);
+
+    // Wearable Props shelf (max 2 simultaneously)
+    const equipped = new Set(Array.isArray(state.settings.equippedProps) ? state.settings.equippedProps : []);
+    const propHead = h('div', 'studio-field-lbl', `可叠戴星灵挂件（已佩戴 ${equipped.size}/2）`);
+    const propGrid = h('div', 'studio-props-grid');
+    for (const prop of (ach.props || [])) {
+      const isWorn = equipped.has(prop.id);
+      const chip = Object.assign(
+        h('button', `studio-prop-chip${prop.unlocked ? '' : ' is-locked'}${isWorn ? ' is-worn' : ''}`),
+        { type: 'button', disabled: state.mcpSandbox || !prop.unlocked }
+      );
+      setInstantTip(chip, prop.unlocked ? `${prop.name} · 点击${isWorn ? '摘下' : '佩戴到桌面星灵'}` : prop.description);
+      chip.append(
+        h('span', 'studio-prop-icon', prop.icon),
+        h('span', 'studio-prop-name', prop.name),
+        h('span', 'studio-prop-state', !prop.unlocked ? '未解锁' : (isWorn ? '已佩戴' : '佩戴'))
+      );
+      chip.addEventListener('click', () => {
+        if (!prop.unlocked || state.mcpSandbox) return;
+        const nextList = [...equipped];
+        const idx = nextList.indexOf(prop.id);
+        if (idx >= 0) {
+          nextList.splice(idx, 1);
+        } else {
+          if (nextList.length >= 2) nextList.shift();
+          nextList.push(prop.id);
+        }
+        state.settings.equippedProps = nextList;
+        queueSaveSettings({ equippedProps: nextList }, true);
+        render();
+      });
+      propGrid.appendChild(chip);
+    }
+    body.append(propHead, propGrid);
+
+    // Compact badges showcase
+    const badgeGrid = h('div', 'studio-badges-grid');
+    for (const b of (ach.badges || [])) {
+      const card = h('div', `studio-badge-item${b.unlocked ? ' is-unlocked' : ' is-locked'}`);
+      setInstantTip(card, `${b.name} · ${b.detail}`);
+      card.append(
+        h('span', 'studio-badge-icon', b.icon),
+        h('span', 'studio-badge-name', b.name),
+        h('span', 'studio-badge-detail tabular', b.detail)
+      );
+      badgeGrid.appendChild(card);
+    }
+    body.appendChild(badgeGrid);
+    details.appendChild(body);
+    return details;
+  }
+
+  function readTextFile(file) {
+    return new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(String(r.result || ''));
+      r.onerror = () => reject(new Error('读取文件失败'));
+      r.readAsText(file);
+    });
   }
 
   function renderImporterSection() {
@@ -625,7 +770,12 @@
     const head = h('div', 'dsh-card-head');
     head.append(h('span', 'dsh-card-title', '自定义星灵导入'));
     const seg = h('div', 'seg-mini');
-    for (const [tab, label] of [['single', '单图'], ['states', '多状态'], ['spritesheet', '帧表']]) {
+    for (const [tab, label] of [
+      ['single', '单图'],
+      ['states', '多状态'],
+      ['spritesheet', '帧表'],
+      ['esheep', 'eSheep'],
+    ]) {
       const btn = Object.assign(h('button', `seg-mini-btn${importTab === tab ? ' active' : ''}`, label), { type: 'button' });
       btn.addEventListener('click', () => { importTab = tab; render(); });
       seg.appendChild(btn);
@@ -633,7 +783,7 @@
     head.appendChild(seg);
 
     const form = h('form', 'studio-import-form');
-    const nameIn = Object.assign(h('input', 'cal-input'), { placeholder: '星灵名称 (必填)', required: true, value: draft.name || '' });
+    const nameIn = Object.assign(h('input', 'cal-input'), { placeholder: importTab === 'esheep' ? '星灵名称 (可选，默认取 XML)' : '星灵名称 (必填)', required: importTab !== 'esheep', value: draft.name || '' });
     const authorIn = Object.assign(h('input', 'cal-input'), { placeholder: '作者 (可选)', value: draft.author || '' });
     const descIn = Object.assign(h('input', 'cal-input'), { placeholder: '简介 (可选)', value: draft.desc || '' });
     nameIn.addEventListener('input', () => { draft.name = nameIn.value; });
@@ -651,6 +801,22 @@
         sGrid.appendChild(buildDropzone(label, draft.states[key] || '', (url) => { draft.states[key] = url; }));
       }
       form.appendChild(sGrid);
+    } else if (importTab === 'esheep') {
+      const xmlZone = h('label', `dropzone${draft.esheepXml ? ' has-file' : ''}`);
+      const xmlIn = Object.assign(h('input', 'dropzone-input'), { type: 'file', accept: '.xml,text/xml,application/xml' });
+      xmlZone.append(h('span', 'dropzone-text', draft.esheepXml ? 'animations.xml · 已读取 (点击替换)' : '拖入或选择 eSheep animations.xml'), xmlIn);
+      xmlIn.addEventListener('change', async () => {
+        const f = xmlIn.files?.[0];
+        if (!f) return;
+        try {
+          draft.esheepXml = await readTextFile(f);
+          render();
+        } catch (err) {
+          setStatus(err.message, true);
+        }
+      });
+      form.appendChild(xmlZone);
+      form.appendChild(buildDropzone('可选：外部精灵图 PNG（若 XML 未内嵌 <png> 时上传）', draft.sheet, (url) => { draft.sheet = url; }));
     } else {
       form.appendChild(buildDropzone('拖拽或点击上传 Spritesheet 帧表图片', draft.sheet, (url) => { draft.sheet = url; }));
       const spRow = h('div', 'studio-meta-row');
@@ -662,11 +828,7 @@
           value: String(draft[k]),
         });
         inp.setAttribute('aria-label', title);
-        if (window.AgyCharts?.setElementTooltip) {
-          window.AgyCharts.setElementTooltip(inp, title);
-        } else {
-          inp.dataset.gtip = title;
-        }
+        setInstantTip(inp, title);
         inp.addEventListener('input', () => { draft[k] = Number(inp.value) || (k === 'fps' ? 8 : 64); });
         spRow.appendChild(inp);
       }
@@ -685,11 +847,11 @@
       e.preventDefault();
       if (state.mcpSandbox) return setStatus('请在 Antigravity 的 GemiPulse 侧边栏面板中上传', true);
       const name = nameIn.value.trim();
-      if (!name) return setStatus('请填写星灵名称', true);
+      if (!name && importTab !== 'esheep') return setStatus('请填写星灵名称', true);
       const slug = name.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32);
       const id = slug ? `${slug}-${Date.now().toString(36).slice(-4)}` : `pet-${Date.now().toString(36)}`;
       const payload = {
-        id,
+        id: name ? id : '',
         name,
         type: importTab,
         author: authorIn.value.trim(),
@@ -702,6 +864,10 @@
       } else if (importTab === 'states') {
         if (!draft.states.idle) return setStatus('请至少上传 idle 状态图', true);
         payload.assets = { ...draft.states };
+      } else if (importTab === 'esheep') {
+        if (!draft.esheepXml) return setStatus('请先选择 eSheep animations.xml', true);
+        payload.animationsXml = draft.esheepXml;
+        if (draft.sheet) payload.assets = { sheet: draft.sheet };
       } else {
         if (!draft.sheet) return setStatus('请先上传 Spritesheet 图片', true);
         payload.assets = { sheet: draft.sheet };
@@ -721,8 +887,8 @@
       });
       submitBtn.disabled = false;
       if (res.ok) {
-        draft = { name: '', author: '', desc: '', single: '', states: {}, sheet: '', fw: 64, fh: 64, fps: 8 };
-        setStatus(`已导入并启用 ${name}`);
+        draft = { name: '', author: '', desc: '', single: '', states: {}, sheet: '', fw: 64, fh: 64, fps: 8, esheepXml: '' };
+        setStatus(`已导入并启用 ${res.data?.pet?.name || name || '自定义星灵'}`);
         await loadStudioData();
       } else {
         setStatus(res.data?.error || '导入失败', true);
@@ -740,7 +906,7 @@
     const bar = h('div', 'studio-topbar');
     const notice = state.mcpSandbox
       ? h('span', 'studio-sandbox-pill', 'MCP 沙盒预览模式（只读）· 保存配置请打开 GemiPulse 侧边栏面板')
-      : h('span', 'studio-hint', '切换星灵皮肤、透明度、低额度预警或导入图包后会即时同步至桌面悬浮星灵');
+      : h('span', 'studio-hint', '切换星灵皮肤、佩戴成就挂件、开启刘海栖息或导入 eSheep/自定义图包后会即时同步至桌面星灵');
     const topStatus = Object.assign(h('span', `cal-status studio-status-msg${state.statusErr ? ' error' : ''}`, state.statusText), {
       id: 'studioStatusMsg',
     });
@@ -750,7 +916,7 @@
     const stickyMsg = h('span', `cal-status studio-status-msg${state.statusErr ? ' error' : ''}`, state.statusText);
     stickyBar.appendChild(stickyMsg);
 
-    rootEl.append(bar, renderGallerySection(), renderControlsSection(), renderImporterSection(), stickyBar);
+    rootEl.append(bar, renderGallerySection(), renderAchievementsSection(), renderControlsSection(), renderImporterSection(), stickyBar);
   }
 
   window.addEventListener('gemipulse:theme-changed', (ev) => {
