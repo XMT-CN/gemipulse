@@ -7,6 +7,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import zlib from "node:zlib";
 
 import {
   DEFAULT_CONFIG_DIR,
@@ -36,7 +37,12 @@ import {
   computeLoessCurve,
   computeMultiModelLoess,
 } from "../core/loess.mjs";
-import { getPoolById, listPools, resolveModelInfo } from "../core/model-catalog.mjs";
+import {
+  getPoolById,
+  inferModelIdFromDisplayName,
+  listPools,
+  resolveModelInfo,
+} from "../core/model-catalog.mjs";
 import { computeAchievements } from "../core/achievements.mjs";
 import {
   estimateTextTokens,
@@ -7790,7 +7796,7 @@ test("full-stack cache hit rate telemetry, LOESS cacheHitVsContext [0, 100] boun
 });
 
 
-test("v3.4 Feature Suite (F01-F03, F05, F07, F12, F18): HITL, long-task split, colored swarm, compact 160K, TTFT stall & parallel roots", () => {
+test("v3.4 Feature Suite (F01-F03, F07, F12, F18): HITL, long-task split, colored swarm, TTFT stall & parallel roots (no /compact nudge)", () => {
   clearTelemetryCache();
   const fx = createTempFixture();
   try {
@@ -7882,8 +7888,10 @@ test("v3.4 Feature Suite (F01-F03, F05, F07, F12, F18): HITL, long-task split, c
     assert.equal(st1.pet.mood, "waiting_user");
     assert.equal(st1.pet.hitl.active, true);
     assert.equal(st1.pet.hitl.reason, "question");
-    assert.equal(st1.pet.compact.recommended, true);
-    assert.equal(st1.pet.compact.reason, "heavy_160k");
+    assert.equal(st1.pet.compact, undefined);
+    const petRigSrc = fs.readFileSync(path.join(PROJECT_ROOT, "ui", "pet-rig.js"), "utf8");
+    assert.ok(!petRigSrc.includes("pet.compact"), "pet-rig.js must not display /compact reminder badge");
+    assert.ok(!petRigSrc.includes("📚 /compact"), "pet-rig.js must not contain /compact badge label");
     assert.equal(st1.parallelRoots.length, 3);
     assert.equal(st1.parallelRoots[0].conversationId, rootHitl);
     assert.equal(st1.parallelRoots[0].status, "waiting");
@@ -9009,6 +9017,272 @@ test("Clean Decode TPS alignment: primary/fallback gates, activeTimeSec preserva
 
     const sidecarSrc = fs.readFileSync(path.join(PROJECT_ROOT, "plugin", "sidecars", "gemipulse", "main.mjs"), "utf8");
     assert.ok(sidecarSrc.includes("'decode-tps.mjs'"), "sidecar WATCHED_CODE_FILES must include decode-tps.mjs");
+  } finally {
+    fx.cleanup();
+    clearTelemetryCache();
+    clearConvDbCache();
+  }
+});
+
+test("model catalog display-name fallback inference & conv-db empty m[19] recovery", () => {
+  // 1. Direct display-name -> canonical model ID mapping
+  assert.equal(inferModelIdFromDisplayName("Gemini 4 Hydrogen (Orchestrator)"), "gemini-flash-worker-agy");
+  assert.equal(inferModelIdFromDisplayName("Gemini Flash Worker (AGY)"), "gemini-flash-worker-agy");
+  assert.equal(inferModelIdFromDisplayName("Gemini 4 Hydrogen (High)"), "gemini-4-hydrogen");
+  assert.equal(inferModelIdFromDisplayName("Gemini 4 Hydrogen (XHigh)"), "gemini-4-hydrogen");
+  assert.equal(inferModelIdFromDisplayName("Gemini 4 Hydrogen (Medium)"), "gemini-4-hydrogen");
+  assert.equal(inferModelIdFromDisplayName("Gemini 4 Hydrogen (Tiered High)"), "gemini-4-hydrogen-tiered-high");
+  assert.equal(inferModelIdFromDisplayName("Gemini 4 Neon (XHigh)"), "gemini-4-neon");
+  assert.equal(inferModelIdFromDisplayName("Gemini 4 Carbon (High)"), "gemini-4-carbon");
+  assert.equal(inferModelIdFromDisplayName("Gemini 4 Argon (Medium)"), "gemini-4-argon");
+  assert.equal(inferModelIdFromDisplayName("Gemini 3.8 Flash (High)"), "gemini-3.8-flash");
+  assert.equal(inferModelIdFromDisplayName("Orchestrator (Carbon)"), "gemini-pro-orchestrator");
+  assert.equal(inferModelIdFromDisplayName("Orchestrator (Neon)"), "gemini-pro-orchestrator-neon");
+  assert.equal(inferModelIdFromDisplayName("Orchestrator (Argon)"), "gemini-pro-orchestrator-argon");
+  assert.equal(inferModelIdFromDisplayName("Orchestrator (Hydrogen)"), "gemini-pro-orchestrator-hydrogen");
+  assert.equal(inferModelIdFromDisplayName("Claude Opus 5.5 (High)"), "claude-opus-5-5-high");
+  assert.equal(inferModelIdFromDisplayName("Claude Sonnet 5.5 (Medium)"), "claude-sonnet-5-5-medium");
+  assert.equal(inferModelIdFromDisplayName("Claude Opus 4.6 (Thinking)"), "claude-opus-4-6-thinking");
+  assert.equal(inferModelIdFromDisplayName("Claude Sonnet 4.6"), "claude-sonnet-4-6");
+  assert.equal(inferModelIdFromDisplayName("GPT-OSS 120B"), "gpt-oss-120b");
+  assert.equal(inferModelIdFromDisplayName("GPT-OSS 120B (Medium)"), "gpt-oss-120b-medium");
+  assert.equal(inferModelIdFromDisplayName(""), null);
+  assert.equal(inferModelIdFromDisplayName("   "), null);
+  assert.equal(inferModelIdFromDisplayName(null), null);
+  assert.equal(inferModelIdFromDisplayName("unknown"), null);
+  assert.equal(inferModelIdFromDisplayName("Unknown (Legacy)"), null);
+  assert.equal(inferModelIdFromDisplayName("Other Models"), null);
+  assert.equal(inferModelIdFromDisplayName("Unrecognized Model Name"), null);
+
+  // 2. End-to-end conv-db + telemetry recovery when m[19] is "" or "unknown" while m[21] is populated
+  clearTelemetryCache();
+  clearConvDbCache();
+  const fx = createTempFixture();
+  try {
+    const tz = "Asia/Shanghai";
+    const nowMs = Date.parse("2026-12-01T06:00:00Z");
+    const baseSec = Math.floor(Date.parse("2026-12-01T05:00:00Z") / 1000);
+    const convDir = path.join(fx.antigravityDir, "conversations");
+    fs.mkdirSync(convDir, { recursive: true });
+
+    // Conv A: row 0 has m[19]="gemini-4-neon", row 1 has m[19]="" with m[21]="Gemini 4 Neon (XHigh)"
+    // Both turns must match active model displayName ("Gemini 4 Neon") -> (1000+2000)/20 = 150.0 tok/s
+    const convMain = "d1000000-0000-4000-8000-000000000001";
+    {
+      const db = new DatabaseSync(path.join(convDir, `${convMain}.db`));
+      db.exec(`
+        CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+        CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB);
+      `);
+      db.prepare("INSERT INTO gen_metadata (idx, data) VALUES (?, ?)").run(0, encodeGenMetaWithTiming({
+        uuid: "m19-present", model: "gemini-4-neon", displayName: "Gemini 4 Neon (XHigh)",
+        inputTokens: 1000, cacheReadTokens: 4000, outputTokens: 1000, ctxUsed: 5000, ttftSec: 1.0, streamingSec: 10.0,
+      }));
+      db.prepare("INSERT INTO steps (idx, step_type, metadata) VALUES (?, ?, ?)").run(0, 15, encodeStep15Timestamp(1, baseSec));
+      db.prepare("INSERT INTO gen_metadata (idx, data) VALUES (?, ?)").run(1, encodeGenMetaWithTiming({
+        uuid: "m19-empty-neon", model: "", displayName: "Gemini 4 Neon (XHigh)",
+        inputTokens: 1000, cacheReadTokens: 5000, outputTokens: 2000, ctxUsed: 6000, ttftSec: 1.0, streamingSec: 10.0,
+      }));
+      db.prepare("INSERT INTO steps (idx, step_type, metadata) VALUES (?, ?, ?)").run(1, 15, encodeStep15Timestamp(1, baseSec + 60));
+      db.close();
+    }
+
+    // Conv B: m[19]="unknown" / "" for Claude Opus 5.5 (High) & Gemini 4 Hydrogen (Orchestrator)
+    const convMixed = "d2000000-0000-4000-8000-000000000002";
+    {
+      const db = new DatabaseSync(path.join(convDir, `${convMixed}.db`));
+      db.exec(`
+        CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+        CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB);
+      `);
+      db.prepare("INSERT INTO gen_metadata (idx, data) VALUES (?, ?)").run(0, encodeGenMetaWithTiming({
+        uuid: "m19-unknown-claude", model: "unknown", displayName: "Claude Opus 5.5 (High)",
+        inputTokens: 1000, cacheReadTokens: 2000, outputTokens: 500, ctxUsed: 3000, ttftSec: 0.8, streamingSec: 10.0,
+      }));
+      db.prepare("INSERT INTO steps (idx, step_type, metadata) VALUES (?, ?, ?)").run(0, 15, encodeStep15Timestamp(1, baseSec - 120));
+      db.prepare("INSERT INTO gen_metadata (idx, data) VALUES (?, ?)").run(1, encodeGenMetaWithTiming({
+        uuid: "m19-empty-worker", model: "", displayName: "Gemini 4 Hydrogen (Orchestrator)",
+        inputTokens: 500, cacheReadTokens: 1500, outputTokens: 400, ctxUsed: 2000, ttftSec: 0.5, streamingSec: 4.0,
+      }));
+      db.prepare("INSERT INTO steps (idx, step_type, metadata) VALUES (?, ?, ?)").run(1, 15, encodeStep15Timestamp(1, baseSec - 60));
+      db.close();
+    }
+
+    // Conv C: zero-token gen_metadata row (like real cancelled/placeholder rows) still sets latestModel -> contextWindow
+    const convZeroTok = "d3000000-0000-4000-8000-000000000003";
+    {
+      const db = new DatabaseSync(path.join(convDir, `${convZeroTok}.db`));
+      db.exec(`
+        CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+        CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB);
+      `);
+      db.prepare("INSERT INTO gen_metadata (idx, data) VALUES (?, ?)").run(0, encodeGenMetaWithTiming({
+        uuid: "m19-empty-zero-tok", model: "", displayName: "Gemini 4 Hydrogen (High)",
+        inputTokens: 0, cacheReadTokens: 0, outputTokens: 0, ctxUsed: 12000, ttftSec: 0, streamingSec: 0,
+      }));
+      db.close();
+    }
+
+    createSummariesDb(fx.dbPath, [
+      {
+        conversation_id: convMain,
+        title: "Neon Empty m19 Session",
+        status: "CASCADE_RUN_STATUS_IDLE",
+        last_modified_time: new Date((baseSec + 60) * 1000).toISOString(),
+        nesting_depth: 0,
+      },
+      {
+        conversation_id: convMixed,
+        title: "Claude & Worker Fallback",
+        status: "CASCADE_RUN_STATUS_IDLE",
+        last_modified_time: new Date((baseSec - 60) * 1000).toISOString(),
+        nesting_depth: 0,
+      },
+    ]);
+
+    const zeroMetrics = readConversationDbMetrics(convZeroTok, { antigravityDir: fx.antigravityDir });
+    assert.equal(zeroMetrics.limitTokens, 1_000_000, "zero-token row must infer latestModel contextWindow from m[21]");
+
+    const mixedEntry = readConversationDbCalls(path.join(convDir, `${convMixed}.db`));
+    assert.equal(mixedEntry?.calls?.[0]?.model, "claude-opus-5-5-high");
+    assert.equal(mixedEntry?.calls?.[1]?.model, "gemini-flash-worker-agy");
+
+    const snap = loadTelemetrySnapshot({
+      antigravityDir: fx.antigravityDir, dbPath: fx.dbPath, brainDir: fx.brainDir, configDir: fx.configDir, timeZone: tz, nowMs,
+    });
+    const ov = computeAnalytics({ view: "overview", range: "all" }, { snapshot: snap, timeZone: tz, nowMs, pools: [] });
+    const svMain = computeAnalytics({ view: "session", session: convMain }, { snapshot: snap, timeZone: tz, nowMs, pools: [] });
+
+    assert.equal(ov.live.currentModel, "gemini-4-neon");
+    assert.equal(ov.live.avgTokPerSec, 150.0, "live avgTokPerSec must include empty-m[19] turn inferred via m[21]");
+    assert.equal(svMain.session.mainDecodeTps, 150.0, "session mainDecodeTps must include empty-m[19] turn inferred via m[21]");
+    assert.ok(
+      !ov.models.some((m) => m.model === "unknown"),
+      "recovered m[21] models must not fall into Unknown (Legacy)"
+    );
+    const claudeTurn = snap.allTurns.find((t) => t.conversationId === convMixed && t.model === "claude-opus-5-5-high");
+    assert.ok(claudeTurn, "Claude Opus 5.5 (High) turn should be present");
+    assert.equal(claudeTurn.effortTier, "high");
+    assert.equal(claudeTurn.priced, true);
+  } finally {
+    fx.cleanup();
+    clearTelemetryCache();
+    clearConvDbCache();
+  }
+});
+
+test("disk parse cache v4 ignores stale v3 cache and unlinks v1/v2/v3 on flush", () => {
+  clearTelemetryCache();
+  clearConvDbCache();
+  const fx = createTempFixture();
+  try {
+    const tz = "Asia/Shanghai";
+    const nowMs = Date.parse("2026-12-01T07:00:00Z");
+    const t0 = Math.floor(Date.parse("2026-12-01T06:30:00Z") / 1000);
+    const convDir = path.join(fx.antigravityDir, "conversations");
+    fs.mkdirSync(convDir, { recursive: true });
+
+    const convId = "e1000000-0000-4000-8000-000000000001";
+    const dbPath = path.join(convDir, `${convId}.db`);
+    {
+      const db = new DatabaseSync(dbPath);
+      db.exec(`
+        CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+        CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB);
+      `);
+      // Row 0: fast burst <0.8s (must be filtered by clean decode TPS)
+      db.prepare("INSERT INTO gen_metadata (idx, data) VALUES (?, ?)").run(0, encodeGenMetaWithTiming({
+        uuid: "v4-burst", model: "gemini-4-carbon-high", displayName: "Gemini 4 Carbon (High)",
+        inputTokens: 1000, cacheReadTokens: 3000, outputTokens: 500, ctxUsed: 4000, ttftSec: 0.6, streamingSec: 0.35,
+      }));
+      db.prepare("INSERT INTO steps (idx, step_type, metadata) VALUES (?, ?, ?)").run(0, 15, encodeStep15Timestamp(1, t0));
+      // Row 1: clean turn -> 100.0 tok/s
+      db.prepare("INSERT INTO gen_metadata (idx, data) VALUES (?, ?)").run(1, encodeGenMetaWithTiming({
+        uuid: "v4-clean", model: "gemini-4-carbon-high", displayName: "Gemini 4 Carbon (High)",
+        inputTokens: 1000, cacheReadTokens: 4000, outputTokens: 1000, ctxUsed: 5000, ttftSec: 1.0, streamingSec: 10.0,
+      }));
+      db.prepare("INSERT INTO steps (idx, step_type, metadata) VALUES (?, ?, ?)").run(1, 15, encodeStep15Timestamp(1, t0 + 30));
+      db.close();
+    }
+    createSummariesDb(fx.dbPath, [
+      {
+        conversation_id: convId,
+        title: "Disk Cache v4 Migration",
+        status: "CASCADE_RUN_STATUS_IDLE",
+        last_modified_time: new Date((t0 + 30) * 1000).toISOString(),
+        nesting_depth: 0,
+      },
+    ]);
+
+    const st = fs.statSync(dbPath);
+    const rawBirth = Number(st.birthtimeMs);
+    const rawCtime = Number(st.ctimeMs);
+    const birthMs =
+      Number.isFinite(rawBirth) && rawBirth > 0
+        ? Math.round(rawBirth)
+        : Number.isFinite(rawCtime) && rawCtime > 0
+          ? Math.round(rawCtime)
+          : Math.round(st.mtimeMs);
+    const sig = `${birthMs}:${st.mtimeMs}:${st.size}:0:0`;
+
+    // Plant legacy v1, v2, and poisoned v3 cache (with matching sig & stale decodeTps: 999.9)
+    fs.mkdirSync(fx.configDir, { recursive: true });
+    const v1Path = path.join(fx.configDir, "telemetry_parse_cache_v1.json.gz");
+    const v2Path = path.join(fx.configDir, "telemetry_parse_cache_v2.json.gz");
+    const v3Path = path.join(fx.configDir, "telemetry_parse_cache_v3.json.gz");
+    const v4Path = path.join(fx.configDir, "telemetry_parse_cache_v4.json.gz");
+    fs.writeFileSync(v1Path, zlib.gzipSync(Buffer.from("{}", "utf8")));
+    fs.writeFileSync(v2Path, zlib.gzipSync(Buffer.from("{}", "utf8")));
+    fs.writeFileSync(
+      v3Path,
+      zlib.gzipSync(
+        Buffer.from(
+          JSON.stringify({
+            version: 3,
+            antigravityDir: path.resolve(fx.antigravityDir),
+            savedAt: Date.now(),
+            convDbs: {
+              [dbPath]: {
+                sig,
+                data: {
+                  calls: [],
+                  metrics: { usedTokens: 5000, decodeTps: 999.9 },
+                  compactedCount: 0,
+                  step15Count: 0,
+                },
+              },
+            },
+            transcripts: {},
+          }),
+          "utf8"
+        )
+      )
+    );
+
+    const snap1 = loadTelemetrySnapshot({
+      antigravityDir: fx.antigravityDir, dbPath: fx.dbPath, brainDir: fx.brainDir, configDir: fx.configDir, timeZone: tz, nowMs,
+    });
+    assert.equal(snap1._dbMetricsById.get(convId)?.decodeTps, 100.0, "v3 disk cache must be ignored so stale decodeTps=999.9 is not hydrated");
+    assert.equal(snap1.allTurns.length, 2);
+
+    const flushed = flushTelemetryParseCache(fx.configDir, fx.antigravityDir);
+    assert.equal(flushed, true);
+    assert.equal(fs.existsSync(v4Path), true, "v4 cache file must be written");
+    assert.equal(fs.existsSync(v1Path), false, "stale v1 cache file must be unlinked");
+    assert.equal(fs.existsSync(v2Path), false, "stale v2 cache file must be unlinked");
+    assert.equal(fs.existsSync(v3Path), false, "stale v3 cache file must be unlinked");
+
+    const v4Parsed = JSON.parse(zlib.gunzipSync(fs.readFileSync(v4Path)).toString("utf8"));
+    assert.equal(v4Parsed.version, 4);
+
+    // Cold RAM clear & rehydrate from v4
+    clearTelemetryCache();
+    clearConvDbCache();
+    const snap2 = loadTelemetrySnapshot({
+      antigravityDir: fx.antigravityDir, dbPath: fx.dbPath, brainDir: fx.brainDir, configDir: fx.configDir, timeZone: tz, nowMs,
+    });
+    assert.equal(snap2.allTurns.length, 2);
+    assert.equal(snap2._dbMetricsById.get(convId)?.decodeTps, 100.0);
   } finally {
     fx.cleanup();
     clearTelemetryCache();

@@ -272,6 +272,122 @@ function formatFallbackName(modelId, prefixToPreserve = {}) {
     .join(" ");
 }
 
+function slugifyDisplayPart(rawPart) {
+  return String(rawPart || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+function appendDisplayTierSuffix(base, rawParen) {
+  const paren = typeof rawParen === "string" ? rawParen.trim() : "";
+  if (!paren || SUPPRESSED_TIER_SUFFIXES.has(paren.toLowerCase())) {
+    return base;
+  }
+  const tierSlug = slugifyDisplayPart(paren);
+  return tierSlug ? `${base}-${tierSlug}` : base;
+}
+
+const ORCHESTRATOR_VARIANT_MAP = Object.freeze({
+  neon: "gemini-pro-orchestrator-neon",
+  carbon: "gemini-pro-orchestrator",
+  argon: "gemini-pro-orchestrator-argon",
+  hydrogen: "gemini-pro-orchestrator-hydrogen",
+});
+
+/**
+ * Infer a canonical model ID from an Antigravity display name (gen_metadata field m[21])
+ * when raw model ID (m[19]) is empty or "unknown". Returns null if unrecognized.
+ */
+export function inferModelIdFromDisplayName(rawDisplayName) {
+  const normalized =
+    typeof rawDisplayName === "string" ? rawDisplayName.trim().replace(/\s+/g, " ") : "";
+  if (!normalized) return null;
+  const lower = normalized.toLowerCase();
+  if (
+    lower === "unknown" ||
+    lower === "unknown (legacy)" ||
+    lower === "other" ||
+    lower === "other models"
+  ) {
+    return null;
+  }
+
+  // Must run before generic Gemini 4 Hydrogen (...) rule.
+  if (/^gemini\s+4\s+hydrogen\s*\(\s*orchestrator\s*\)$/i.test(normalized)) {
+    return "gemini-flash-worker-agy";
+  }
+
+  const workerMatch = normalized.match(/^gemini\s+flash\s+worker(?:\s*\(\s*([^)]+?)\s*\))?$/i);
+  if (workerMatch) {
+    const suffix = (workerMatch[1] || "").trim().toLowerCase();
+    if (!suffix || suffix === "agy" || suffix === "orchestrator") {
+      return "gemini-flash-worker-agy";
+    }
+    const slug = slugifyDisplayPart(suffix);
+    return slug ? `gemini-flash-worker-${slug}` : "gemini-flash-worker-agy";
+  }
+
+  const orchMatch = normalized.match(
+    /^(?:gemini\s+pro\s+)?orchestrator(?:\s*\(\s*([^)]+?)\s*\))?(?:\s*\(\s*([^)]+?)\s*\))?$/i
+  );
+  if (orchMatch) {
+    const first = (orchMatch[1] || "").trim().toLowerCase();
+    const mappedBase = ORCHESTRATOR_VARIANT_MAP[first];
+    if (mappedBase) {
+      const fullBase =
+        first === "carbon" && orchMatch[2] ? "gemini-pro-orchestrator-carbon" : mappedBase;
+      return appendDisplayTierSuffix(fullBase, orchMatch[2]);
+    }
+    return "gemini-pro-orchestrator";
+  }
+
+  const gemini4Match = normalized.match(
+    /^gemini\s+4\s+(neon|carbon|argon|hydrogen)(?:\s*\(\s*([^)]+?)\s*\))?$/i
+  );
+  if (gemini4Match) {
+    const family = gemini4Match[1].toLowerCase();
+    const paren = (gemini4Match[2] || "").trim();
+    if (family === "hydrogen" && /^tiered[\s-]+/i.test(paren)) {
+      const tieredSlug = slugifyDisplayPart(paren);
+      if (tieredSlug) return `gemini-4-hydrogen-${tieredSlug}`;
+    }
+    return `gemini-4-${family}`;
+  }
+
+  if (/^gemini\s+3\.8\s+flash(?:\s*\(\s*([^)]+?)\s*\))?$/i.test(normalized)) {
+    return "gemini-3.8-flash";
+  }
+
+  if (/^gemini\s+flash(?:\s*\(\s*([^)]+?)\s*\))?$/i.test(normalized)) {
+    return "gemini-flash";
+  }
+
+  const geminiGenericMatch = normalized.match(
+    /^gemini\s+(\d+(?:\.\d+)?)\s+([a-z0-9]+)(?:\s*\(\s*([^)]+?)\s*\))?$/i
+  );
+  if (geminiGenericMatch) {
+    return `gemini-${geminiGenericMatch[1]}-${geminiGenericMatch[2].toLowerCase()}`;
+  }
+
+  const claudeMatch = normalized.match(
+    /^claude\s+(opus|sonnet|haiku)(?:\s+(\d+(?:[.\-]\d+)?))?(?:\s*\(\s*([^)]+?)\s*\))?$/i
+  );
+  if (claudeMatch) {
+    const family = claudeMatch[1].toLowerCase();
+    const ver = claudeMatch[2] ? `-${claudeMatch[2].replace(/\./g, "-")}` : "";
+    return appendDisplayTierSuffix(`claude-${family}${ver}`, claudeMatch[3]);
+  }
+
+  const gptOssMatch = normalized.match(/^gpt[\s-]+oss[\s-]+(\d+b)(?:\s*\(\s*([^)]+?)\s*\))?$/i);
+  if (gptOssMatch) {
+    return appendDisplayTierSuffix(`gpt-oss-${gptOssMatch[1].toLowerCase()}`, gptOssMatch[2]);
+  }
+
+  return null;
+}
+
 /**
  * List the configured quota pool definitions in display order.
  */

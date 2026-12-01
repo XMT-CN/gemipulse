@@ -5,7 +5,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { classifyDecodeTpsSample } from "./decode-tps.mjs";
-import { resolveModelInfo } from "./model-catalog.mjs";
+import { inferModelIdFromDisplayName, resolveModelInfo } from "./model-catalog.mjs";
 
 const DEFAULT_ANTIGRAVITY_DIR = path.join(os.homedir(), ".gemini", "antigravity");
 const ID_RE = /^[0-9a-f-]{8,}$/i;
@@ -467,7 +467,12 @@ function appendGmRows(acc, gmRows) {
     const ctxUsed = Number(ctx[1] || 0);
     const ctxCap = Number(ctx[4] || 0);
     const cpStart = Number(c9[1] || 0);
-    const modelName = decodeUtf8(m[19]) || "unknown";
+    const rawModelName = decodeUtf8(m[19]);
+    const modelDisplayName = decodeUtf8(m[21]) || "";
+    const modelName =
+      rawModelName && rawModelName !== "unknown"
+        ? rawModelName
+        : inferModelIdFromDisplayName(modelDisplayName) || "unknown";
     if (modelName !== "unknown") {
       acc.latestModel = modelName;
     }
@@ -520,7 +525,7 @@ function appendGmRows(acc, gmRows) {
         idx: Number.isFinite(rowIdx) ? rowIdx : 0,
         blobHash,
         model: modelName,
-        modelDisplayName: decodeUtf8(m[21]) || "",
+        modelDisplayName,
         inputTokens,
         outputTokens,
         cacheReadTokens,

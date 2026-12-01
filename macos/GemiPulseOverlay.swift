@@ -2678,17 +2678,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         case "activateAntigravityApp":
             activateAntigravityHostApp()
 
-        case "copyTextAndActivate":
-            if let text = payload["text"] as? String, !text.isEmpty {
-                let pb = NSPasteboard.general
-                pb.clearContents()
-                pb.setString(text, forType: .string)
-                lastPasteboardChangeCount = pb.changeCount
-            }
-            if (payload["activate"] as? Bool) ?? true {
-                activateAntigravityHostApp()
-            }
-
         case "redactClipboardSecrets":
             handleRedactClipboardSecrets()
 

@@ -30,7 +30,11 @@ import {
   computeValidDecodeTps,
 } from "./decode-tps.mjs";
 import { computeMultiModelLoess } from "./loess.mjs";
-import { getPoolById, resolveModelInfo } from "./model-catalog.mjs";
+import {
+  getPoolById,
+  inferModelIdFromDisplayName,
+  resolveModelInfo,
+} from "./model-catalog.mjs";
 import { loadPetSettings, savePetSettings } from "./pet-store.mjs";
 import {
   PRICING_DISCLAIMER,
@@ -60,8 +64,8 @@ export {
 
 const MAX_TRANSCRIPT_CACHE_SIZE = 4096;
 const MAX_SNAPSHOT_MEMO_ENTRIES = 64;
-const DISK_PARSE_CACHE_VERSION = 3;
-const DISK_PARSE_CACHE_FILENAME = "telemetry_parse_cache_v3.json.gz";
+const DISK_PARSE_CACHE_VERSION = 4;
+const DISK_PARSE_CACHE_FILENAME = "telemetry_parse_cache_v4.json.gz";
 const transcriptCache = new Map();
 const diskHydratedTranscripts = new Map();
 const diskHydratedKeys = new Set();
@@ -400,7 +404,7 @@ function hydrateDiskParseCacheOnce(configDir, antigravityDir) {
 }
 
 /**
- * Persist validated conv-db & transcript parse caches atomically into <configDir>/telemetry_parse_cache_v2.json.gz
+ * Persist validated conv-db & transcript parse caches atomically into <configDir>/telemetry_parse_cache_v4.json.gz
  * so cold restarts skip re-opening hundreds of unchanged historical SQLite files.
  */
 export function flushTelemetryParseCache(configDir = DEFAULT_CONFIG_DIR, antigravityDir = DEFAULT_ANTIGRAVITY_DIR) {
@@ -437,11 +441,15 @@ export function flushTelemetryParseCache(configDir = DEFAULT_CONFIG_DIR, antigra
     const tmpPath = `${targetPath}.tmp.${process.pid}.${Date.now()}`;
     fs.writeFileSync(tmpPath, gz);
     fs.renameSync(tmpPath, targetPath);
-    for (const staleName of ["telemetry_parse_cache_v1.json.gz", "telemetry_parse_cache_v2.json.gz"]) {
+    for (const staleName of [
+      "telemetry_parse_cache_v1.json.gz",
+      "telemetry_parse_cache_v2.json.gz",
+      "telemetry_parse_cache_v3.json.gz",
+    ]) {
       try {
         fs.unlinkSync(path.join(configDir, staleName));
       } catch {
-        // ignore ENOENT / unlink errors for legacy v1/v2 cache
+        // ignore ENOENT / unlink errors for legacy v1/v2/v3 cache
       }
     }
     const revKey = `${path.resolve(configDir)}|${path.resolve(antigravityDir)}`;
@@ -1385,7 +1393,7 @@ export function loadTelemetrySnapshot(options = {}) {
             ? c.model
             : tTurn?.model && tTurn.model !== "unknown"
               ? tTurn.model
-              : "unknown";
+              : inferModelIdFromDisplayName(c.modelDisplayName) || "unknown";
         const effortTier = extractEffortTier(c.modelDisplayName, tTurn?.model, model);
         const denom = c.inputTokens + c.cacheReadTokens;
         const cost = estimateCallCostBundle(
@@ -4797,22 +4805,6 @@ export function computePetState(snapshot, rawPools = [], options = {}) {
     lastTtftSec = Number((activeDbMetrics.ttftSec / activeDbMetrics.ttftCalls).toFixed(2));
   }
 
-  // F05: Context load & /compact recommendation (75% window OR heavy model >= 160K tokens)
-  const isHeavyCoordinatorModel = /carbon|xhigh|opus|pro-orchestrator|\bpro\b/i.test(activeModel);
-  const compactReason =
-    contextPct >= 75
-      ? "window_75"
-      : isHeavyCoordinatorModel && contextTokens >= 160_000
-        ? "heavy_160k"
-        : null;
-  const compact = {
-    recommended: Boolean(compactReason),
-    reason: compactReason,
-    contextTokens,
-    contextLimit: effectiveLimit,
-    contextPct,
-  };
-
   // F18: Top 3 parallel root sessions radar (running/waiting prioritized, then most recent)
   const parallelCandidates = rootConvsSorted
     .filter((c) => {
@@ -4925,7 +4917,6 @@ export function computePetState(snapshot, rawPools = [], options = {}) {
       eyeCareDeferred,
       hitl,
       completion,
-      compact,
       ttftStall,
     },
     parallelRoots: parallelCandidates,

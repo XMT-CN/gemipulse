@@ -1472,14 +1472,6 @@
         text: `? ${pet.hitl.label || '待拍板'}`,
         tip: `「${pet.hitl.title || 'Antigravity'}」等待你的确认 · 点击直达窗口`,
       };
-    } else if (pet.compact?.recommended && !edgePeekSide && !popoverOpen) {
-      const kTok = Math.round((Number(pet.compact.contextTokens) || 0) / 1000);
-      spec = {
-        kind: 'compact',
-        tone: 'info',
-        text: `📚 /compact`,
-        tip: `上下文已达 ${kTok}K (${pet.compact.contextPct}%) · 点击复制 /compact 并切回窗口`,
-      };
     } else if (pet.ttftStall?.stalled && !popoverOpen) {
       spec = {
         kind: 'ttft_stall',
@@ -1569,12 +1561,6 @@
         postBridge({ action: 'redactClipboardSecrets' });
       } else if (kind === 'hitl') {
         postBridge({ action: 'activateAntigravityApp' });
-      } else if (kind === 'compact') {
-        postBridge({ action: 'copyTextAndActivate', text: '/compact', activate: true });
-        if (!isNative && navigator.clipboard?.writeText) {
-          navigator.clipboard.writeText('/compact').catch(() => {});
-        }
-        showSpeechBubble('📚 已复制 /compact · 粘贴到输入框即可压缩上下文', 3400);
       } else if (kind === 'ttft_stall') {
         const s = currentState?.pet?.ttftStall;
         showSpeechBubble(`📡 已等待 ${s?.waitSec || 0}s（模型 P90 ${s?.p90Sec || 12}s），可检查网络/代理链路`, 3600);
