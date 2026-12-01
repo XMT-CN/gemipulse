@@ -522,7 +522,7 @@ app.api('/api/settings/backup', () => {
   try {
     return {
       ok: true,
-      version: '3.3.1',
+      version: '3.4.0',
       exportedAt: new Date().toISOString(),
       quotaConfig: loadQuotaConfig(configDir),
       petSettings: loadPetSettings(configDir),

@@ -3647,7 +3647,7 @@ export function buildDoctorInfo(snapshot, pools = [], options = {}) {
   }
 
   return {
-    version: "3.3.1",
+    version: "3.4.0",
     pricingVersion: PRICING_VERSION,
     sqlite,
     quotaAnchorAgeMs,

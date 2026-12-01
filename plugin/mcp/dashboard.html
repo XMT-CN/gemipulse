@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>GemiPulse v3.3.1</title>
+  <title>GemiPulse v3.4.0</title>
   <style>
 :root {
   --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Helvetica Neue", Arial, sans-serif;
@@ -7264,7 +7264,7 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
           </button>
           <span class="brand-badge" aria-hidden="true">✦</span>
           <h1 id="modalTitle" class="brand-title">GemiPulse</h1>
-          <span class="ver-pill">v3.3.1</span>
+          <span class="ver-pill">v3.4.0</span>
           <span id="liveStatusPill" class="live-status-pill tabular" data-gtip="活跃池剩余估算（悬停查看双池详情）" aria-label="活跃池剩余估算">
             <i class="live-dot" aria-hidden="true"></i>
             <span id="liveStatusText">--</span>
@@ -14094,7 +14094,7 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
   };
 
   (async () => {
-    const info = { name: 'gemipulse', version: '3.3.1' };
+    const info = { name: 'gemipulse', version: '3.4.0' };
     try {
       let res;
       try {
@@ -18129,7 +18129,7 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
 
     const sq = doc.sqlite || {};
     const rows = [
-      ['版本', `v${doc.version || '3.3.1'}`],
+      ['版本', `v${doc.version || '3.4.0'}`],
       ['价格表版本', doc.pricingVersion || '--'],
       ['SQLite 只读状态', `正常 ${sq.openedNormal ?? 0} · 回退 ${sq.openedImmutableFallback ?? 0} · 失败 ${sq.failedDbs ?? 0}`],
       ['额度锚点状态', doc.quotaStale ? '已过期 (>12h)' : '正常'],
@@ -18504,7 +18504,7 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     const kpi = data?.kpi || {};
     const roi = data?.cacheRoi || {};
     const lines = [
-      `# GemiPulse v3.3.1 用量简报 (${data?.dateRange?.start || formatLocalYmd()} ~ ${data?.dateRange?.end || formatLocalYmd()})`,
+      `# GemiPulse v3.4.0 用量简报 (${data?.dateRange?.start || formatLocalYmd()} ~ ${data?.dateRange?.end || formatLocalYmd()})`,
       '',
       `- **总 Token**: ${formatTokens(kpi.totalTokens || 0)}`,
       `- **参考费用**: ${formatUsd(kpi.estimatedCostUsd || 0)}`,

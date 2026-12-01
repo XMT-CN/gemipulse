@@ -3988,7 +3988,7 @@
 
     const sq = doc.sqlite || {};
     const rows = [
-      ['版本', `v${doc.version || '3.3.1'}`],
+      ['版本', `v${doc.version || '3.4.0'}`],
       ['价格表版本', doc.pricingVersion || '--'],
       ['SQLite 只读状态', `正常 ${sq.openedNormal ?? 0} · 回退 ${sq.openedImmutableFallback ?? 0} · 失败 ${sq.failedDbs ?? 0}`],
       ['额度锚点状态', doc.quotaStale ? '已过期 (>12h)' : '正常'],
@@ -4363,7 +4363,7 @@
     const kpi = data?.kpi || {};
     const roi = data?.cacheRoi || {};
     const lines = [
-      `# GemiPulse v3.3.1 用量简报 (${data?.dateRange?.start || formatLocalYmd()} ~ ${data?.dateRange?.end || formatLocalYmd()})`,
+      `# GemiPulse v3.4.0 用量简报 (${data?.dateRange?.start || formatLocalYmd()} ~ ${data?.dateRange?.end || formatLocalYmd()})`,
       '',
       `- **总 Token**: ${formatTokens(kpi.totalTokens || 0)}`,
       `- **参考费用**: ${formatUsd(kpi.estimatedCostUsd || 0)}`,

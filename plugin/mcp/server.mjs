@@ -341,7 +341,7 @@ function handleRequest(req) {
     return {
       protocolVersion: typeof params.protocolVersion === "string" ? params.protocolVersion : "2025-03-26",
       capabilities: { tools: {}, resources: {} },
-      serverInfo: { name: "gemipulse", version: "3.3.1" },
+      serverInfo: { name: "gemipulse", version: "3.4.0" },
     };
   }
   if (method === "ping") return {};

@@ -934,7 +934,7 @@ export function createAppServer(options = {}) {
       if (method === "GET" && pathname === "/api/settings/backup") {
         sendJson(req, res, 200, {
           ok: true,
-          version: "3.3.1",
+          version: "3.4.0",
           exportedAt: new Date(getNowMs()).toISOString(),
           quotaConfig: loadQuotaConfig(
             configDir,

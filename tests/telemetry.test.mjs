@@ -2303,7 +2303,7 @@ test("MCP server get_pet_studio and save_pet_settings support read-write desktop
 
     // v3.3 MCP schema & pure GemiPulse branding assertions
     const initRes = await rpc(6, "initialize", { protocolVersion: "2025-03-26" });
-    assert.equal(initRes.result?.serverInfo?.version, "3.3.1");
+    assert.equal(initRes.result?.serverInfo?.version, "3.4.0");
     const openTool = (listRes.result?.tools || []).find((t) => t.name === "open_usage_dashboard");
     assert.equal(openTool?.title, "GemiPulse");
     assert.equal(openTool?._meta?.["com.google.antigravity/ui"]?.entrypoints?.[0]?.title, "GemiPulse");
@@ -2386,8 +2386,8 @@ test("v3.2: zero legacy brand strings and version 3.2.0 across metadata, skills,
     fs.readFileSync(path.join(PROJECT_ROOT, "pets", "gemini-ichimaru-pixel", "pet.json"), "utf8")
   );
 
-  assert.equal(pkg.version, "3.3.1");
-  assert.equal(pluginJson.version, "3.3.1");
+  assert.equal(pkg.version, "3.4.0");
+  assert.equal(pluginJson.version, "3.4.0");
   assert.equal(pluginJson.displayName, "GemiPulse");
   assert.equal(sidecarJson.display_name, "GemiPulse");
   assert.equal(sidecarJson.ui_config.views[0].title, "GemiPulse");
@@ -3124,7 +3124,7 @@ test("v3.2.3/v3.4.1: gemini-4-hydrogen-tiered-high 0.5x rates and MCP stdio work
 
     const initRes = await sendRpc(1, "initialize", { protocolVersion: "2025-03-26" });
     assert.equal(initRes.result.serverInfo.name, "gemipulse");
-    assert.equal(initRes.result.serverInfo.version, "3.3.1");
+    assert.equal(initRes.result.serverInfo.version, "3.4.0");
 
     const call1 = await sendRpc(2, "tools/call", { name: "get_usage_analytics", arguments: { range: "all" } });
     assert.equal(call1.result.structuredContent.kpi.estimatedCostUsd, 1);
@@ -3863,7 +3863,7 @@ test("v3.3.0: telemetry, HTTP routes (/brain-stats, /reveal-path, /doctor, /quot
     assert.ok(anomalousStep.anomalies.includes("low_cache"));
     assert.ok(anomalousStep.anomalies.includes("high_cost"));
     assert.ok(ovAll.loess && ovAll.loess.metrics.ttftVsContext.models.length >= 1);
-    assert.equal(ovAll.doctor.version, "3.3.1");
+    assert.equal(ovAll.doctor.version, "3.4.0");
     assert.equal(ovAll.doctor.pricingVersion, PRICING_VERSION);
 
     // clientSource filter isolates IDE vs App turns
@@ -3911,7 +3911,7 @@ test("v3.3.0: telemetry, HTTP routes (/brain-stats, /reveal-path, /doctor, /quot
 
     const doctorRes = await fetch(`${server.url}/api/doctor`).then((r) => r.json());
     assert.equal(doctorRes.ok, true);
-    assert.equal(doctorRes.version, "3.3.1");
+    assert.equal(doctorRes.version, "3.4.0");
     assert.equal(doctorRes.pricingVersion, PRICING_VERSION);
 
     const parseRes = await fetch(`${server.url}/api/quota/parse`, {
@@ -3948,7 +3948,7 @@ test("v3.3.0: telemetry, HTTP routes (/brain-stats, /reveal-path, /doctor, /quot
     });
     const backup = await fetch(`${server.url}/api/settings/backup`).then((r) => r.json());
     assert.equal(backup.ok, true);
-    assert.equal(backup.version, "3.3.1");
+    assert.equal(backup.version, "3.4.0");
     assert.equal(backup.petSettings.opacity, 0.7);
     assert.equal(backup.petSettings.privacyBlur, true);
 
@@ -4003,7 +4003,7 @@ test("v3.3.0: telemetry, HTTP routes (/brain-stats, /reveal-path, /doctor, /quot
       });
 
     const mcpInit = await mcpRpc(1, "initialize", { protocolVersion: "2025-03-26" });
-    assert.equal(mcpInit.result.serverInfo.version, "3.3.1");
+    assert.equal(mcpInit.result.serverInfo.version, "3.4.0");
     const mcpList = await mcpRpc(2, "tools/list");
     const mcpNames = new Set((mcpList.result?.tools || []).map((t) => t.name));
     for (const expectedTool of [
@@ -4023,7 +4023,7 @@ test("v3.3.0: telemetry, HTTP routes (/brain-stats, /reveal-path, /doctor, /quot
     });
     assert.equal(mcpParse.result.structuredContent.ok, true);
     const mcpDoctor = await mcpRpc(4, "tools/call", { name: "get_doctor", arguments: {} });
-    assert.equal(mcpDoctor.result.structuredContent.version, "3.3.1");
+    assert.equal(mcpDoctor.result.structuredContent.version, "3.4.0");
     const mcpRevealBlocked = await mcpRpc(5, "tools/call", {
       name: "reveal_brain_path",
       arguments: { path: "/etc/hosts" },
@@ -4444,7 +4444,7 @@ test("v3.3.1: MCP HOST_ADAPT_CSS light-mode cascade fix, Markdown project tokens
   assert.ok(!/(^|\n)\[data-theme="light"\]\s*\{/.test(css), "no bare (0,1,0) light root block left to lose against :root");
   const prebuilt = fs.readFileSync(path.join(PROJECT_ROOT, "plugin", "mcp", "dashboard.html"), "utf8");
   assert.ok(prebuilt.includes(':root[data-theme-mode="system"] {'), "prebuilt dashboard.html rebuilt with cascade fix");
-  assert.ok(prebuilt.includes("version: '3.3.1'"), "prebuilt dashboard.html carries v3.3.1 appInfo");
+  assert.ok(prebuilt.includes("version: '3.4.0'"), "prebuilt dashboard.html carries v3.4.0 appInfo");
 
   // 2. Markdown export reads projectRankings tokens/costUsd (was always em-dash).
   const md = buildMarkdownReport(

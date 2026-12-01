@@ -373,7 +373,7 @@ async function handleToolCall(name, args = {}) {
   if (name === "backup_settings") {
     const backup = {
       ok: true,
-      version: "3.3.1",
+      version: "3.4.0",
       exportedAt: new Date().toISOString(),
       quotaConfig: loadQuotaConfig(configDir),
       petSettings: loadPetSettings(configDir),
