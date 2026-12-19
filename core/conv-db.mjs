@@ -6,6 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { classifyDecodeTpsSample } from "./decode-tps.mjs";
 import { inferModelIdFromDisplayName, resolveModelInfo } from "./model-catalog.mjs";
+import { isPathInsideDir } from "./platform.mjs";
 
 const DEFAULT_ANTIGRAVITY_DIR = path.join(os.homedir(), ".gemini", "antigravity");
 const ID_RE = /^[0-9a-f-]{8,}$/i;
@@ -17,11 +18,13 @@ const STEP_TOOL_GENERIC = 132;
 
 const TOP_WANT = new Set([1]);
 const META_WANT = new Set([4, 9, 11, 12, 19, 21]);
-const USAGE_WANT = new Set([2, 3, 5, 9, 10]);
+const USAGE_WANT = new Set([2, 3, 4, 5, 9, 10, 11]);
 const CTX_PARENT_WANT = new Set([1, 10]);
 const CTX_WANT = new Set([1, 3, 4]);
 const DUR_WANT = new Set([1, 2]);
 const STEP_TIME_WANT = new Set([1, 6, 7, 8, 32]);
+const STEP_CHECKPOINT_WANT = new Set([1, 6, 7, 8, 9, 28, 32]);
+const STEP_CHECKPOINT_FALLBACK_WANT = new Set([2]);
 
 const MIN_VALID_MS = Date.UTC(2020, 0, 1);
 const MAX_VALID_MS = Date.UTC(2100, 0, 1);
@@ -54,12 +57,12 @@ export function hydrateConvDbCacheEntries(entriesMap) {
 }
 
 export function exportConvDbCacheEntries(antigravityDir = DEFAULT_ANTIGRAVITY_DIR) {
-  const convPrefix = path.resolve(path.join(antigravityDir, "conversations")) + path.sep;
+  const convDir = path.join(antigravityDir, "conversations");
   const out = {};
   for (const [dbPath, rec] of convDbCache.entries()) {
-    const resolved = path.resolve(dbPath);
-    if (!resolved.startsWith(convPrefix)) continue;
+    if (!isPathInsideDir(dbPath, convDir, { strict: true })) continue;
     if (!rec || typeof rec.sig !== "string" || !rec.data) continue;
+    if (rec.openMode === "immutable" && (rec.walSize || 0) > 0) continue;
     out[dbPath] = { sig: rec.sig, data: rec.data };
   }
   return out;
@@ -426,6 +429,9 @@ function createEmptyAccumulator() {
     tpsFallbackOut: 0,
     tpsFallbackStream: 0,
     rawCalls: [],
+    gmResponseIds: new Set(),
+    cpResponseIds: new Set(),
+    checkpointCalls: [],
     userTurns: 0,
     plannerSteps: 0,
     toolRuns: 0,
@@ -455,6 +461,7 @@ function appendGmRows(acc, gmRows) {
     const inputTokens = Math.max(0, Number(u[2] || 0));
     // CRITICAL: u[3] already equals u[9] + u[10] — never add u[9] onto u[3].
     const outputTokens = Math.max(0, Number(u[3] || 0));
+    const cacheCreationTokens = Math.max(0, Number(u[4] || 0));
     const cacheReadTokens = Math.max(0, Number(u[5] || 0));
     const hasThinkingSplit = u[9] !== undefined;
     const thinkingTokens = Math.max(0, Number(u[9] || 0));
@@ -462,7 +469,11 @@ function appendGmRows(acc, gmRows) {
       u[10] !== undefined
         ? Math.max(0, Number(u[10] || 0))
         : Math.max(0, outputTokens - thinkingTokens);
-    const totalTokens = inputTokens + outputTokens + cacheReadTokens;
+    const totalTokens = inputTokens + cacheCreationTokens + outputTokens + cacheReadTokens;
+    const responseId = decodeUtf8(u[11]);
+    if (responseId) {
+      acc.gmResponseIds.add(responseId);
+    }
 
     const ctxUsed = Number(ctx[1] || 0);
     const ctxCap = Number(ctx[4] || 0);
@@ -482,8 +493,8 @@ function appendGmRows(acc, gmRows) {
       acc.gmCompactedCount += 1;
       acc.lastCpStart = cpStart;
     }
-    if (inputTokens + cacheReadTokens > 0) {
-      acc.usedTokens = inputTokens + cacheReadTokens;
+    if (inputTokens + cacheCreationTokens + cacheReadTokens > 0) {
+      acc.usedTokens = inputTokens + cacheCreationTokens + cacheReadTokens;
     } else if (ctxUsed > 0) {
       acc.usedTokens = ctxUsed;
     }
@@ -527,6 +538,7 @@ function appendGmRows(acc, gmRows) {
         model: modelName,
         modelDisplayName,
         inputTokens,
+        cacheCreationTokens,
         outputTokens,
         cacheReadTokens,
         thinkingTokens,
@@ -559,6 +571,54 @@ function appendStepRows(acc, stepRows) {
       acc.toolsByS15.push({ toolRuns: 0, toolIntervalsMs: [] });
     } else if (s.step_type === STEP_CHECKPOINT) {
       acc.checkpointSteps += 1;
+      if (s.metadata && s.metadata.length > 0) {
+        const sm = readFields(s.metadata, STEP_CHECKPOINT_WANT);
+        let usageBuf = sm[9];
+        if (!usageBuf && sm[28]) {
+          const f28 = readFields(sm[28], STEP_CHECKPOINT_FALLBACK_WANT);
+          usageBuf = f28[2];
+        }
+        if (usageBuf && usageBuf.length > 0) {
+          const u = readFields(usageBuf, USAGE_WANT);
+          const inputTokens = Math.max(0, Number(u[2] || 0));
+          const outputTokens = Math.max(0, Number(u[3] || 0));
+          const cacheCreationTokens = Math.max(0, Number(u[4] || 0));
+          const cacheReadTokens = Math.max(0, Number(u[5] || 0));
+          const hasThinkingSplit = u[9] !== undefined;
+          const thinkingTokens = Math.max(0, Number(u[9] || 0));
+          const textOutputTokens =
+            u[10] !== undefined
+              ? Math.max(0, Number(u[10] || 0))
+              : Math.max(0, outputTokens - thinkingTokens);
+          const totalTokens = inputTokens + cacheCreationTokens + outputTokens + cacheReadTokens;
+          const responseId = decodeUtf8(u[11]);
+          if (
+            totalTokens > 0 &&
+            (!responseId || (!acc.gmResponseIds.has(responseId) && !acc.cpResponseIds.has(responseId)))
+          ) {
+            if (responseId) {
+              acc.cpResponseIds.add(responseId);
+            }
+            const blobHash = responseId
+              ? crypto.createHash("sha256").update(`cp:${responseId}`).digest("hex")
+              : crypto.createHash("sha256").update(s.metadata).digest("hex");
+            acc.checkpointCalls.push({
+              stepIdx: Number.isFinite(rowIdx) ? rowIdx : 0,
+              afterS15Count: acc.s15Timestamps.length,
+              blobHash,
+              inputTokens,
+              cacheCreationTokens,
+              outputTokens,
+              cacheReadTokens,
+              thinkingTokens,
+              textOutputTokens,
+              hasThinkingSplit,
+              totalTokens,
+              createdAtMs: extractStepTimestampMs(s.metadata),
+            });
+          }
+        }
+      }
     } else if (s.step_type === STEP_TOOL_GENERIC) {
       acc.toolRuns += 1;
       const bucket =
@@ -648,6 +708,54 @@ function finalizeAccumulator(acc, fallbackMtimeMs) {
     };
   }
 
+  if (acc.checkpointCalls.length > 0) {
+    for (const cp of acc.checkpointCalls) {
+      let inheritedModel = acc.latestModel || "unknown";
+      let inheritedDisplayName = "";
+      if (N > 0) {
+        let refIdx = 0;
+        if (cp.afterS15Count > 0) {
+          refIdx =
+            M > 0
+              ? Math.min(N - 1, Math.max(0, Math.floor(((cp.afterS15Count - 1) * N) / M)))
+              : Math.min(N - 1, cp.afterS15Count - 1);
+        }
+        const refCall = acc.rawCalls[refIdx];
+        if (refCall) {
+          if (refCall.model && refCall.model !== "unknown") inheritedModel = refCall.model;
+          if (refCall.modelDisplayName) inheritedDisplayName = refCall.modelDisplayName;
+        }
+      }
+      const tsMs = cp.createdAtMs !== null ? cp.createdAtMs : fallbackMtimeMs;
+      const timestampSource = cp.createdAtMs !== null ? "checkpoint_step23" : "fallback";
+      calls.push({
+        idx: cp.stepIdx,
+        blobHash: cp.blobHash,
+        model: inheritedModel,
+        modelDisplayName: inheritedDisplayName,
+        inputTokens: cp.inputTokens,
+        cacheCreationTokens: cp.cacheCreationTokens,
+        outputTokens: cp.outputTokens,
+        cacheReadTokens: cp.cacheReadTokens,
+        thinkingTokens: cp.thinkingTokens,
+        textOutputTokens: cp.textOutputTokens,
+        hasThinkingSplit: cp.hasThinkingSplit,
+        totalTokens: cp.totalTokens,
+        contextUsed: cp.inputTokens + cp.cacheCreationTokens + cp.cacheReadTokens,
+        contextLimit: acc.explicitLimitTokens,
+        cpStart: 0,
+        ttftSec: 0,
+        streamingSec: 0,
+        createdAtMs: tsMs,
+        timestampSource,
+        toolRuns: 0,
+        toolIntervalsMs: [],
+        isCheckpoint: true,
+      });
+    }
+    calls.sort((a, b) => a.createdAtMs - b.createdAtMs || (a.idx || 0) - (b.idx || 0));
+  }
+
   const compactedCount = Math.max(acc.gmCompactedCount, acc.checkpointSteps);
   const toolTimeSec = sumMergedIntervals(acc.toolIntervalsSec);
   const activeTimeSec = acc.ttftSec + acc.streamingSec + toolTimeSec;
@@ -712,72 +820,7 @@ function queryConvDbFull(db, fallbackMtimeMs) {
       .all();
     appendStepRows(acc, stepRows);
   }
-  return { acc, parsed: finalizeAccumulator(acc, fallbackMtimeMs) };
-}
-
-function queryConvDbIncremental(db, prevAcc, fallbackMtimeMs) {
-  const tables = new Set(
-    db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map((t) => t.name)
-  );
-
-  let gmCnt = 0;
-  let maxGmIdx = -1;
-  if (tables.has("gen_metadata")) {
-    const row = db
-      .prepare("SELECT COUNT(*) AS cnt, COALESCE(MAX(idx), -1) AS maxIdx FROM gen_metadata")
-      .get();
-    gmCnt = Number(row?.cnt) || 0;
-    maxGmIdx = Number(row?.maxIdx ?? -1);
-  }
-
-  let stepCnt = 0;
-  let maxStepIdx = -1;
-  if (tables.has("steps")) {
-    const row = db
-      .prepare("SELECT COUNT(*) AS cnt, COALESCE(MAX(idx), -1) AS maxIdx FROM steps")
-      .get();
-    stepCnt = Number(row?.cnt) || 0;
-    maxStepIdx = Number(row?.maxIdx ?? -1);
-  }
-
-  if (gmCnt < prevAcc.gmRowCount || stepCnt < prevAcc.stepRowCount) {
-    return queryConvDbFull(db, fallbackMtimeMs);
-  }
-
-  // Clone mutable accumulator structures before appending delta rows.
-  const acc = {
-    ...prevAcc,
-    rawCalls: [...prevAcc.rawCalls],
-    toolIntervalsSec: [...prevAcc.toolIntervalsSec],
-    s15Timestamps: [...prevAcc.s15Timestamps],
-    toolsByS15: prevAcc.toolsByS15.map((b) => ({
-      toolRuns: b.toolRuns,
-      toolIntervalsMs: [...b.toolIntervalsMs],
-    })),
-    prePlannerTools: {
-      toolRuns: prevAcc.prePlannerTools.toolRuns,
-      toolIntervalsMs: [...prevAcc.prePlannerTools.toolIntervalsMs],
-    },
-  };
-
-  if (tables.has("gen_metadata") && maxGmIdx > prevAcc.maxGmIdx) {
-    const newGmRows = db
-      .prepare("SELECT idx, data FROM gen_metadata WHERE idx > ? ORDER BY idx ASC")
-      .all(prevAcc.maxGmIdx);
-    appendGmRows(acc, newGmRows);
-  }
-  if (tables.has("steps") && maxStepIdx > prevAcc.maxStepIdx) {
-    const newStepRows = db
-      .prepare("SELECT idx, step_type, metadata FROM steps WHERE idx > ? ORDER BY idx ASC")
-      .all(prevAcc.maxStepIdx);
-    appendStepRows(acc, newStepRows);
-  }
-
-  if (acc.gmRowCount !== gmCnt || acc.stepRowCount !== stepCnt) {
-    return queryConvDbFull(db, fallbackMtimeMs);
-  }
-
-  return { acc, parsed: finalizeAccumulator(acc, fallbackMtimeMs) };
+  return { parsed: finalizeAccumulator(acc, fallbackMtimeMs) };
 }
 
 function isRetryableSqliteOpenOrLockError(err) {
@@ -835,7 +878,7 @@ function readConvDbEntry(dbPath, todayOverride = null) {
           sig,
           cachedDate: today,
           openMode: "normal",
-          acc: null,
+          walSize,
           data: diskRec.data,
         });
         convDbRevision += 1;
@@ -856,10 +899,7 @@ function readConvDbEntry(dbPath, todayOverride = null) {
   try {
     db = new DatabaseSync(`${fileUriBase}?mode=ro`, { readOnly: true });
     db.exec("PRAGMA busy_timeout = 3000;");
-    result =
-      cached?.acc && cached?.cachedDate === today
-        ? queryConvDbIncremental(db, cached.acc, fallbackMtimeMs)
-        : queryConvDbFull(db, fallbackMtimeMs);
+    result = queryConvDbFull(db, fallbackMtimeMs);
   } catch (err) {
     if (db) {
       try {
@@ -916,7 +956,9 @@ function readConvDbEntry(dbPath, todayOverride = null) {
     ...result.parsed,
   };
 
-  setLruCache(dbPath, { sig, cachedDate: today, openMode, acc: result.acc, data: entry });
+  if (!(openMode === "immutable" && walSize > 0)) {
+    setLruCache(dbPath, { sig, cachedDate: today, openMode, walSize, data: entry });
+  }
   convDbRevision += 1;
   return entry;
 }

@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { ensureMigratedConfigDir } from "./config-dir.mjs";
+import { writeFileAtomicSync } from "./platform.mjs";
 
 /**
  * Pure, read-only, strictly monotonic XP & engineering achievement derivation (F15).
@@ -100,9 +101,7 @@ function persistHighWaterMark(configDir, hwm) {
   try {
     ensureMigratedConfigDir(configDir);
     const file = path.join(configDir, "achievements_hwm.json");
-    const tmp = `${file}.tmp-${process.pid}-${Date.now()}`;
-    fs.writeFileSync(tmp, `${JSON.stringify(hwm, null, 2)}\n`, "utf8");
-    fs.renameSync(tmp, file);
+    writeFileAtomicSync(file, `${JSON.stringify(hwm, null, 2)}\n`, { encoding: "utf8" });
   } catch {
     // non-fatal
   }

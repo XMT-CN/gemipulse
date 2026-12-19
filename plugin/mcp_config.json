@@ -1,9 +1,10 @@
 {
   "mcpServers": {
     "gemipulse": {
-      "command": "bash",
+      "command": "node",
       "args": [
-        "${PLUGIN_ROOT}/bin/run-mcp.sh",
+        "--no-warnings",
+        "${PLUGIN_ROOT}/mcp/server.mjs",
         "--data_dir=${PLUGIN_DATA}"
       ]
     }

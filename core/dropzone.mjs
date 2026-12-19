@@ -136,26 +136,49 @@ function detectImageExtensionFromBuffer(buf) {
   return ".png";
 }
 
-function getBlockedPathPrefixes() {
-  const home = os.homedir();
-  return [
+function getBlockedPathPrefixes(platform = process.platform, env = process.env, homedir = os.homedir()) {
+  const sep = platform === "win32" ? path.win32.sep : path.sep;
+  const joinPath = platform === "win32" ? path.win32.join : path.join;
+  const list = [
     "/System/",
     "/etc/",
     "/private/etc/",
     "/var/db/",
     "/private/var/db/",
     "/dev/",
-    path.join(home, ".ssh") + path.sep,
-    path.join(home, ".gnupg") + path.sep,
-    path.join(home, ".aws") + path.sep,
-    path.join(home, "Library", "Keychains") + path.sep,
+    joinPath(homedir, ".ssh") + sep,
+    joinPath(homedir, ".gnupg") + sep,
+    joinPath(homedir, ".aws") + sep,
+    joinPath(homedir, "Library", "Keychains") + sep,
   ];
+  const systemRoot = (env?.SystemRoot && String(env.SystemRoot).trim()) || (env?.WINDIR && String(env.WINDIR).trim()) || "C:\\Windows";
+  const programData = (env?.ProgramData && String(env.ProgramData).trim()) || "C:\\ProgramData";
+  const appData = (env?.APPDATA && String(env.APPDATA).trim()) || path.win32.join(homedir, "AppData", "Roaming");
+  const localAppData = (env?.LOCALAPPDATA && String(env.LOCALAPPDATA).trim()) || path.win32.join(homedir, "AppData", "Local");
+  list.push(
+    systemRoot.replace(/[\\/]+$/, "") + "\\",
+    path.win32.join(programData, "Microsoft", "Crypto") + "\\",
+    path.win32.join(appData, "Microsoft", "Protect") + "\\",
+    path.win32.join(appData, "Microsoft", "Credentials") + "\\",
+    path.win32.join(localAppData, "Microsoft", "Credentials") + "\\",
+    path.win32.join(homedir, "NTUSER.DAT") + "\\",
+  );
+  return list;
+}
+
+export function isBlockedDropPath(absPath, opts = {}) {
+  const normalized = String(absPath || "").trim().toLowerCase();
+  if (!normalized) return false;
+  const prefixes = getBlockedPathPrefixes(opts.platform, opts.env, opts.homedir).map((p) => p.toLowerCase());
+  const normalizedFwd = normalized.replace(/\\/g, "/");
+  return prefixes.some((p) => {
+    const pFwd = p.replace(/\\/g, "/");
+    return normalizedFwd === pFwd.slice(0, -1) || normalizedFwd.startsWith(pFwd);
+  });
 }
 
 function isBlockedPath(absPath) {
-  const normalized = String(absPath || "").toLowerCase();
-  const prefixes = getBlockedPathPrefixes().map((p) => p.toLowerCase());
-  return prefixes.some((p) => normalized === p.slice(0, -1) || normalized.startsWith(p));
+  return isBlockedDropPath(absPath);
 }
 
 function assertSafeDropFilePath(rawPath) {
@@ -267,6 +290,7 @@ async function compressSingleImage(filePath, origSize, dropDir, opts = {}) {
 }
 
 function resolveFfmpegBin() {
+  if (process.platform === "win32") return "ffmpeg";
   for (const cand of ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "ffmpeg"]) {
     if (cand === "ffmpeg" || fs.existsSync(cand)) return cand;
   }

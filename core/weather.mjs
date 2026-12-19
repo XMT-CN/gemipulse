@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DEFAULT_CONFIG_DIR, ensureMigratedConfigDir } from "./config-dir.mjs";
+import { writeFileAtomicSync } from "./platform.mjs";
 
 const WEATHER_TTL_MS = 2 * 60 * 60 * 1000; // 2h low-frequency cache
 const FETCH_TIMEOUT_MS = 4000;
@@ -61,9 +62,7 @@ function writeDiskCache(configDir, payload) {
   try {
     ensureMigratedConfigDir(configDir);
     const file = path.join(configDir, "weather_cache.json");
-    const tmp = `${file}.tmp-${process.pid}-${Date.now()}`;
-    fs.writeFileSync(tmp, `${JSON.stringify(payload)}\n`, "utf8");
-    fs.renameSync(tmp, file);
+    writeFileAtomicSync(file, `${JSON.stringify(payload)}\n`, { encoding: "utf8" });
   } catch {
     // non-fatal
   }

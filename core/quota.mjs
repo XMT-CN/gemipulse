@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { DEFAULT_CONFIG_DIR, ensureMigratedConfigDir } from "./config-dir.mjs";
 import { listPools, resolveModelInfo } from "./model-catalog.mjs";
+import { resolveAntigravityAppStoragePaths, writeFileAtomicSync } from "./platform.mjs";
 import { DEFAULT_PRICING_TABLE, estimateTurnCostUsd, loadPricingTable } from "./pricing.mjs";
 
 export { DEFAULT_CONFIG_DIR };
@@ -38,6 +39,48 @@ export const EWLS_PRIOR_PCT = 10;
 export const EWLS_PRIOR_WEIGHT = 0.50;
 export const EWLS_MIN_IMPLIED_MULT = 0.15;
 export const EWLS_MAX_IMPLIED_MULT = 3.5;
+
+export const CARPOOL_RESET_SHIFT_TOLERANCE_MS = 3 * 3600_000;
+export const CARPOOL_REBOUND_PCT_THRESHOLD = 10;
+export const CARPOOL_FULL_REBOUND_MIN_PREV_PCT = 95;
+export const CARPOOL_FULL_REBOUND_TARGET_PCT = 99.5;
+export const CARPOOL_CONTAMINATION_RATIO = 1.25;
+export const CARPOOL_RATE_QUANTILE = 0.80;
+export const CARPOOL_STRONG_SPAN_MIN_DELTA_PCT = 5;
+export const CARPOOL_INTERVAL_OCR_NOISE_PCT = 0.8;
+export const CARPOOL_INTERVAL_SOLO_MIN_SHARE_RATIO = 0.70;
+export const CARPOOL_PASSIVE_5H_TEAMMATE_NOISE_PCT = 1.5;
+export const CARPOOL_TEAMMATE_MAX_RATE_PP5H_PER_HOUR = 4.5;
+export const CARPOOL_TEAMMATE_MIN_SPANS = 2;
+export const CARPOOL_TEAMMATE_MIN_POSITIVE_SPANS = 2;
+export const CARPOOL_TEAMMATE_MIN_OBSERVED_HOURS = 3;
+export const CARPOOL_TEAMMATE_POSITIVE_MIN_PP5H = 1.5;
+export const CARPOOL_TEAMMATE_RIDGE_LAMBDA = 1.5;
+export const CARPOOL_TEAMMATE_WEEKDAY_SMOOTH = 0.6;
+export const CARPOOL_TEAMMATE_MAX_PROJECTION_HOURS = 48;
+export const CARPOOL_TEAMMATE_5H_ROLLOVER_MIN_DROP_PCT = 1.0;
+export const CARPOOL_WEEKLY_FALLBACK_MAX_AGE_DAYS = 28;
+export const CARPOOL_TINY_SPAN_MAX_DELTA_PCT = 2;
+export const CARPOOL_TINY_SPAN_UPPER_SPIKE_RATIO = 1.65;
+export const CARPOOL_OUTLIER_SPIKE_RATIO = 2.0;
+export const CARPOOL_MAX_PREVIOUS_CYCLES = 5;
+export const CARPOOL_DEFAULT_SEATS = 3;
+
+// P0: Read-only Multigravity (mgy) calibration sync & 6-minute weekly reset debounce constants
+export const WEEKLY_RESET_SHIFT_MIN_MS = 2 * 3600_000;
+export const EARLY_WEEKLY_RESET_LEAD_MS = 2 * 3600_000;
+export const EARLY_WEEKLY_RESET_CONFIRM_MS = 6 * 60_000;
+export const EARLY_WEEKLY_RESET_MATCH_TOL_MS = 2 * 60_000;
+
+// P1: 15-minute sudden drop anomaly & carpool teammate spike alert constants
+export const ANOMALY_WINDOW_MS = 15 * 60_000;
+export const ANOMALY_RING_RETENTION_MS = 20 * 60_000;
+export const ANOMALY_COOLDOWN_MS = 15 * 60_000;
+export const ANOMALY_FIVE_HOUR_DROP_PCT = 45;
+export const ANOMALY_WEEKLY_DROP_PCT = 15;
+export const ANOMALY_CARPOOL_TEAMMATE_5H_DROP_PCT = 10;
+export const ANOMALY_CARPOOL_TEAMMATE_7D_DROP_PCT = 5;
+export const BONUS_RESET_BANNER_TTL_MS = 30 * 60_000;
 
 export const DEFAULT_POOL_BUDGETS = Object.freeze({
   gemini: Object.freeze({
@@ -161,16 +204,22 @@ export function getGeminiQuotaFamilyMultiplier(model) {
  */
 export function getTurnQuotaCostUsd(turn, poolId = null, pricingTable = DEFAULT_PRICING_TABLE) {
   const inp = Math.max(0, Number(turn?.inputTokens) || 0);
+  const cc = Math.max(0, Number(turn?.cacheCreationTokens) || 0);
   const out = Math.max(0, Number(turn?.outputTokens) || 0);
   const cr = Math.max(0, Number(turn?.cacheReadTokens) || 0);
-  const hasTokenBreakdown = inp > 0 || out > 0 || cr > 0;
+  const hasTokenBreakdown = inp > 0 || cc > 0 || out > 0 || cr > 0;
 
   let baseUsd = 0;
   if (hasTokenBreakdown) {
     const r = resolveBaseModelRates(turn?.model, pricingTable);
     if (r) {
+      const ccRate =
+        Number.isFinite(Number(r.cacheCreation)) && Number(r.cacheCreation) >= 0
+          ? Number(r.cacheCreation)
+          : Number(r.input) || 0;
       baseUsd =
         (inp * (Number(r.input) || 0) +
+          cc * ccRate +
           cr * (Number(r.cacheRead) || 0) * QUOTA_CACHE_READ_WEIGHT +
           out * (Number(r.output) || 0)) /
         1_000_000;
@@ -395,10 +444,24 @@ const appStorageAccountCache = new Map();
  * Reads ONLY "agy.onboarding.lastLoginUsername" from app_storage.json (cached by mtimeMs + size).
  */
 export function detectActiveAntigravityAccount(opts = {}) {
-  const storagePath =
-    opts?.appStoragePath ??
-    process.env.GEMIPULSE_APP_STORAGE_PATH ??
-    path.join(os.homedir(), "Library", "Application Support", "Antigravity", "app_storage.json");
+  const explicitPath = opts?.appStoragePath ?? process.env.GEMIPULSE_APP_STORAGE_PATH;
+  let storagePath = null;
+  if (typeof explicitPath === "string") {
+    storagePath = explicitPath.trim() ? explicitPath : null;
+  } else {
+    const candidates = resolveAntigravityAppStoragePaths({
+      platform: opts?.platform || process.platform,
+      env: opts?.env || process.env,
+      homedir: opts?.homedir || os.homedir(),
+    });
+    storagePath = candidates.find((cand) => {
+      try {
+        return fs.statSync(cand).isFile();
+      } catch {
+        return false;
+      }
+    }) || candidates[0] || null;
+  }
   if (typeof storagePath !== "string" || !storagePath.trim()) return null;
   try {
     const stat = fs.statSync(storagePath);
@@ -435,9 +498,7 @@ export function detectActiveAntigravityAccount(opts = {}) {
 function writeQuotaConfigAtomic(configDir, config) {
   fs.mkdirSync(configDir, { recursive: true });
   const configPath = path.join(configDir, "quota_config.json");
-  const tmpPath = `${configPath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  fs.writeFileSync(tmpPath, `${JSON.stringify(config, null, 2)}\n`, "utf8");
-  fs.renameSync(tmpPath, configPath);
+  writeFileAtomicSync(configPath, `${JSON.stringify(config, null, 2)}\n`, { encoding: "utf8" });
   return configPath;
 }
 
@@ -583,6 +644,96 @@ function normalizePoolConfig(poolId, rawPool, planTier = DEFAULT_PLAN_TIER, opts
   return out;
 }
 
+function createDefaultCarpoolPoolState() {
+  return {
+    cycleStartAt: null,
+    cycleResetAt: null,
+    cycleResetReason: "auto",
+    manualOffsetPct: 0,
+    previousCycles: [],
+  };
+}
+
+export function createDefaultCarpoolConfig() {
+  return {
+    enabled: false,
+    seats: CARPOOL_DEFAULT_SEATS,
+    warnThresholdPct: round1(100 / CARPOOL_DEFAULT_SEATS),
+    pools: {
+      gemini: createDefaultCarpoolPoolState(),
+      claudeGpt: createDefaultCarpoolPoolState(),
+    },
+  };
+}
+
+function normalizeCarpoolPoolState(raw) {
+  const src = raw && typeof raw === "object" ? raw : {};
+  const cycleStartAt =
+    typeof src.cycleStartAt === "string" && Number.isFinite(Date.parse(src.cycleStartAt))
+      ? new Date(Date.parse(src.cycleStartAt)).toISOString()
+      : null;
+  const cycleResetAt =
+    typeof src.cycleResetAt === "string" && Number.isFinite(Date.parse(src.cycleResetAt))
+      ? new Date(Date.parse(src.cycleResetAt)).toISOString()
+      : null;
+  const allowedReasons = new Set([
+    "auto",
+    "natural_reset",
+    "reset_time_shifted",
+    "fraction_rebounded",
+    "manual_reset",
+  ]);
+  const cycleResetReason = allowedReasons.has(src.cycleResetReason) ? src.cycleResetReason : "auto";
+  const rawOff = Number(src.manualOffsetPct);
+  const manualOffsetPct = Number.isFinite(rawOff) ? round1(clamp(rawOff, 0, 100)) : 0;
+  const prevRaw = Array.isArray(src.previousCycles) ? src.previousCycles : [];
+  const previousCycles = prevRaw
+    .filter((item) => item && typeof item === "object")
+    .slice(0, CARPOOL_MAX_PREVIOUS_CYCLES)
+    .map((item) => ({
+      startedAt: typeof item.startedAt === "string" ? item.startedAt : null,
+      endedAt: typeof item.endedAt === "string" ? item.endedAt : null,
+      resetAt: typeof item.resetAt === "string" ? item.resetAt : null,
+      reason: typeof item.reason === "string" ? item.reason : "natural_reset",
+      localSharePct: Number.isFinite(Number(item.localSharePct))
+        ? round1(clamp(Number(item.localSharePct), 0, 100))
+        : null,
+      accountUsedPct: Number.isFinite(Number(item.accountUsedPct))
+        ? round1(clamp(Number(item.accountUsedPct), 0, 100))
+        : null,
+      localQuotaCostUsd: Number.isFinite(Number(item.localQuotaCostUsd))
+        ? Number(Number(item.localQuotaCostUsd).toFixed(4))
+        : null,
+    }));
+  return {
+    cycleStartAt,
+    cycleResetAt,
+    cycleResetReason,
+    manualOffsetPct,
+    previousCycles,
+  };
+}
+
+export function normalizeCarpoolConfig(raw) {
+  const src = raw && typeof raw === "object" ? raw : {};
+  const rawSeats = Number.parseInt(String(src.seats ?? CARPOOL_DEFAULT_SEATS), 10);
+  const seats = Number.isFinite(rawSeats) ? clamp(rawSeats, 2, 10) : CARPOOL_DEFAULT_SEATS;
+  const rawWarn = Number(src.warnThresholdPct);
+  const warnThresholdPct =
+    Number.isFinite(rawWarn) && rawWarn >= 1 && rawWarn <= 100
+      ? round1(rawWarn)
+      : round1(100 / seats);
+  return {
+    enabled: Boolean(src.enabled),
+    seats,
+    warnThresholdPct,
+    pools: {
+      gemini: normalizeCarpoolPoolState(src.pools?.gemini),
+      claudeGpt: normalizeCarpoolPoolState(src.pools?.claudeGpt),
+    },
+  };
+}
+
 function loadQuotaConfigInternal(configDir = DEFAULT_CONFIG_DIR, opts = {}) {
   ensureMigratedConfigDir(configDir);
   const configPath = path.join(configDir, "quota_config.json");
@@ -597,6 +748,7 @@ function loadQuotaConfigInternal(configDir = DEFAULT_CONFIG_DIR, opts = {}) {
 
   const isLegacyCostBasis = Boolean(raw) && raw.costBasis !== QUOTA_COST_BASIS;
   let planTier = normalizePlanTier(raw?.planTier);
+  let carpool = normalizeCarpoolConfig(raw?.carpool);
   let pools = {
     gemini: normalizePoolConfig("gemini", raw?.pools?.gemini, planTier, { isLegacyCostBasis }),
     claudeGpt: normalizePoolConfig("claudeGpt", raw?.pools?.claudeGpt, planTier, { isLegacyCostBasis }),
@@ -611,6 +763,7 @@ function loadQuotaConfigInternal(configDir = DEFAULT_CONFIG_DIR, opts = {}) {
       accounts[key] = {
         accountLabel: typeof prof.accountLabel === "string" ? prof.accountLabel : null,
         planTier: pTier,
+        carpool: normalizeCarpoolConfig(prof.carpool),
         pools: {
           gemini: normalizePoolConfig("gemini", prof.pools?.gemini, pTier, {
             isLegacyCostBasis: Boolean(profIsLegacy),
@@ -680,6 +833,7 @@ function loadQuotaConfigInternal(configDir = DEFAULT_CONFIG_DIR, opts = {}) {
       accounts[activeAccountKey] = {
         accountLabel: activeAccountLabel,
         planTier,
+        carpool: structuredClone(carpool),
         pools: structuredClone(pools),
         updatedAt,
         lastSeenAt: nowIso,
@@ -691,6 +845,7 @@ function loadQuotaConfigInternal(configDir = DEFAULT_CONFIG_DIR, opts = {}) {
       accounts[activeAccountKey] = {
         accountLabel: activeAccountLabel || null,
         planTier,
+        carpool: structuredClone(carpool),
         pools: structuredClone(pools),
         updatedAt,
         lastSeenAt: nowIso,
@@ -706,6 +861,7 @@ function loadQuotaConfigInternal(configDir = DEFAULT_CONFIG_DIR, opts = {}) {
 
       if (nextProf) {
         planTier = normalizePlanTier(nextProf.planTier);
+        carpool = normalizeCarpoolConfig(nextProf.carpool);
         pools = {
           gemini: normalizePoolConfig("gemini", nextProf.pools?.gemini, planTier),
           claudeGpt: normalizePoolConfig("claudeGpt", nextProf.pools?.claudeGpt, planTier),
@@ -717,12 +873,14 @@ function loadQuotaConfigInternal(configDir = DEFAULT_CONFIG_DIR, opts = {}) {
         accounts[activeAccountKey] = {
           ...nextProf,
           accountLabel: activeAccountLabel,
+          carpool: structuredClone(carpool),
           lastSeenAt: nowIso,
           accountSwitchedAt,
           needsCalibration,
         };
       } else {
         planTier = DEFAULT_PLAN_TIER;
+        carpool = createDefaultCarpoolConfig();
         pools = {
           gemini: createDefaultPoolConfig("gemini", planTier),
           claudeGpt: createDefaultPoolConfig("claudeGpt", planTier),
@@ -732,6 +890,7 @@ function loadQuotaConfigInternal(configDir = DEFAULT_CONFIG_DIR, opts = {}) {
         accounts[activeAccountKey] = {
           accountLabel: activeAccountLabel,
           planTier,
+          carpool: structuredClone(carpool),
           pools: structuredClone(pools),
           updatedAt: null,
           lastSeenAt: nowIso,
@@ -745,6 +904,7 @@ function loadQuotaConfigInternal(configDir = DEFAULT_CONFIG_DIR, opts = {}) {
         accounts[activeAccountKey] = {
           accountLabel: activeAccountLabel,
           planTier,
+          carpool: structuredClone(carpool),
           pools: structuredClone(pools),
           updatedAt,
           lastSeenAt: nowIso,
@@ -760,10 +920,20 @@ function loadQuotaConfigInternal(configDir = DEFAULT_CONFIG_DIR, opts = {}) {
     }
   }
 
+  const pendingWeeklyResets =
+    raw?.pendingWeeklyResets && typeof raw.pendingWeeklyResets === "object" && !Array.isArray(raw.pendingWeeklyResets)
+      ? structuredClone(raw.pendingWeeklyResets)
+      : {};
+  const lastBonusResets =
+    raw?.lastBonusResets && typeof raw.lastBonusResets === "object" && !Array.isArray(raw.lastBonusResets)
+      ? structuredClone(raw.lastBonusResets)
+      : {};
+
   const config = {
     version: 1,
     costBasis: QUOTA_COST_BASIS,
     planTier,
+    carpool,
     activeAccountKey,
     activeAccountLabel,
     accountSwitchedAt,
@@ -771,6 +941,8 @@ function loadQuotaConfigInternal(configDir = DEFAULT_CONFIG_DIR, opts = {}) {
     updatedAt,
     pools,
     accounts,
+    pendingWeeklyResets,
+    lastBonusResets,
   };
 
   if (switchedOnDisk && opts?.persistAccountSwitch !== false && !opts?.dryRun) {
@@ -1007,17 +1179,31 @@ function evaluateRollingBudgetWindow(
   };
 }
 
+function isIdleWindowPlaceholder(winConfig, rawAnchorMs, rawResetMs, windowMs) {
+  if (!winConfig || !Number.isFinite(rawAnchorMs) || !Number.isFinite(rawResetMs) || !(windowMs > 0)) {
+    return false;
+  }
+  const rem = Number(winConfig.remainingPct);
+  if (!Number.isFinite(rem) || rem < 99.9) return false;
+  if (String(winConfig.anchorSource || "").toLowerCase().includes("swarm")) return false;
+  return Math.abs(rawResetMs - rawAnchorMs - windowMs) <= 2 * 60_000;
+}
+
 /**
- * Advance an expired 5h quota window by anchoring each new 5h cycle to the
- * earliest pool turn timestamp >= the previous cycle's expiration (and >= minTurnMs).
- * If no turn has occurred since expiration, the pool stays at 100% waiting for the first turn.
+ * Advance an expired 5h quota window.
+ * - Default (solo) mode: anchors each new 5h cycle to the earliest pool turn >= expiration.
+ * - Phase-locked active mode (`options.phaseLockActive === true`, used for carpool active 5h clocks):
+ *   preserves Antigravity's exact +5h00m server reset phase across active slots (matching 23/23 empirical
+ *   same-day rollovers within <=1.4m), and transitions to idle/wake-up only after a completely empty
+ *   5h slot (zero local turns and negligible expected teammate burn, e.g. overnight sleep).
  */
 export function rollForwardFiveHourWindow(
   poolTurns,
   expiredResetMs,
   nowMs,
   windowMs = FIVE_HOUR_MS,
-  minTurnMs = 0
+  minTurnMs = 0,
+  options = null
 ) {
   const effectiveFloorMs =
     Number.isFinite(minTurnMs) && minTurnMs > 0
@@ -1033,6 +1219,75 @@ export function rollForwardFiveHourWindow(
     }
   }
   postResetTimes.sort((a, b) => a - b);
+
+  if (options?.phaseLockActive) {
+    const isSlotActiveFn = typeof options.isSlotActiveFn === "function" ? options.isSlotActiveFn : null;
+    const findWakeMsFn = typeof options.findWakeMsFn === "function" ? options.findWakeMsFn : null;
+    const hasLocalInSlot = (slotStartMs, slotEndMs) => {
+      for (let i = 0; i < postResetTimes.length; i++) {
+        const ts = postResetTimes[i];
+        if (ts >= slotEndMs) break;
+        if (ts >= slotStartMs) return true;
+      }
+      return false;
+    };
+    const firstLocalAfter = (floorMs) => {
+      for (let i = 0; i < postResetTimes.length; i++) {
+        if (postResetTimes[i] >= floorMs) return postResetTimes[i];
+      }
+      return null;
+    };
+
+    let startMs = expiredResetMs;
+    let endMs = startMs + windowMs;
+    // Slot 1 [expiredResetMs, expiredResetMs + 5h] is immediately phase-locked after an active cycle.
+    while (endMs <= nowMs) {
+      const slotActive =
+        hasLocalInSlot(startMs, endMs) || Boolean(isSlotActiveFn && isSlotActiveFn(startMs, endMs));
+      if (slotActive) {
+        startMs = endMs;
+        endMs = startMs + windowMs;
+      } else {
+        // Entire 5h slot had 0 local turns and 0 expected teammate burn (overnight sleep) -> server went idle.
+        const idleFloorMs = Math.max(endMs, effectiveFloorMs);
+        const locWake = firstLocalAfter(idleFloorMs);
+        const tmWake = findWakeMsFn ? findWakeMsFn(idleFloorMs, nowMs) : null;
+        const candidates = [locWake, tmWake].filter((v) => Number.isFinite(v) && v >= idleFloorMs && v <= nowMs);
+        if (candidates.length === 0) {
+          return {
+            waitingForFirstTurn: true,
+            windowStartMs: idleFloorMs,
+            resetMs: nowMs + windowMs,
+            phaseLocked: false,
+          };
+        }
+        const wakeStartMs = Math.min(...candidates);
+        // Never allow an unconfirmed inferred teammate wake-up to prematurely expire right before nowMs.
+        if (
+          !Number.isFinite(locWake) &&
+          Number.isFinite(tmWake) &&
+          wakeStartMs === tmWake &&
+          wakeStartMs + windowMs <= nowMs
+        ) {
+          const clampedStart = Math.max(idleFloorMs, nowMs - windowMs + 30 * 60_000);
+          return {
+            waitingForFirstTurn: false,
+            windowStartMs: clampedStart,
+            resetMs: clampedStart + windowMs,
+            phaseLocked: false,
+          };
+        }
+        startMs = wakeStartMs;
+        endMs = startMs + windowMs;
+      }
+    }
+    return {
+      waitingForFirstTurn: false,
+      windowStartMs: startMs,
+      resetMs: endMs,
+      phaseLocked: true,
+    };
+  }
 
   let cursorMs = expiredResetMs;
   for (let i = 0; i < postResetTimes.length; i++) {
@@ -1105,28 +1360,111 @@ function evaluateCalibratedWindow(
     );
   }
 
+  const idlePlaceholder = isIdleWindowPlaceholder(winConfig, rawAnchorMs, rawResetMs, windowMs);
+  const refinedResetMs =
+    !idlePlaceholder &&
+    Number.isFinite(Number(usageOptions.refinedResetMs)) &&
+    Number(usageOptions.refinedResetMs) > rawAnchorMs
+      ? Number(usageOptions.refinedResetMs)
+      : rawResetMs;
+
   let effectiveAnchorMs = rawAnchorMs;
   let effectiveBaseRemaining = clamp(winConfig.remainingPct, 0, 100);
-  let effectiveResetMs = rawResetMs;
+  let effectiveResetMs = refinedResetMs;
   let rolledOverFiveHour = false;
   let rolledOverWeekly = false;
   let waitingForFirstTurn = false;
+  let phaseLockedRollover = false;
 
-  // Auto-reset whenever the calibrated resetAt boundary has passed.
-  if (nowMs >= effectiveResetMs) {
+  // Idle 100% placeholder (e.g. OCR saw "100% · 5h 0m" or "100% · 7d 0h" while idle):
+  // timer does not start until the first post-anchor turn (or teammate wake-up in carpool mode).
+  if (idlePlaceholder) {
+    const floorMs = minTurnMs > 0 ? Math.max(rawAnchorMs, minTurnMs) : rawAnchorMs;
+    let firstTurnMs = Infinity;
+    for (const t of poolTurns) {
+      const ts = Number(t?.createdAtMs);
+      if (Number.isFinite(ts) && ts > floorMs && ts <= nowMs && ts < firstTurnMs) {
+        firstTurnMs = ts;
+      }
+    }
+    const tmWakeMs =
+      windowMs === FIVE_HOUR_MS && typeof usageOptions.findWakeMsFn === "function"
+        ? usageOptions.findWakeMsFn(floorMs, nowMs)
+        : null;
+    const hasLocalTurn = Number.isFinite(firstTurnMs);
+    const hasTmWake = Number.isFinite(tmWakeMs) && tmWakeMs > floorMs && tmWakeMs <= nowMs;
+    if (!hasLocalTurn && !hasTmWake) {
+      waitingForFirstTurn = true;
+      effectiveBaseRemaining = 100;
+      effectiveResetMs = nowMs + windowMs;
+    } else {
+      let startMs = hasLocalTurn && hasTmWake ? Math.min(firstTurnMs, tmWakeMs) : hasLocalTurn ? firstTurnMs : tmWakeMs;
+      if (!hasLocalTurn && hasTmWake && startMs + windowMs <= nowMs) {
+        startMs = Math.max(floorMs, nowMs - windowMs + 30 * 60_000);
+      }
+      effectiveAnchorMs = startMs;
+      effectiveBaseRemaining = 100;
+      effectiveResetMs = startMs + windowMs;
+      if (windowMs === FIVE_HOUR_MS) {
+        rolledOverFiveHour = true;
+        if (nowMs >= effectiveResetMs) {
+          const rolled = rollForwardFiveHourWindow(
+            poolTurns,
+            effectiveResetMs,
+            nowMs,
+            windowMs,
+            minTurnMs,
+            usageOptions.phaseLockActive
+              ? {
+                  phaseLockActive: true,
+                  isSlotActiveFn: usageOptions.isSlotActiveFn,
+                  findWakeMsFn: usageOptions.findWakeMsFn,
+                }
+              : null
+          );
+          waitingForFirstTurn = rolled.waitingForFirstTurn;
+          effectiveAnchorMs = rolled.windowStartMs;
+          effectiveBaseRemaining = 100;
+          effectiveResetMs = rolled.resetMs;
+          phaseLockedRollover = Boolean(rolled.phaseLocked);
+        }
+      } else {
+        rolledOverWeekly = true;
+        if (nowMs >= effectiveResetMs) {
+          let cycleStartMs = effectiveResetMs;
+          let nextResetMs = effectiveResetMs + windowMs;
+          while (nextResetMs <= nowMs) {
+            cycleStartMs = nextResetMs;
+            nextResetMs += windowMs;
+          }
+          effectiveAnchorMs = cycleStartMs;
+          effectiveResetMs = nextResetMs;
+        }
+      }
+    }
+  } else if (nowMs >= effectiveResetMs) {
+    // Auto-reset whenever the calibrated resetAt boundary has passed.
     if (windowMs === FIVE_HOUR_MS) {
       const rolled = rollForwardFiveHourWindow(
         poolTurns,
         effectiveResetMs,
         nowMs,
         windowMs,
-        minTurnMs
+        minTurnMs,
+        usageOptions.phaseLockActive
+          ? {
+              phaseLockActive: true,
+              isSlotActiveFn: usageOptions.isSlotActiveFn,
+              findWakeMsFn: usageOptions.findWakeMsFn,
+            }
+          : null
       );
       rolledOverFiveHour = true;
       waitingForFirstTurn = rolled.waitingForFirstTurn;
       effectiveAnchorMs = rolled.windowStartMs;
       effectiveBaseRemaining = 100;
       effectiveResetMs = rolled.resetMs;
+      phaseLockedRollover = Boolean(rolled.phaseLocked);
     } else {
       let cycleStartMs = effectiveResetMs;
       let nextResetMs = effectiveResetMs + windowMs;
@@ -1217,11 +1555,16 @@ function evaluateCalibratedWindow(
     budgetUsd: effectiveBudgetUsd,
     ...buildWinWlsMeta(winConfig),
     calibratedAt: new Date(effectiveAnchorMs).toISOString(),
+    actualCalibratedAt: new Date(rawAnchorMs).toISOString(),
+    rolledOver: rolledOverFiveHour || rolledOverWeekly,
+    ...(phaseLockedRollover ? { phaseLockedRollover: true } : {}),
     stale: waitingForFirstTurn ? false : anchorAgeMs > STALE_CALIBRATION_MS,
     waitingForFirstTurn,
     windowLabel,
     resetAt: new Date(effectiveResetMs).toISOString(),
-    resetInText: waitingForFirstTurn ? "5h 0m" : formatResetIn(effectiveResetMs - nowMs),
+    resetInText: waitingForFirstTurn
+      ? (windowMs === FIVE_HOUR_MS ? "5h 0m" : "7d 0h")
+      : formatResetIn(effectiveResetMs - nowMs),
   };
 }
 
@@ -1380,8 +1723,37 @@ function normalizeOcrDurationText(raw) {
     .replace(/(?<=\d)[oO](?=\s*(?:days?|d|hours?|hrs?|h|minutes?|mins?|m|天|日|小时|分)\b)/g, "0")
     .replace(/(?<![a-zA-Z])[lI|](?=\s*(?:days?|d|hours?|hrs?|h|minutes?|mins?|m|天|日|小时|分)\b)/g, "1")
     .replace(/(?<![a-zA-Z])S(?=\s*(?:days?|d|hours?|hrs?|h|minutes?|mins?|m|天|日|小时|分)\b)/g, "5")
+    .replace(/(?<![a-zA-Z])[s§](?=\s*(?:days?|d|天|日)\b)/g, "5")
     .replace(/(?<![a-zA-Z])B(?=\s*(?:hours?|hrs?|h|minutes?|mins?|m|小时|分)\b)/g, "8")
     .trim();
+}
+
+/**
+ * Detect and heal OCR-truncated weekly reset durations where the leading "<N>d" was dropped
+ * (e.g. "5d 15h" misread as "15h"), causing candidateResetMs to fall an integer number of days
+ * earlier than refResetMs in the same active weekly cycle while remainingPct did not rebound.
+ */
+function repairOcrMissingDaysWeeklyResetMs(candidateResetMs, refResetMs, anchorMs) {
+  if (
+    !Number.isFinite(candidateResetMs) ||
+    !Number.isFinite(refResetMs) ||
+    !Number.isFinite(anchorMs)
+  ) {
+    return null;
+  }
+  if (refResetMs <= anchorMs + CARPOOL_RESET_SHIFT_TOLERANCE_MS) return null;
+  if (candidateResetMs <= anchorMs) return null;
+  const diffMs = refResetMs - candidateResetMs;
+  if (diffMs < 20 * 3600_000 || diffMs > 6.5 * 86400_000) return null;
+  // Truncated duration from anchor only carries hours/minutes (or <36h)
+  if (candidateResetMs - anchorMs > 36 * 3600_000) return null;
+  const missingDays = Math.round(diffMs / 86400_000);
+  if (missingDays < 1 || missingDays > 6) return null;
+  const repairedMs = candidateResetMs + missingDays * 86400_000;
+  if (Math.abs(repairedMs - refResetMs) <= CARPOOL_RESET_SHIFT_TOLERANCE_MS) {
+    return repairedMs;
+  }
+  return null;
 }
 
 /**
@@ -1925,17 +2297,41 @@ function buildWindowTrajectorySamples(
     samples.push({ tMs: startMs, pct: baseRemaining });
   }
 
+  const extraTeammateDropPct =
+    sourceMode === "calibrated"
+      ? Math.max(0, Number(winObj.inferredTeammateDropPct || 0)) +
+        Math.max(0, Number(winObj.projectedTeammateDropPct || 0))
+      : 0;
+  const trajSpanMs = Math.max(1, nowMs - startMs);
+
   let runningPct = baseRemaining;
   for (const t of cycleTurns) {
     const deltaPct = useTokens
       ? budgetDenom > 0 ? (Math.max(0, Number(t.totalTokens) || 0) / budgetDenom) * 100 : 0
       : budgetDenom > 0 ? (getTurnQuotaCostUsd(t, poolId, pricingTable) / budgetDenom) * 100 : 0;
     runningPct = clamp(runningPct - deltaPct, 0, 100);
+    const elapsedFrac =
+      extraTeammateDropPct > 0 ? clamp((t.createdAtMs - startMs) / trajSpanMs, 0, 1) : 0;
+    const adjPct =
+      extraTeammateDropPct > 0
+        ? clamp(runningPct - extraTeammateDropPct * elapsedFrac, 0, 100)
+        : runningPct;
     const prev = samples[samples.length - 1];
     if (prev && prev.tMs === t.createdAtMs) {
-      prev.pct = runningPct;
+      prev.pct = adjPct;
     } else {
-      samples.push({ tMs: t.createdAtMs, pct: runningPct });
+      samples.push({ tMs: t.createdAtMs, pct: adjPct });
+    }
+  }
+  if (extraTeammateDropPct > 0 && samples.length >= 1) {
+    const lastSample = samples[samples.length - 1];
+    const finalRem = Number.isFinite(Number(winObj.remainingPct))
+      ? clamp(Number(winObj.remainingPct), 0, 100)
+      : clamp(runningPct - extraTeammateDropPct, 0, 100);
+    if (nowMs > lastSample.tMs + 60_000) {
+      samples.push({ tMs: nowMs, pct: finalRem });
+    } else if (nowMs >= lastSample.tMs) {
+      lastSample.pct = finalRem;
     }
   }
 
@@ -1977,8 +2373,8 @@ function attachWindowRunwaysAndTrust(
   let isStale = false;
   if (poolObj.sourceMode === "calibrated") {
     const candidates = [
-      poolObj.fiveHour?.calibratedAt ? Date.parse(poolObj.fiveHour.calibratedAt) : NaN,
-      poolObj.weekly?.calibratedAt ? Date.parse(poolObj.weekly.calibratedAt) : NaN,
+      poolObj.fiveHour?.actualCalibratedAt ? Date.parse(poolObj.fiveHour.actualCalibratedAt) : NaN,
+      poolObj.weekly?.actualCalibratedAt ? Date.parse(poolObj.weekly.actualCalibratedAt) : NaN,
       poolConfig?.fiveHour?.anchorAt ? Date.parse(poolConfig.fiveHour.anchorAt) : NaN,
       poolConfig?.weekly?.anchorAt ? Date.parse(poolConfig.weekly.anchorAt) : NaN,
     ].filter((ms) => Number.isFinite(ms) && ms > 0);
@@ -1998,17 +2394,257 @@ function attachWindowRunwaysAndTrust(
   return {
     ...poolObj,
     fiveHour: poolObj.fiveHour
-      ? { ...poolObj.fiveHour, runway: computeRunwayRegression(fiveHourSamples) }
+      ? {
+          ...poolObj.fiveHour,
+          runway: computeRunwayRegression(fiveHourSamples),
+          pace: computeWindowPace(poolObj.fiveHour, FIVE_HOUR_MS, nowMs, "5小时"),
+        }
       : poolObj.fiveHour,
     weekly: poolObj.weekly
-      ? { ...poolObj.weekly, runway: computeRunwayRegression(weeklySamples) }
+      ? {
+          ...poolObj.weekly,
+          runway: computeRunwayRegression(weeklySamples),
+          pace: computeWindowPace(poolObj.weekly, WEEKLY_MS, nowMs, "7天"),
+        }
       : poolObj.weekly,
     trustMeta: {
-      mode: "local_estimate",
-      tolerancePp: 2,
-      labelZh: "本地估算 ±1~2%",
+      mode:
+        poolObj.fiveHour?.anchorSource === "mgy_passive" ||
+        poolObj.weekly?.anchorSource === "mgy_passive"
+          ? "mgy_live_sync"
+          : "local_estimate",
+      tolerancePp:
+        poolObj.fiveHour?.anchorSource === "mgy_passive" ||
+        poolObj.weekly?.anchorSource === "mgy_passive"
+          ? 0.2
+          : 2,
+      labelZh:
+        poolObj.fiveHour?.anchorSource === "mgy_passive" ||
+        poolObj.weekly?.anchorSource === "mgy_passive"
+          ? "mgy 实时对齐 ±0.1%"
+          : "本地估算 ±1~2%",
       anchorAgeMs,
       isStale,
+    },
+  };
+}
+
+/**
+ * Compute time-based uniform pace cursor metrics for a 5h or 7d quota window.
+ * Returns null when window is idle/waiting for first turn or lacks a valid future resetAt.
+ */
+export function computeWindowPace(winObj, windowMs, nowMs = Date.now(), windowLabel = null) {
+  if (!winObj || typeof winObj !== "object" || winObj.waitingForFirstTurn) {
+    return null;
+  }
+  const rawRem =
+    winObj.remainingPct !== null && winObj.remainingPct !== undefined
+      ? Number(winObj.remainingPct)
+      : winObj.estimatedRemainingPct !== null && winObj.estimatedRemainingPct !== undefined
+        ? Number(winObj.estimatedRemainingPct)
+        : NaN;
+  if (!Number.isFinite(rawRem) || !winObj.resetAt) return null;
+  const resetMs = Date.parse(winObj.resetAt);
+  if (!Number.isFinite(resetMs) || !Number.isFinite(windowMs) || windowMs <= 0) return null;
+  const remainingMs = resetMs - nowMs;
+  if (remainingMs <= 0 || remainingMs > windowMs + 5 * 60_000) return null;
+
+  const actualRemainingPct = round1(clamp(rawRem, 0, 100));
+  const expectedRemainingPct = round1(clamp((remainingMs / windowMs) * 100, 0, 100));
+  const deltaPct = round1(actualRemainingPct - expectedRemainingPct);
+  const status = deltaPct < -1.5 ? "fast" : deltaPct > 1.5 ? "ahead" : "steady";
+  const label = status === "fast" ? "消耗偏快" : status === "ahead" ? "节奏充裕" : "匀速正常";
+  const resolvedWinLabel = windowLabel || (windowMs <= FIVE_HOUR_MS + 60_000 ? "5小时" : "7天");
+
+  return {
+    actualRemainingPct,
+    expectedRemainingPct,
+    usedPct: round1(clamp(100 - actualRemainingPct, 0, 100)),
+    expectedUsedPct: round1(clamp(100 - expectedRemainingPct, 0, 100)),
+    deltaPct,
+    isOver: status === "fast",
+    status,
+    label,
+    windowLabel: resolvedWinLabel,
+  };
+}
+
+/**
+ * Evaluate 15-minute same-cycle sudden quota drop anomalies (including carpool teammate spikes)
+ * and recently confirmed early weekly bonus resets.
+ */
+export function evaluateQuotaDropAnomaly(pools = [], prevState = {}, options = {}) {
+  const nowMs = Number.isFinite(Number(options.nowMs)) ? Number(options.nowMs) : Date.now();
+  const windowMs = Number.isFinite(Number(options.windowMs)) ? Number(options.windowMs) : ANOMALY_WINDOW_MS;
+  const retentionMs = Math.max(windowMs + 5 * 60_000, ANOMALY_RING_RETENTION_MS);
+  const cooldownMs = Number.isFinite(Number(options.cooldownMs)) ? Number(options.cooldownMs) : ANOMALY_COOLDOWN_MS;
+  const fiveHourDropThreshold = Number.isFinite(Number(options.fiveHourDropThresholdPct))
+    ? Number(options.fiveHourDropThresholdPct)
+    : ANOMALY_FIVE_HOUR_DROP_PCT;
+  const weeklyDropThreshold = Number.isFinite(Number(options.weeklyDropThresholdPct))
+    ? Number(options.weeklyDropThresholdPct)
+    : ANOMALY_WEEKLY_DROP_PCT;
+  const teammate5hThreshold = Number.isFinite(Number(options.teammate5hDropThresholdPct))
+    ? Number(options.teammate5hDropThresholdPct)
+    : ANOMALY_CARPOOL_TEAMMATE_5H_DROP_PCT;
+  const teammate7dThreshold = Number.isFinite(Number(options.teammate7dDropThresholdPct))
+    ? Number(options.teammate7dDropThresholdPct)
+    : ANOMALY_CARPOOL_TEAMMATE_7D_DROP_PCT;
+
+  const prevRings = prevState?.rings && typeof prevState.rings === "object" ? prevState.rings : {};
+  const prevCooldowns = prevState?.cooldowns && typeof prevState.cooldowns === "object" ? prevState.cooldowns : {};
+  const nextRings = {};
+  const nextCooldowns = { ...prevCooldowns };
+  const anomalies = [];
+  const triggeredAnomalies = [];
+  const bonusResets = [];
+  const triggeredBonusResets = [];
+
+  for (const pool of Array.isArray(pools) ? pools : []) {
+    if (!pool?.id) continue;
+    const isCalOrSnap = pool.sourceMode === "calibrated" || pool.sourceMode === "snapshot";
+    const carpoolEnabled = Boolean(pool.carpool?.enabled);
+
+    // Surface confirmed early weekly bonus reset (if within TTL)
+    const br = pool.bonusReset;
+    if (br && br.confirmedAt) {
+      const brMs = Date.parse(br.confirmedAt);
+      if (Number.isFinite(brMs) && nowMs - brMs >= 0 && nowMs - brMs <= BONUS_RESET_BANNER_TTL_MS) {
+        const brKey = `bonus:${pool.id}:${br.newResetAt || br.confirmedAt}`;
+        const alreadyNotified = Number(prevCooldowns[brKey] || 0) > 0;
+        const item = {
+          poolId: pool.id,
+          poolName: pool.name || pool.id,
+          confirmedAt: br.confirmedAt,
+          prevResetAt: br.prevResetAt || null,
+          newResetAt: br.newResetAt || null,
+          triggered: !alreadyNotified,
+          message: `🎉 ${pool.name || pool.id} 周池检测到提前福利重置`,
+        };
+        bonusResets.push(item);
+        if (!alreadyNotified) {
+          triggeredBonusResets.push(item);
+          nextCooldowns[brKey] = nowMs;
+        }
+      }
+    }
+
+    if (!isCalOrSnap) continue;
+
+    for (const [winKey, winLabel, dropThreshold, tmThreshold] of [
+      ["fiveHour", "5H", fiveHourDropThreshold, teammate5hThreshold],
+      ["weekly", "周池", weeklyDropThreshold, teammate7dThreshold],
+    ]) {
+      const w = pool[winKey];
+      if (!w || w.waitingForFirstTurn || w.remainingPct === null || w.remainingPct === undefined) continue;
+      const curRem = Number(w.remainingPct);
+      const curResetMs = w.resetAt ? Date.parse(w.resetAt) : NaN;
+      if (!Number.isFinite(curRem) || !Number.isFinite(curResetMs)) continue;
+
+      const curLocalCostUsd = Math.max(0, Number(w.usedCostUsd || 0));
+      const budgetUsd = Number(w.budgetUsd || w.estimatedBudgetUsd || 0);
+      const ringKey = `${pool.id}:${winKey}`;
+      const existing = Array.isArray(prevRings[ringKey]) ? prevRings[ringKey] : [];
+      const pruned = existing.filter(
+        (s) =>
+          s &&
+          Number.isFinite(s.tsMs) &&
+          nowMs - s.tsMs >= 0 &&
+          nowMs - s.tsMs <= retentionMs
+      );
+
+      // Find largest same-cycle drop over the last 15 minutes
+      let bestDrop = 0;
+      let bestBaseline = null;
+      for (const s of pruned) {
+        if (nowMs - s.tsMs > windowMs) continue;
+        if (!Number.isFinite(s.resetMs) || Math.abs(s.resetMs - curResetMs) > 15 * 60_000) continue;
+        const drop = s.remainingPct - curRem;
+        if (drop > bestDrop) {
+          bestDrop = drop;
+          bestBaseline = s;
+        }
+      }
+
+      const lastSample = pruned[pruned.length - 1];
+      const shouldAppend =
+        !lastSample ||
+        nowMs - lastSample.tsMs >= 15_000 ||
+        Math.abs(lastSample.remainingPct - curRem) >= 0.1 ||
+        Math.abs((lastSample.resetMs || 0) - curResetMs) > 60_000;
+      const nextRing = shouldAppend
+        ? [
+            ...pruned,
+            {
+              tsMs: nowMs,
+              remainingPct: round1(curRem),
+              resetMs: curResetMs,
+              localCostUsd: curLocalCostUsd,
+            },
+          ].slice(-40)
+        : pruned;
+      nextRings[ringKey] = nextRing;
+
+      if (!bestBaseline || bestDrop <= 0.1) continue;
+
+      const deltaLocalUsd = Math.max(0, curLocalCostUsd - Number(bestBaseline.localCostUsd || 0));
+      const localDropPct = budgetUsd > 0 ? round1((deltaLocalUsd / budgetUsd) * 100) : 0;
+      const teammateDropPct = carpoolEnabled ? round1(Math.max(0, bestDrop - localDropPct)) : 0;
+      const dropRounded = round1(bestDrop);
+      const elapsedMin = Math.max(1, Math.round((nowMs - bestBaseline.tsMs) / 60_000));
+
+      const isGlobalSuddenDrop = dropRounded >= dropThreshold;
+      const isTeammateSpike =
+        carpoolEnabled &&
+        teammateDropPct >= tmThreshold &&
+        dropRounded >= tmThreshold &&
+        teammateDropPct >= dropRounded * 0.55;
+
+      if (!isGlobalSuddenDrop && !isTeammateSpike) continue;
+
+      const cause = isTeammateSpike ? "teammate_spike" : "sudden_drop";
+      const cdKey = `anom:${pool.id}:${winKey}:${cause}`;
+      const lastFiredMs = Number(prevCooldowns[cdKey] || 0);
+      const triggered = lastFiredMs <= 0 || nowMs - lastFiredMs >= cooldownMs;
+      if (triggered) {
+        nextCooldowns[cdKey] = nowMs;
+      }
+
+      const poolShort = pool.id === "claudeGpt" ? "Claude+GPT" : "Gemini";
+      const message = isTeammateSpike
+        ? `🚗 车友 ${elapsedMin}m 内猛耗 ${poolShort} ${winLabel} -${teammateDropPct.toFixed(1)}%（总降 -${dropRounded.toFixed(1)}%，余 ${round1(curRem).toFixed(1)}%）`
+        : `⚡ ${poolShort} ${winLabel} ${elapsedMin}m 内突降 -${dropRounded.toFixed(1)}%（当前余 ${round1(curRem).toFixed(1)}%）`;
+
+      const item = {
+        poolId: pool.id,
+        poolName: pool.name || poolShort,
+        window: winKey,
+        windowLabel: winLabel,
+        cause,
+        dropPct: dropRounded,
+        localDropPct,
+        teammateDropPct,
+        remainingPct: round1(curRem),
+        elapsedMin,
+        triggered,
+        message,
+        detectedAt: new Date(nowMs).toISOString(),
+      };
+      anomalies.push(item);
+      if (triggered) {
+        triggeredAnomalies.push(item);
+      }
+    }
+  }
+
+  return {
+    anomalies,
+    triggeredAnomalies,
+    bonusResets,
+    triggeredBonusResets,
+    nextState: {
+      rings: nextRings,
+      cooldowns: nextCooldowns,
     },
   };
 }
@@ -2096,6 +2732,7 @@ export function computeDriftSyncMeta(pools = [], config = {}, nowMs = Date.now()
   let totalTurnsSinceAnchor = 0;
   let max5hDropPct = 0;
   let maxWeeklyDropPct = 0;
+  let maxProjectedTeammateDropPct = 0;
   let costSinceLastSyncUsd = 0;
   let quotaCostSinceLastSyncUsd = 0;
 
@@ -2116,6 +2753,10 @@ export function computeDriftSyncMeta(pools = [], config = {}, nowMs = Date.now()
       );
       if (winKey === "fiveHour") max5hDropPct = Math.max(max5hDropPct, drop);
       else maxWeeklyDropPct = Math.max(maxWeeklyDropPct, drop);
+      maxProjectedTeammateDropPct = Math.max(
+        maxProjectedTeammateDropPct,
+        Number(w.projectedTeammateDropPct || 0)
+      );
       costSinceLastSyncUsd = Math.max(costSinceLastSyncUsd, Number(w.costSinceAnchorUsd || 0));
       quotaCostSinceLastSyncUsd = Math.max(
         quotaCostSinceLastSyncUsd,
@@ -2125,7 +2766,9 @@ export function computeDriftSyncMeta(pools = [], config = {}, nowMs = Date.now()
   }
 
   const needsCalibration = Boolean(config?.needsCalibration);
-  const ageTrigger = maxElapsedMs >= DRIFT_SYNC_MAX_AGE_MS && totalTurnsSinceAnchor > 0;
+  const ageTrigger =
+    maxElapsedMs >= DRIFT_SYNC_MAX_AGE_MS &&
+    (totalTurnsSinceAnchor > 0 || maxProjectedTeammateDropPct >= CARPOOL_PASSIVE_5H_TEAMMATE_NOISE_PCT);
   const fiveHourTrigger = max5hDropPct >= DRIFT_SYNC_FIVE_HOUR_DROP_PCT;
   const weeklyTrigger = maxWeeklyDropPct >= DRIFT_SYNC_WEEKLY_DROP_PCT;
   const syncRecommended = Boolean(
@@ -2170,6 +2813,7 @@ function getDynamicEwlsForWindow({
   minTelemetryTurnMs,
   accountSwitchedAtMs,
   pricingTable,
+  carpoolEnabled = false,
 }) {
   if (!histStat || histStat.size <= 0) return null;
   let lastTurnMs = 0;
@@ -2193,6 +2837,7 @@ function getDynamicEwlsForWindow({
     poolTurns?.length || 0,
     lastTurnMs,
     nowBucket,
+    carpoolEnabled ? 1 : 0,
   ].join("|");
 
   if (dynamicWlsMemo.has(memoKey)) {
@@ -2202,7 +2847,7 @@ function getDynamicEwlsForWindow({
     historyEntriesRef.entries = loadCalibrationHistory(configDir);
     historyEntriesRef.loaded = true;
   }
-  const res =
+  let res =
     historyEntriesRef.entries.length > 0
       ? computeEwlsBudgetUsd(historyEntriesRef.entries, {
           planTier,
@@ -2215,8 +2860,25 @@ function getDynamicEwlsForWindow({
           minTelemetryTurnMs,
           accountSwitchedAtMs,
           pricingTable,
+          carpoolEnabled,
         })
       : null;
+  if (!res && carpoolEnabled && winKey === "weekly" && historyEntriesRef.entries.length > 0) {
+    res = computeEwlsBudgetUsd(historyEntriesRef.entries, {
+      planTier,
+      accountKey,
+      poolId,
+      windowKey: winKey,
+      nowMs,
+      maxAgeDays: CARPOOL_WEEKLY_FALLBACK_MAX_AGE_DAYS,
+      tierBudgetUsd,
+      poolTurns,
+      minTelemetryTurnMs,
+      accountSwitchedAtMs,
+      pricingTable,
+      carpoolEnabled,
+    });
+  }
   if (dynamicWlsMemo.size >= MAX_DYNAMIC_WLS_MEMO) {
     const oldest = dynamicWlsMemo.keys().next().value;
     dynamicWlsMemo.delete(oldest);
@@ -2233,7 +2895,8 @@ const MAX_PASSIVE_ANCHOR_MEMO = 64;
  * when the Gemini pool is already calibrated, not pending calibration, post-switch,
  * and strictly newer than the active anchor by >30s.
  */
-export function tryApplyPassiveGemini5hAnchor(configDir, anchor, allTurns = [], options = {}) {
+export function tryApplyPassivePool5hAnchor(poolId, configDir, anchor, allTurns = [], options = {}) {
+  const targetPoolId = poolId === "claudeGpt" ? "claudeGpt" : "gemini";
   if (!anchor || typeof anchor !== "object" || !configDir || typeof configDir !== "string") {
     return false;
   }
@@ -2274,6 +2937,7 @@ export function tryApplyPassiveGemini5hAnchor(configDir, anchor, allTurns = [], 
   const resetIso = new Date(resetMs).toISOString();
   const memoKey = !options.config
     ? [
+        targetPoolId,
         path.resolve(configDir),
         cfgMtimeMs,
         cfgSize,
@@ -2309,22 +2973,30 @@ export function tryApplyPassiveGemini5hAnchor(configDir, anchor, allTurns = [], 
       persistAccountSwitch: false,
     }).config;
   }
-  if (!cfg || cfg.pools?.gemini?.mode !== "calibrated" || cfg.needsCalibration) {
+  if (!cfg || cfg.pools?.[targetPoolId]?.mode !== "calibrated" || cfg.needsCalibration) {
     return cacheSkip();
   }
   const acctSwitchedMs = cfg.accountSwitchedAt ? Date.parse(cfg.accountSwitchedAt) : 0;
   if (Number.isFinite(acctSwitchedMs) && acctSwitchedMs > 0 && capturedAtMs < acctSwitchedMs) {
     return cacheSkip();
   }
-  const g5 = cfg.pools?.gemini?.fiveHour;
-  const currentAnchorMs = g5?.anchorAt ? Date.parse(g5.anchorAt) : 0;
+  const p5 = cfg.pools?.[targetPoolId]?.fiveHour;
+  const currentAnchorMs = p5?.anchorAt ? Date.parse(p5.anchorAt) : 0;
   const effCurrentAnchorMs = Number.isFinite(currentAnchorMs) && currentAnchorMs > 0 ? currentAnchorMs : 0;
   if (capturedAtMs <= effCurrentAnchorMs + 30_000) {
     return cacheSkip();
   }
-  // Same-cycle monotonicity guard: Gemini quota cannot regenerate mid-cycle
-  const currentResetMs = g5?.resetAt ? Date.parse(g5.resetAt) : NaN;
-  const currentRem = g5?.remainingPct;
+  // Avoid spamming idle 100% Claude+GPT snapshots when both current and incoming are 100% idle
+  const currentRem = p5?.remainingPct;
+  if (
+    targetPoolId === "claudeGpt" &&
+    remainingPct >= 99.9 &&
+    (currentRem === null || currentRem === undefined || Number(currentRem) >= 99.9)
+  ) {
+    return cacheSkip();
+  }
+  // Same-cycle monotonicity guard: quota cannot regenerate mid-cycle
+  const currentResetMs = p5?.resetAt ? Date.parse(p5.resetAt) : NaN;
   if (
     Number.isFinite(currentResetMs) &&
     Math.abs(resetMs - currentResetMs) <= 20 * 60_000 &&
@@ -2338,7 +3010,7 @@ export function tryApplyPassiveGemini5hAnchor(configDir, anchor, allTurns = [], 
     const res = calibrateQuota(
       {
         pools: {
-          gemini: {
+          [targetPoolId]: {
             mode: "calibrated",
             fiveHour: {
               remainingPct,
@@ -2365,6 +3037,465 @@ export function tryApplyPassiveGemini5hAnchor(configDir, anchor, allTurns = [], 
     return true;
   } catch {
     return cacheSkip();
+  }
+}
+
+export function tryApplyPassiveGemini5hAnchor(configDir, anchor, allTurns = [], options = {}) {
+  return tryApplyPassivePool5hAnchor("gemini", configDir, anchor, allTurns, options);
+}
+
+export function tryApplyPassiveClaude5hAnchor(configDir, anchor, allTurns = [], options = {}) {
+  return tryApplyPassivePool5hAnchor("claudeGpt", configDir, anchor, allTurns, options);
+}
+
+const mgyCalibrationFileCache = new Map();
+const mgyPassiveApplyMemo = new Map();
+const MAX_MGY_PASSIVE_MEMO = 64;
+
+/**
+ * Resolve default path to Multigravity (mgy)'s non-secret local quota_calibration.json.
+ * Only auto-discovers ~/.multigravity/quota_calibration.json when running against the real
+ * DEFAULT_CONFIG_DIR (so isolated temp-dir tests never accidentally pick up host files).
+ */
+export function resolveDefaultMgyCalibrationPath(configDir = DEFAULT_CONFIG_DIR, options = {}) {
+  if (options.mgySync === false || options.mgyCalibrationPath === false || options.mgyCalibrationPath === null) {
+    return null;
+  }
+  if (typeof options.mgyCalibrationPath === "string" && options.mgyCalibrationPath.trim()) {
+    return options.mgyCalibrationPath.trim();
+  }
+  if (typeof process.env.GEMIPULSE_MGY_CALIBRATION_PATH === "string" && process.env.GEMIPULSE_MGY_CALIBRATION_PATH.trim()) {
+    return process.env.GEMIPULSE_MGY_CALIBRATION_PATH.trim();
+  }
+  try {
+    if (path.resolve(String(configDir || "")) !== path.resolve(DEFAULT_CONFIG_DIR)) {
+      return null;
+    }
+  } catch {
+    return null;
+  }
+  return path.join(os.homedir(), ".multigravity", "quota_calibration.json");
+}
+
+/**
+ * Pure read-only parser for Multigravity (mgy) ~/.multigravity/quota_calibration.json.
+ * Reads ONLY non-secret 4-pool remaining fractions and exact reset timestamps.
+ */
+export function readMgyCalibrationFile(filePath, options = {}) {
+  if (!filePath || typeof filePath !== "string") return null;
+  let stat;
+  try {
+    stat = fs.statSync(filePath);
+    if (!stat.isFile() || stat.size <= 2 || stat.size > 512 * 1024) return null;
+  } catch {
+    return null;
+  }
+
+  const nowMs = Number.isFinite(Number(options.nowMs)) ? Number(options.nowMs) : Date.now();
+  const capturedAtMs = Math.min(Math.round(stat.mtimeMs), nowMs);
+  if (!Number.isFinite(capturedAtMs) || capturedAtMs <= 0) return null;
+
+  let parsed = null;
+  const cached = mgyCalibrationFileCache.get(filePath);
+  if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+    parsed = cached.parsed;
+  } else {
+    try {
+      parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
+    } catch {
+      return null;
+    }
+    if (mgyCalibrationFileCache.size >= 16) {
+      const oldest = mgyCalibrationFileCache.keys().next().value;
+      mgyCalibrationFileCache.delete(oldest);
+    }
+    mgyCalibrationFileCache.set(filePath, { mtimeMs: stat.mtimeMs, size: stat.size, parsed });
+  }
+
+  const entries = parsed?.entries;
+  if (!entries || typeof entries !== "object" || Array.isArray(entries)) return null;
+
+  const byEmail = new Map();
+  for (const [rawKey, val] of Object.entries(entries)) {
+    if (!val || typeof val !== "object") continue;
+    const sepIdx = rawKey.lastIndexOf("|");
+    if (sepIdx <= 0) continue;
+    const emailLower = rawKey.slice(0, sepIdx).trim().toLowerCase();
+    const bucketKey = rawKey.slice(sepIdx + 1).trim().toLowerCase();
+    if (!emailLower || !bucketKey) continue;
+    if (!byEmail.has(emailLower)) byEmail.set(emailLower, {});
+    byEmail.get(emailLower)[bucketKey] = val;
+  }
+  if (byEmail.size === 0) return null;
+
+  const targetAccountKey =
+    typeof options.accountKey === "string" && options.accountKey.trim()
+      ? options.accountKey.trim().toLowerCase()
+      : null;
+  const targetAccountLabel =
+    typeof options.accountLabel === "string" && options.accountLabel.trim()
+      ? options.accountLabel.trim().toLowerCase()
+      : null;
+
+  let matchedEmail = null;
+  let matchedBuckets = null;
+  if (targetAccountKey) {
+    for (const [emailLower, buckets] of byEmail.entries()) {
+      const key = crypto.createHash("sha256").update(emailLower).digest("hex").slice(0, 12);
+      if (key === targetAccountKey || emailLower === targetAccountKey) {
+        matchedEmail = emailLower;
+        matchedBuckets = buckets;
+        break;
+      }
+    }
+  }
+  if (!matchedBuckets && targetAccountLabel) {
+    for (const [emailLower, buckets] of byEmail.entries()) {
+      const masked = maskEmailLabel(emailLower).toLowerCase();
+      if (emailLower === targetAccountLabel || masked === targetAccountLabel) {
+        matchedEmail = emailLower;
+        matchedBuckets = buckets;
+        break;
+      }
+    }
+  }
+  if (!matchedBuckets && !targetAccountKey && !targetAccountLabel && byEmail.size === 1) {
+    const [onlyEmail, onlyBuckets] = byEmail.entries().next().value;
+    matchedEmail = onlyEmail;
+    matchedBuckets = onlyBuckets;
+  }
+  if (!matchedBuckets) return null;
+
+  const mapBucket = (raw, windowMs) => {
+    if (!raw || typeof raw !== "object") return null;
+    const rawFrac = Number(raw.last_fraction);
+    if (!Number.isFinite(rawFrac) || rawFrac < 0 || rawFrac > 1.001) return null;
+    const clampedFrac = clamp(rawFrac, 0, 1);
+    const remainingPct = round1(clampedFrac * 100);
+    const rawResetMs = Number(raw.last_reset_ms);
+    if (Number.isFinite(rawResetMs) && rawResetMs > 0) {
+      if (rawResetMs <= capturedAtMs - 60_000 || rawResetMs > capturedAtMs + windowMs + 10 * 60_000) {
+        return null;
+      }
+      return {
+        remainingPct,
+        rawFraction: clampedFrac,
+        resetMs: Math.round(rawResetMs),
+        resetAt: new Date(Math.round(rawResetMs)).toISOString(),
+        idleReady: false,
+      };
+    }
+    if (clampedFrac >= 0.999) {
+      const idleResetMs = capturedAtMs + windowMs;
+      return {
+        remainingPct: 100,
+        rawFraction: 1,
+        resetMs: idleResetMs,
+        resetAt: new Date(idleResetMs).toISOString(),
+        idleReady: true,
+      };
+    }
+    return null;
+  };
+
+  const pools = {};
+  const g5 = mapBucket(matchedBuckets.gemini_5h, FIVE_HOUR_MS);
+  const g7 = mapBucket(matchedBuckets.gemini_weekly, WEEKLY_MS);
+  if (g5 || g7) {
+    pools.gemini = {
+      ...(g5 ? { fiveHour: g5 } : {}),
+      ...(g7 ? { weekly: g7 } : {}),
+    };
+  }
+  const c5 = mapBucket(matchedBuckets.claude_5h, FIVE_HOUR_MS);
+  const c7 = mapBucket(matchedBuckets.claude_weekly, WEEKLY_MS);
+  if (c5 || c7) {
+    pools.claudeGpt = {
+      ...(c5 ? { fiveHour: c5 } : {}),
+      ...(c7 ? { weekly: c7 } : {}),
+    };
+  }
+  if (Object.keys(pools).length === 0) return null;
+
+  return {
+    filePath,
+    email: matchedEmail,
+    accountKey: crypto.createHash("sha256").update(matchedEmail).digest("hex").slice(0, 12),
+    capturedAtMs,
+    mtimeMs: stat.mtimeMs,
+    size: stat.size,
+    pools,
+  };
+}
+
+/**
+ * Guard weekly cycle calibration against transient upstream shard flaps (e.g. cached 100% + future resetTime
+ * that rolls back within LS cache TTL): require early forward weekly reset shifts (>2h shift while >2h before
+ * current cycle reset; avoids false holds when upgrading from hour-floored OCR to exact-second mgy) to persist
+ * across EARLY_WEEKLY_RESET_CONFIRM_MS (6 minutes) before committing.
+ */
+export function evaluateWeeklyResetDebounce(poolId, incomingResetMs, prevResetMs, nowMs, pendingMap = {}) {
+  const map = pendingMap && typeof pendingMap === "object" ? pendingMap : {};
+  const isEarlyForwardShift =
+    Number.isFinite(incomingResetMs) &&
+    Number.isFinite(prevResetMs) &&
+    prevResetMs > 0 &&
+    incomingResetMs - prevResetMs > WEEKLY_RESET_SHIFT_MIN_MS &&
+    nowMs < prevResetMs - EARLY_WEEKLY_RESET_LEAD_MS;
+
+  if (isEarlyForwardShift) {
+    const prevPend = map[poolId];
+    const samePending =
+      prevPend &&
+      Number.isFinite(prevPend.resetMs) &&
+      Number.isFinite(prevPend.firstSeenMs) &&
+      Math.abs(prevPend.resetMs - incomingResetMs) <= EARLY_WEEKLY_RESET_MATCH_TOL_MS;
+    if (!samePending) {
+      map[poolId] = { resetMs: incomingResetMs, firstSeenMs: nowMs };
+      return { allow: false, pending: true, bonusResetConfirmed: false, stateChanged: true, rolledBack: false };
+    }
+    if (nowMs - prevPend.firstSeenMs < EARLY_WEEKLY_RESET_CONFIRM_MS) {
+      return { allow: false, pending: true, bonusResetConfirmed: false, stateChanged: false, rolledBack: false };
+    }
+    delete map[poolId];
+    return { allow: true, pending: false, bonusResetConfirmed: true, stateChanged: true, rolledBack: false };
+  }
+
+  if (map[poolId]) {
+    delete map[poolId];
+    return { allow: true, pending: false, bonusResetConfirmed: false, stateChanged: true, rolledBack: true };
+  }
+  return { allow: true, pending: false, bonusResetConfirmed: false, stateChanged: false, rolledBack: false };
+}
+
+/**
+ * Opportunistically apply high-precision 4-pool quota anchors from Multigravity (mgy)'s
+ * non-secret local quota_calibration.json, with 6-minute early weekly reset debounce.
+ */
+export function tryApplyMgyPassiveCalibration(configDir, allTurns = [], options = {}) {
+  if (!configDir || typeof configDir !== "string" || options.dryRun || options.mgySync === false) {
+    return false;
+  }
+  const mgyPath = resolveDefaultMgyCalibrationPath(configDir, options);
+  if (!mgyPath) return false;
+
+  let mgyStat;
+  try {
+    mgyStat = fs.statSync(mgyPath);
+    if (!mgyStat.isFile()) return false;
+  } catch {
+    return false;
+  }
+
+  let cfgMtimeMs = 0;
+  let cfgSize = 0;
+  if (!options.config) {
+    try {
+      const st = fs.statSync(path.join(configDir, "quota_config.json"));
+      if (st.isFile()) {
+        cfgMtimeMs = st.mtimeMs;
+        cfgSize = st.size;
+      }
+    } catch {
+      cfgMtimeMs = 0;
+      cfgSize = 0;
+    }
+  }
+
+  const nowMs = Number.isFinite(Number(options.nowMs)) ? Number(options.nowMs) : Date.now();
+  const memoKey = !options.config
+    ? [
+        path.resolve(configDir),
+        cfgMtimeMs,
+        cfgSize,
+        mgyPath,
+        mgyStat.mtimeMs,
+        mgyStat.size,
+        options.accountKey || "",
+        Math.floor(nowMs / 60_000),
+      ].join("|")
+    : null;
+  if (memoKey && mgyPassiveApplyMemo.has(memoKey)) {
+    return mgyPassiveApplyMemo.get(memoKey);
+  }
+  const cacheResult = (val) => {
+    if (memoKey) {
+      if (mgyPassiveApplyMemo.size >= MAX_MGY_PASSIVE_MEMO) {
+        const oldest = mgyPassiveApplyMemo.keys().next().value;
+        mgyPassiveApplyMemo.delete(oldest);
+      }
+      mgyPassiveApplyMemo.set(memoKey, val);
+    }
+    return val;
+  };
+
+  let cfg = options.config || null;
+  if (!cfg) {
+    cfg = loadQuotaConfigInternal(configDir, {
+      nowMs,
+      appStoragePath: options.appStoragePath,
+      detectAccount: options.detectAccount,
+      accountKey: options.accountKey,
+      accountLabel: options.accountLabel,
+      persistAccountSwitch: false,
+    }).config;
+  }
+  if (!cfg) return cacheResult(false);
+
+  const mgyData = readMgyCalibrationFile(mgyPath, {
+    nowMs,
+    accountKey: cfg.activeAccountKey || options.accountKey || null,
+    accountLabel: cfg.activeAccountLabel || options.accountLabel || null,
+  });
+  if (!mgyData) return cacheResult(false);
+
+  const capturedAtMs = mgyData.capturedAtMs;
+  const acctSwitchedMs = cfg.accountSwitchedAt ? Date.parse(cfg.accountSwitchedAt) : 0;
+  if (Number.isFinite(acctSwitchedMs) && acctSwitchedMs > 0 && capturedAtMs < acctSwitchedMs) {
+    return cacheResult(false);
+  }
+
+  const pendingMap = { ...(cfg.pendingWeeklyResets || {}) };
+  const bonusMap = { ...(cfg.lastBonusResets || {}) };
+  let debounceStateChanged = false;
+  let bonusConfirmedAny = false;
+  const poolsToApply = {};
+  let shouldRecordHistory = false;
+
+  for (const poolId of ["gemini", "claudeGpt"]) {
+    const srcPool = mgyData.pools[poolId];
+    if (!srcPool) continue;
+    const curPool = cfg.pools?.[poolId];
+    const isCurrentlyCalibrated = curPool?.mode === "calibrated" && !cfg.needsCalibration;
+    const nextPoolPayload = { mode: "calibrated" };
+    let poolHasUpdate = false;
+
+    for (const [winKey, winMs] of [
+      ["fiveHour", FIVE_HOUR_MS],
+      ["weekly", WEEKLY_MS],
+    ]) {
+      const inc = srcPool[winKey];
+      if (!inc) continue;
+      const curWin = curPool?.[winKey];
+      const curAnchorMs = curWin?.anchorAt ? Date.parse(curWin.anchorAt) : 0;
+      const effCurAnchorMs = Number.isFinite(curAnchorMs) && curAnchorMs > 0 ? curAnchorMs : 0;
+      const curRem = curWin?.remainingPct;
+      const curResetMs = curWin?.resetAt ? Date.parse(curWin.resetAt) : NaN;
+      const curIsMgy = curWin?.anchorSource === "mgy_passive";
+
+      // Guard against stale mgy file older than our newer anchor (allow upgrade within 60s when upgrading from non-mgy)
+      if (isCurrentlyCalibrated) {
+        if (curIsMgy && capturedAtMs <= effCurAnchorMs + 15_000) continue;
+        if (!curIsMgy && capturedAtMs + 60_000 < effCurAnchorMs) continue;
+      }
+
+      // Skip unchanged idle 100% windows when already calibrated at 100%
+      if (
+        isCurrentlyCalibrated &&
+        inc.idleReady &&
+        curRem !== null &&
+        curRem !== undefined &&
+        Number(curRem) >= 99.9 &&
+        curIsMgy
+      ) {
+        continue;
+      }
+
+      // Apply 6-minute weekly reset debounce against transient upstream shard flaps
+      if (winKey === "weekly" && isCurrentlyCalibrated && !inc.idleReady && Number.isFinite(curResetMs)) {
+        const deb = evaluateWeeklyResetDebounce(poolId, inc.resetMs, curResetMs, nowMs, pendingMap);
+        if (deb.stateChanged) debounceStateChanged = true;
+        if (!deb.allow) {
+          continue;
+        }
+        if (deb.bonusResetConfirmed) {
+          bonusConfirmedAny = true;
+          bonusMap[poolId] = {
+            confirmedAt: new Date(nowMs).toISOString(),
+            prevResetAt: new Date(curResetMs).toISOString(),
+            newResetAt: inc.resetAt,
+          };
+          shouldRecordHistory = true;
+        }
+      }
+
+      const pctDiff =
+        curRem !== null && curRem !== undefined && Number.isFinite(Number(curRem))
+          ? Math.abs(inc.remainingPct - Number(curRem))
+          : Infinity;
+      const resetDiffMs = Number.isFinite(curResetMs) ? Math.abs(inc.resetMs - curResetMs) : Infinity;
+
+      // Skip no-op updates if already mgy-synced with identical reading & reset within 5m
+      if (
+        isCurrentlyCalibrated &&
+        curIsMgy &&
+        pctDiff < 0.05 &&
+        resetDiffMs <= 30_000 &&
+        capturedAtMs - effCurAnchorMs < 5 * 60_000
+      ) {
+        continue;
+      }
+
+      nextPoolPayload[winKey] = {
+        remainingPct: inc.remainingPct,
+        resetAt: inc.resetAt,
+        anchorAt: new Date(capturedAtMs).toISOString(),
+      };
+      poolHasUpdate = true;
+
+      if (
+        !isCurrentlyCalibrated ||
+        !curIsMgy ||
+        pctDiff >= 0.5 ||
+        resetDiffMs > 2 * 60_000 ||
+        capturedAtMs - effCurAnchorMs >= 15 * 60_000
+      ) {
+        shouldRecordHistory = true;
+      }
+    }
+
+    if (poolHasUpdate) {
+      poolsToApply[poolId] = nextPoolPayload;
+    }
+  }
+
+  if (Object.keys(poolsToApply).length === 0) {
+    if (debounceStateChanged) {
+      try {
+        cfg.pendingWeeklyResets = pendingMap;
+        cfg.lastBonusResets = bonusMap;
+        writeQuotaConfigAtomic(configDir, cfg);
+      } catch {
+        // non-fatal
+      }
+    }
+    return cacheResult(false);
+  }
+
+  try {
+    const res = calibrateQuota(
+      {
+        pools: poolsToApply,
+        source: "mgy_passive",
+        pendingWeeklyResets: pendingMap,
+        lastBonusResets: bonusMap,
+      },
+      {
+        configDir,
+        nowMs: capturedAtMs,
+        allTurns: Array.isArray(allTurns) ? allTurns : [],
+        pricingTable: options.pricingTable,
+        appStoragePath: options.appStoragePath,
+        detectAccount: options.detectAccount,
+        accountKey: cfg.activeAccountKey || options.accountKey,
+        accountLabel: cfg.activeAccountLabel || options.accountLabel,
+        skipHistory: !shouldRecordHistory,
+      }
+    );
+    const applied = Boolean(res && !res.deduplicated) || bonusConfirmedAny;
+    return cacheResult(applied);
+  } catch {
+    return cacheResult(false);
   }
 }
 
@@ -2395,21 +3526,54 @@ export function computeQuotaPools(allTurns = [], options = {}) {
 
   const pricingTable = options.pricingTable || loadPricingTable(configDir);
   const passiveAnchor = options.passiveGemini5hAnchor || options.snapshot?.latestSwarmGemini5hQuota || null;
-  if (
-    passiveAnchor &&
-    !options.config &&
-    !options.dryRun &&
-    options.passiveSync !== false &&
-    tryApplyPassiveGemini5hAnchor(configDir, passiveAnchor, allTurns, {
-      nowMs,
-      config,
-      pricingTable,
-      appStoragePath: options.appStoragePath,
-      detectAccount: options.detectAccount,
-      accountKey: options.accountKey,
-      accountLabel: options.accountLabel,
-    })
-  ) {
+  const passiveClaudeAnchor = options.passiveClaude5hAnchor || options.snapshot?.latestSwarmClaude5hQuota || null;
+  let passiveUpdated = false;
+  if (!options.config && !options.dryRun && options.passiveSync !== false) {
+    if (
+      tryApplyMgyPassiveCalibration(configDir, allTurns, {
+        nowMs,
+        config,
+        pricingTable,
+        appStoragePath: options.appStoragePath,
+        detectAccount: options.detectAccount,
+        accountKey: options.accountKey,
+        accountLabel: options.accountLabel,
+        mgyCalibrationPath: options.mgyCalibrationPath,
+        mgySync: options.mgySync,
+      })
+    ) {
+      passiveUpdated = true;
+    }
+    if (
+      passiveAnchor &&
+      tryApplyPassiveGemini5hAnchor(configDir, passiveAnchor, allTurns, {
+        nowMs,
+        config: passiveUpdated ? undefined : config,
+        pricingTable,
+        appStoragePath: options.appStoragePath,
+        detectAccount: options.detectAccount,
+        accountKey: options.accountKey,
+        accountLabel: options.accountLabel,
+      })
+    ) {
+      passiveUpdated = true;
+    }
+    if (
+      passiveClaudeAnchor &&
+      tryApplyPassiveClaude5hAnchor(configDir, passiveClaudeAnchor, allTurns, {
+        nowMs,
+        config: passiveUpdated ? undefined : config,
+        pricingTable,
+        appStoragePath: options.appStoragePath,
+        detectAccount: options.detectAccount,
+        accountKey: options.accountKey,
+        accountLabel: options.accountLabel,
+      })
+    ) {
+      passiveUpdated = true;
+    }
+  }
+  if (passiveUpdated) {
     const reloaded = loadQuotaConfigInternal(configDir, {
       nowMs,
       appStoragePath: options.appStoragePath,
@@ -2465,6 +3629,8 @@ export function computeQuotaPools(allTurns = [], options = {}) {
   const historyEntriesRef = { loaded: false, entries: [] };
 
   const planTier = normalizePlanTier(config.planTier);
+  const carpoolConfig = normalizeCarpoolConfig(config.carpool);
+  const carpoolEnabled = Boolean(carpoolConfig.enabled);
   const accountMeta = {
     key: config.activeAccountKey || null,
     label: config.activeAccountLabel || null,
@@ -2483,6 +3649,8 @@ export function computeQuotaPools(allTurns = [], options = {}) {
       weekly: { ...basePoolConfig.weekly },
     };
 
+    let weeklyContaminatedSpansSkipped = 0;
+    let weeklyWlsCleanSamples = 0;
     if (histStat && poolConfig.mode === "calibrated") {
       for (const [winKey, tierField] of [
         ["fiveHour", "fiveHourBudgetUsd"],
@@ -2505,6 +3673,7 @@ export function computeQuotaPools(allTurns = [], options = {}) {
             minTelemetryTurnMs: effMinTelemetryTurnMs,
             accountSwitchedAtMs: minTurnMs,
             pricingTable,
+            carpoolEnabled,
           });
           if (ewls) {
             winCfg.budgetUsd = ewls.budgetUsd;
@@ -2513,9 +3682,23 @@ export function computeQuotaPools(allTurns = [], options = {}) {
             winCfg.wlsSamples = ewls.sampleCount;
             winCfg.wlsCumDeltaPct = ewls.totalDeltaPct;
             winCfg.wlsRmsePct = ewls.rmsePct;
+            if (winKey === "weekly") {
+              weeklyContaminatedSpansSkipped = Number(ewls.contaminatedSpansSkipped) || 0;
+              weeklyWlsCleanSamples = Number(ewls.sampleCount) || 0;
+            }
           }
         }
       }
+    }
+    if (
+      (carpoolEnabled || histStat) &&
+      !config.needsCalibration &&
+      !historyEntriesRef.loaded &&
+      typeof configDir === "string" &&
+      configDir
+    ) {
+      historyEntriesRef.entries = loadCalibrationHistory(configDir);
+      historyEntriesRef.loaded = true;
     }
     const baseWindowOpts = {
       planTier,
@@ -2523,8 +3706,77 @@ export function computeQuotaPools(allTurns = [], options = {}) {
       accountSwitchedAtMs: minTurnMs,
       needsCalibration: Boolean(config.needsCalibration),
     };
-    const fiveHourUsageOpts = { ...baseWindowOpts, tierBudgetUsd: tierBudgets.fiveHourBudgetUsd };
-    const weeklyUsageOpts = { ...baseWindowOpts, tierBudgetUsd: tierBudgets.weeklyBudgetUsd };
+    let precomputedCarpoolModel = null;
+    if (carpoolEnabled && poolConfig.mode === "calibrated" && !config.needsCalibration) {
+      const fiveHourBudgetForModel = Number(poolConfig.fiveHour?.budgetUsd || tierBudgets.fiveHourBudgetUsd || 0);
+      const weeklyBudgetForModel = Number(poolConfig.weekly?.budgetUsd || tierBudgets.weeklyBudgetUsd || 0);
+      if (fiveHourBudgetForModel > 0 && weeklyBudgetForModel > 0) {
+        precomputedCarpoolModel = getMemoizedCarpoolTeammateModel({
+          configDir,
+          histStat,
+          historyEntries: historyEntriesRef.entries,
+          planTier,
+          accountKey: config.activeAccountKey || null,
+          poolId: poolDef.id,
+          fiveHourBudgetUsd: fiveHourBudgetForModel,
+          weeklyBudgetUsd: weeklyBudgetForModel,
+          poolTurns,
+          pricingTable,
+          minTurnMs,
+          nowMs,
+          tzOffsetMin: options.tzOffsetMin,
+        });
+      }
+    }
+    const refinedWeeklyResetMs =
+      poolConfig.mode === "calibrated" && poolConfig.weekly?.resetAt && poolConfig.weekly?.anchorAt
+        ? poolConfig.weekly.anchorSource === "mgy_passive"
+          ? Date.parse(poolConfig.weekly.resetAt)
+          : refineWeeklyResetMsFromHistory({
+              rawResetMs: Date.parse(poolConfig.weekly.resetAt),
+              rawAnchorMs: Date.parse(poolConfig.weekly.anchorAt),
+              remainingPct: poolConfig.weekly.remainingPct,
+              historyEntries: historyEntriesRef.entries,
+              poolId: poolDef.id,
+              planTier,
+              accountKey: config.activeAccountKey || null,
+              previousCycleResetAt: carpoolConfig.pools?.[poolDef.id]?.previousCycles?.[0]?.resetAt || null,
+              minTurnMs,
+            })
+        : null;
+    const fiveHourUsageOpts = {
+      ...baseWindowOpts,
+      tierBudgetUsd: tierBudgets.fiveHourBudgetUsd,
+      ...(carpoolEnabled && poolConfig.mode === "calibrated"
+        ? {
+            phaseLockActive: true,
+            isSlotActiveFn: precomputedCarpoolModel?.active
+              ? (slotStartMs, slotEndMs) =>
+                  integrateCarpoolTeammatePp5h(
+                    precomputedCarpoolModel,
+                    slotStartMs,
+                    slotEndMs,
+                    options.tzOffsetMin
+                  ) >= 0.5
+              : null,
+            findWakeMsFn: precomputedCarpoolModel?.active
+              ? (floorMs, endMs) =>
+                  findCarpoolTeammateWakeMs(
+                    precomputedCarpoolModel,
+                    floorMs,
+                    endMs,
+                    1.5,
+                    options.tzOffsetMin
+                  )
+              : null,
+          }
+        : {}),
+    };
+    const weeklyUsageOpts = {
+      ...baseWindowOpts,
+      tierBudgetUsd: tierBudgets.weeklyBudgetUsd,
+      ...(Number.isFinite(refinedWeeklyResetMs) ? { refinedResetMs: refinedWeeklyResetMs } : {}),
+    };
     const snap = snapshotMap?.get(poolDef.id);
 
     let poolResult;
@@ -2672,6 +3924,41 @@ export function computeQuotaPools(allTurns = [], options = {}) {
       );
     }
 
+    if (carpoolEnabled && poolResult.sourceMode === "calibrated") {
+      const passive5hResult = poolResult.weekly
+        ? applyCarpoolPassive5hTeammateWeeklyDeduction({
+            poolId: poolDef.id,
+            poolResult,
+            poolConfig,
+            poolTurns,
+            historyEntries: historyEntriesRef.entries,
+            planTier,
+            accountKey: config.activeAccountKey || null,
+            nowMs,
+            pricingTable,
+            minTurnMs,
+          })
+        : null;
+      applyCarpoolTeammateProjection({
+        poolId: poolDef.id,
+        poolResult,
+        poolConfig,
+        poolTurns,
+        historyEntries: historyEntriesRef.entries,
+        planTier,
+        accountKey: config.activeAccountKey || null,
+        nowMs,
+        pricingTable,
+        minTurnMs,
+        passive5hResult,
+        configDir,
+        histStat,
+        tzOffsetMin: options.tzOffsetMin,
+        needsCalibrationFlag: Boolean(config.needsCalibration),
+        precomputedModel: precomputedCarpoolModel,
+      });
+    }
+
     const withRunways = attachWindowRunwaysAndTrust(
       poolResult,
       poolTurns,
@@ -2680,8 +3967,29 @@ export function computeQuotaPools(allTurns = [], options = {}) {
       pricingTable,
       minTurnMs
     );
+    const carpoolMetrics = computePoolCarpoolMetrics({
+      poolId: poolDef.id,
+      poolResult: withRunways,
+      poolTurns,
+      poolConfig,
+      carpoolConfig,
+      tierBudgets,
+      nowMs,
+      pricingTable,
+      minTurnMs,
+      contaminatedSpansSkipped: weeklyContaminatedSpansSkipped,
+      wlsCleanSamples: weeklyWlsCleanSamples,
+      historyEntries: historyEntriesRef.entries,
+      accountKey: config.activeAccountKey || null,
+      planTier,
+    });
+    const bonusResetMeta = config.lastBonusResets?.[poolDef.id] || null;
+    const pendingWeeklyMeta = config.pendingWeeklyResets?.[poolDef.id] || null;
     return {
       ...withRunways,
+      carpool: carpoolMetrics,
+      ...(bonusResetMeta ? { bonusReset: bonusResetMeta } : {}),
+      ...(pendingWeeklyMeta ? { pendingWeeklyReset: pendingWeeklyMeta } : {}),
       possibleAccountSwitchOrReset: detectPossibleAccountSwitchOrReset(
         withRunways,
         poolTurns,
@@ -2700,8 +4008,1333 @@ export function computeQuotaPools(allTurns = [], options = {}) {
   return Object.assign(poolResults, {
     costBasis: QUOTA_COST_BASIS,
     account: accountMeta,
+    carpool: carpoolConfig,
     driftSync,
   });
+}
+
+function mergeTimeIntervals(intervals = []) {
+  if (!Array.isArray(intervals) || intervals.length === 0) return [];
+  const valid = intervals
+    .filter((iv) => Array.isArray(iv) && Number.isFinite(iv[0]) && Number.isFinite(iv[1]) && iv[1] > iv[0])
+    .sort((a, b) => a[0] - b[0]);
+  const merged = [];
+  for (const [a, b] of valid) {
+    if (merged.length > 0 && a <= merged[merged.length - 1][1]) {
+      merged[merged.length - 1][1] = Math.max(merged[merged.length - 1][1], b);
+    } else {
+      merged.push([a, b]);
+    }
+  }
+  return merged;
+}
+
+function subtractTimeIntervals(startMs, endMs, intervals = []) {
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || !(endMs > startMs)) return [];
+  const clipped = [];
+  if (Array.isArray(intervals)) {
+    for (const iv of intervals) {
+      if (!Array.isArray(iv) || !Number.isFinite(iv[0]) || !Number.isFinite(iv[1])) continue;
+      const a = Math.max(startMs, iv[0]);
+      const b = Math.min(endMs, iv[1]);
+      if (b > a) clipped.push([a, b]);
+    }
+  }
+  const merged = mergeTimeIntervals(clipped);
+  const gaps = [];
+  let cursor = startMs;
+  for (const [a, b] of merged) {
+    if (a > cursor) gaps.push([cursor, a]);
+    cursor = Math.max(cursor, b);
+  }
+  if (cursor < endMs) gaps.push([cursor, endMs]);
+  return gaps;
+}
+
+/**
+ * Refine a weekly resetAt timestamp by intersecting View Usage's exact floor-granularity
+ * intervals ([r, r + 1h) when >=24h remaining, [r, r + 1m) when <24h remaining) across
+ * all same-cycle calibration observations, and snapping to a previous cycle's minute-precision
+ * reset (+ k * 7d) whenever it falls inside the intersection.
+ */
+export function refineWeeklyResetMsFromHistory({
+  rawResetMs,
+  rawAnchorMs,
+  remainingPct = null,
+  historyEntries = null,
+  poolId = "gemini",
+  planTier = DEFAULT_PLAN_TIER,
+  accountKey = null,
+  previousCycleResetAt = null,
+  minTurnMs = 0,
+}) {
+  if (!Number.isFinite(rawResetMs) || !Number.isFinite(rawAnchorMs) || rawResetMs <= rawAnchorMs) {
+    return null;
+  }
+  if (
+    remainingPct !== null &&
+    remainingPct !== undefined &&
+    Number(remainingPct) >= 99.9 &&
+    Math.abs(rawResetMs - rawAnchorMs - WEEKLY_MS) <= 2 * 60_000
+  ) {
+    return null;
+  }
+
+  const targetPlanTier = normalizePlanTier(planTier);
+  const sameCycleObs = [];
+  const prevCycleAnchorsMs = [];
+
+  if (previousCycleResetAt) {
+    const prevMs = Date.parse(previousCycleResetAt);
+    if (Number.isFinite(prevMs) && prevMs < rawResetMs - 3 * 3600_000) {
+      prevCycleAnchorsMs.push(prevMs);
+    }
+  }
+
+  if (Array.isArray(historyEntries)) {
+    for (const rec of historyEntries) {
+      if (!rec || typeof rec !== "object") continue;
+      if (rec.planTier && normalizePlanTier(rec.planTier) !== targetPlanTier) continue;
+      const recAcct =
+        typeof rec.accountKey === "string" && rec.accountKey.trim() ? rec.accountKey.trim() : null;
+      if (accountKey && recAcct && recAcct !== accountKey) continue;
+      const capMs = Number.isFinite(rec.capturedAtMs) ? rec.capturedAtMs : Date.parse(rec.capturedAt || "");
+      if (!Number.isFinite(capMs) || capMs <= 0) continue;
+      if (minTurnMs > 0 && !recAcct && capMs < minTurnMs) continue;
+      const w = rec.pools?.[poolId]?.weekly;
+      if (!w || !w.resetAt || w.remainingPct === undefined || w.remainingPct === null) continue;
+      let rMs = Date.parse(w.resetAt);
+      if (!Number.isFinite(rMs) || rMs <= capMs) continue;
+      if (Number(w.remainingPct) >= 99.9 && Math.abs(rMs - capMs - WEEKLY_MS) <= 2 * 60_000) {
+        continue;
+      }
+      // Heal OCR missing-days glitches against rawResetMs if applicable
+      if (Math.abs(rMs - rawResetMs) > 2.5 * 3600_000 && rMs < rawResetMs) {
+        const healed = repairOcrMissingDaysWeeklyResetMs(rMs, rawResetMs, capMs);
+        if (healed !== null) rMs = healed;
+      }
+      if (Math.abs(rMs - rawResetMs) <= 2.5 * 3600_000) {
+        sameCycleObs.push({ capMs, rMs, exact: rec.source === "mgy_passive" });
+      } else if (rMs < rawResetMs - 3 * 3600_000 && (rMs - capMs < 24 * 3600_000 || rec.source === "mgy_passive")) {
+        // Minute/second-precision observation from a prior weekly cycle
+        prevCycleAnchorsMs.push(rMs);
+      }
+    }
+  }
+
+  // Always include the active anchor observation (dedup if already last entry in history)
+  if (
+    !sameCycleObs.some(
+      (o) => Math.abs(o.capMs - rawAnchorMs) <= 5_000 && Math.abs(o.rMs - rawResetMs) <= 5_000
+    )
+  ) {
+    sameCycleObs.push({ capMs: rawAnchorMs, rMs: rawResetMs });
+  }
+
+  let lo = -Infinity;
+  let hi = Infinity;
+  let usedCount = 0;
+  for (const o of sameCycleObs) {
+    const remMs = o.rMs - o.capMs;
+    const isHourGran = !o.exact && remMs >= 24 * 3600_000;
+    const rowLo = o.exact ? o.rMs - 5_000 : o.rMs;
+    const rowHi = o.exact ? o.rMs + 5_000 : isHourGran ? o.rMs + 3600_000 : o.rMs + 60_000;
+    if (usedCount === 0) {
+      lo = rowLo;
+      hi = rowHi;
+      usedCount = 1;
+    } else if (rowLo <= hi + 2 * 60_000 && rowHi >= lo - 2 * 60_000) {
+      lo = Math.max(lo, rowLo);
+      hi = Math.min(hi, rowHi);
+      if (hi < lo) {
+        const mid = Math.round((lo + hi) / 2);
+        lo = mid;
+        hi = mid;
+      }
+      usedCount += 1;
+    }
+  }
+
+  if (usedCount === 0 || !Number.isFinite(lo) || !Number.isFinite(hi)) {
+    return null;
+  }
+
+  // Prefer exact carry-forward from a previous cycle's minute-precision reset when it lies inside [lo, hi]
+  for (let i = prevCycleAnchorsMs.length - 1; i >= 0; i--) {
+    const prevMs = prevCycleAnchorsMs[i];
+    const k = Math.round((lo - prevMs) / WEEKLY_MS);
+    if (k >= 1 && k <= 6) {
+      const carriedMs = prevMs + k * WEEKLY_MS;
+      if (carriedMs >= lo - 2 * 60_000 && carriedMs <= hi + 2 * 60_000) {
+        return carriedMs;
+      }
+    }
+  }
+
+  // Only shift away from rawResetMs when >=2 same-cycle observations have narrowed the interval
+  if (usedCount >= 2) {
+    return Math.round((lo + hi) / 2);
+  }
+  return null;
+}
+
+function findCarpoolTeammateWakeMs(model, floorMs, nowMs, threshPp = 1.5, tzOffsetMin = null) {
+  if (!model || !model.active || !Number.isFinite(floorMs) || !Number.isFinite(nowMs) || !(nowMs > floorMs)) {
+    return null;
+  }
+  const stepMs = 10 * 60_000;
+  let t = floorMs;
+  let acc = 0;
+  let firstActiveMs = null;
+  while (t < nowMs) {
+    const next = Math.min(nowMs, t + stepMs);
+    const seg = integrateCarpoolTeammatePp5h(model, t, next, tzOffsetMin);
+    if (seg > 0.02 && firstActiveMs === null) {
+      firstActiveMs = t;
+    }
+    acc += seg;
+    if (acc >= threshPp) {
+      return t;
+    }
+    t = next;
+  }
+  return null;
+}
+
+function applyCarpoolPassive5hTeammateWeeklyDeduction({
+  poolId,
+  poolResult,
+  poolConfig,
+  poolTurns,
+  historyEntries = null,
+  planTier = DEFAULT_PLAN_TIER,
+  accountKey = null,
+  nowMs = Date.now(),
+  pricingTable = DEFAULT_PRICING_TABLE,
+  minTurnMs = 0,
+}) {
+  const weekly = poolResult?.weekly;
+  const fiveHour = poolResult?.fiveHour;
+  if (!weekly || weekly.waitingForFirstTurn) return;
+  if (weekly.remainingPct === null || weekly.remainingPct === undefined) return;
+  const rawAnchorMs = poolConfig?.weekly?.anchorAt ? Date.parse(poolConfig.weekly.anchorAt) : NaN;
+  const effAnchorMs = weekly.calibratedAt ? Date.parse(weekly.calibratedAt) : NaN;
+  const weeklyResetMs = weekly.resetAt ? Date.parse(weekly.resetAt) : NaN;
+  // Skip if weekly rolled over past its anchor or anchor is invalid
+  if (!Number.isFinite(rawAnchorMs) || !Number.isFinite(effAnchorMs)) return;
+  if (Math.abs(effAnchorMs - rawAnchorMs) > 5_000) return;
+  if (Number.isFinite(weeklyResetMs) && nowMs >= weeklyResetMs) return;
+
+  const fiveHourBudgetUsd = Number(fiveHour?.budgetUsd || poolConfig?.fiveHour?.budgetUsd || 0);
+  const weeklyBudgetUsd = Number(weekly?.budgetUsd || poolConfig?.weekly?.budgetUsd || 0);
+  if (!(fiveHourBudgetUsd > 0) || !(weeklyBudgetUsd > 0)) return;
+
+  const targetPlanTier = normalizePlanTier(planTier);
+  const snaps = [];
+  if (Array.isArray(historyEntries)) {
+    for (const rec of historyEntries) {
+      if (!rec || typeof rec !== "object") continue;
+      if (rec.planTier && normalizePlanTier(rec.planTier) !== targetPlanTier) continue;
+      const recAcct =
+        typeof rec.accountKey === "string" && rec.accountKey.trim()
+          ? rec.accountKey.trim()
+          : null;
+      if (accountKey && recAcct && recAcct !== accountKey) continue;
+      const capMs = Number.isFinite(rec.capturedAtMs) ? rec.capturedAtMs : Date.parse(rec.capturedAt || "");
+      if (!Number.isFinite(capMs)) continue;
+      if (minTurnMs > 0 && !recAcct && capMs < minTurnMs) continue;
+      if (capMs < rawAnchorMs - 60_000 || capMs > nowMs + 60_000) continue;
+      const w5 = rec.pools?.[poolId]?.fiveHour;
+      if (!w5 || w5.remainingPct === undefined || w5.remainingPct === null) continue;
+      const rem = Number(w5.remainingPct);
+      const resetMs = w5.resetAt ? Date.parse(w5.resetAt) : NaN;
+      if (!Number.isFinite(rem) || rem < 0 || rem > 100 || !Number.isFinite(resetMs) || resetMs <= capMs) {
+        continue;
+      }
+      snaps.push({ capMs, rem, resetMs });
+    }
+  }
+
+  // Include active 5h anchor if newer or missing from history
+  const active5h = poolConfig?.fiveHour;
+  if (active5h?.anchorAt && active5h.remainingPct !== undefined && active5h.remainingPct !== null && active5h.resetAt) {
+    const capMs = Date.parse(active5h.anchorAt);
+    const rem = Number(active5h.remainingPct);
+    const resetMs = Date.parse(active5h.resetAt);
+    if (
+      Number.isFinite(capMs) &&
+      Number.isFinite(rem) &&
+      rem >= 0 &&
+      rem <= 100 &&
+      Number.isFinite(resetMs) &&
+      resetMs > capMs &&
+      capMs >= rawAnchorMs - 60_000 &&
+      capMs <= nowMs + 60_000
+    ) {
+      snaps.push({ capMs, rem, resetMs });
+    }
+  }
+
+  if (snaps.length === 0) return;
+  snaps.sort((a, b) => a.capMs - b.capMs);
+  const dedup = [];
+  for (const s of snaps) {
+    if (dedup.length > 0 && s.capMs - dedup[dedup.length - 1].capMs <= 5_000) {
+      dedup[dedup.length - 1] = s;
+    } else {
+      dedup.push(s);
+    }
+  }
+
+  let totalExcess5hPct = 0;
+  let latestObservedMs = 0;
+  const rawObservedIntervals = [];
+  let prev = null;
+  for (const s of dedup) {
+    if (s.capMs <= rawAnchorMs + 30_000) {
+      prev = s;
+      continue;
+    }
+    let spanFromMs = null;
+    let fromRem = null;
+    let inclusiveFrom = false;
+    const same5hAsPrev =
+      prev &&
+      Math.abs(s.resetMs - prev.resetMs) <= 20 * 60_000 &&
+      s.capMs <= prev.resetMs + 5 * 60_000 &&
+      prev.capMs >= rawAnchorMs - 60_000;
+    if (same5hAsPrev) {
+      spanFromMs = Math.max(prev.capMs, rawAnchorMs);
+      fromRem = prev.rem;
+      inclusiveFrom = false;
+    } else {
+      const cycleOriginMs = s.resetMs - FIVE_HOUR_MS;
+      if (cycleOriginMs >= rawAnchorMs - 5 * 60_000 && s.capMs > cycleOriginMs) {
+        spanFromMs = Math.max(cycleOriginMs, rawAnchorMs);
+        fromRem = 100;
+        inclusiveFrom = true;
+      }
+    }
+    prev = s;
+    if (spanFromMs === null || fromRem === null) continue;
+    if (s.capMs > latestObservedMs) {
+      latestObservedMs = s.capMs;
+    }
+    const ivStart = Math.max(rawAnchorMs, spanFromMs);
+    const ivEnd = Math.min(nowMs, s.capMs);
+    if (ivEnd > ivStart) {
+      rawObservedIntervals.push([ivStart, ivEnd]);
+    }
+    const obsDrop5h = round1(fromRem - s.rem);
+    if (obsDrop5h <= 0) continue;
+    const localCostUsd = measureSpanQuotaCostUsd(
+      poolTurns,
+      spanFromMs,
+      s.capMs,
+      pricingTable,
+      inclusiveFrom,
+      poolId,
+      minTurnMs
+    );
+    const localDrop5h = (localCostUsd / fiveHourBudgetUsd) * 100;
+    const excess5h = obsDrop5h - localDrop5h;
+    if (excess5h >= CARPOOL_PASSIVE_5H_TEAMMATE_NOISE_PCT) {
+      totalExcess5hPct += excess5h;
+    }
+  }
+  const observedIntervals = mergeTimeIntervals(rawObservedIntervals);
+
+  if (totalExcess5hPct <= 0) {
+    return { inferredWeeklyDrop: 0, totalExcess5hPct: 0, latestObservedMs, observedIntervals };
+  }
+  const ratio = clamp(weeklyBudgetUsd / fiveHourBudgetUsd, 2.0, 8.0);
+  const inferredWeeklyDrop = round1(totalExcess5hPct / ratio);
+  if (!(inferredWeeklyDrop > 0)) {
+    return { inferredWeeklyDrop: 0, totalExcess5hPct: round1(totalExcess5hPct), latestObservedMs, observedIntervals };
+  }
+
+  const nextRem = round1(clamp(Number(weekly.remainingPct) - inferredWeeklyDrop, 0, 100));
+  weekly.remainingPct = nextRem;
+  weekly.usedPct = round1(100 - nextRem);
+  weekly.estimatedDropPct = Number(
+    (Number(weekly.estimatedDropPct || 0) + inferredWeeklyDrop).toFixed(2)
+  );
+  weekly.inferredTeammateDropPct = inferredWeeklyDrop;
+  weekly.inferredTeammate5hExcessPct = round1(totalExcess5hPct);
+  return {
+    inferredWeeklyDrop,
+    totalExcess5hPct: round1(totalExcess5hPct),
+    latestObservedMs,
+    observedIntervals,
+  };
+}
+
+/**
+ * Split [fromMs, toMs] into 6 local-clock activity blocks (hours per block):
+ *   0: weekday 00-08, 1: weekday 08-12, 2: weekday 12-18, 3: weekday 18-24,
+ *   4: weekend 00-08, 5: weekend 08-24.
+ * Uses host local timezone unless an explicit tzOffsetMin is provided (for deterministic tests).
+ */
+function splitCircadianTimeBlocks(fromMs, toMs, tzOffsetMin = null) {
+  const hrs = [0, 0, 0, 0, 0, 0];
+  if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || !(toMs > fromMs)) {
+    return hrs;
+  }
+  const useFixedOffset = Number.isFinite(tzOffsetMin);
+  const offsetMs = useFixedOffset ? tzOffsetMin * 60_000 : 0;
+  const stepMs = 10 * 60_000;
+  let t = fromMs;
+  while (t < toMs) {
+    const next = Math.min(toMs, t + stepMs);
+    const mid = (t + next) / 2;
+    let h;
+    let dow;
+    if (useFixedOffset) {
+      const d = new Date(mid + offsetMs);
+      h = d.getUTCHours();
+      dow = d.getUTCDay();
+    } else {
+      const d = new Date(mid);
+      h = d.getHours();
+      dow = d.getDay();
+    }
+    const dtH = (next - t) / 3600_000;
+    if (dow === 0 || dow === 6) {
+      hrs[h < 8 ? 4 : 5] += dtH;
+    } else {
+      hrs[h < 8 ? 0 : h < 12 ? 1 : h < 18 ? 2 : 3] += dtH;
+    }
+    t = next;
+  }
+  return hrs;
+}
+
+function getCircadianBucketIndex(ms, tzOffsetMin = null) {
+  let h;
+  let dow;
+  if (Number.isFinite(tzOffsetMin)) {
+    const d = new Date(ms + tzOffsetMin * 60_000);
+    h = d.getUTCHours();
+    dow = d.getUTCDay();
+  } else {
+    const d = new Date(ms);
+    h = d.getHours();
+    dow = d.getDay();
+  }
+  if (dow === 0 || dow === 6) return h < 8 ? 4 : 5;
+  return h < 8 ? 0 : h < 12 ? 1 : h < 18 ? 2 : 3;
+}
+
+function integrateCarpoolTeammatePp5h(model, fromMs, toMs, tzOffsetMin = null) {
+  if (!model || !model.active || !Array.isArray(model.rates)) return 0;
+  if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || !(toMs > fromMs)) return 0;
+  const hrs = splitCircadianTimeBlocks(fromMs, toMs, tzOffsetMin);
+  let total = 0;
+  for (let j = 0; j < 6; j++) {
+    total += hrs[j] * (Number(model.rates[j]) || 0);
+  }
+  return total;
+}
+
+/**
+ * Fit a scale-invariant, circadian + day-of-week teammate burn model (in 5h-equivalent pp/hour)
+ * using regularized non-negative weighted least squares over recent carpool calibration spans
+ * (both 5h and 7d, including 0% overnight spans so sleep hours naturally learn 0.00 pp/h).
+ */
+export function fitCarpoolTeammateBurnModel(historyEntries = [], options = {}) {
+  const empty = {
+    active: false,
+    rates: [0, 0, 0, 0, 0, 0],
+    sampleCount: 0,
+    positiveSpanCount: 0,
+    totalObservedHours: 0,
+  };
+  if (!Array.isArray(historyEntries) || historyEntries.length === 0) return empty;
+
+  const poolId = options.poolId === "claudeGpt" ? "claudeGpt" : "gemini";
+  const planTier = normalizePlanTier(options.planTier);
+  const accountKey =
+    typeof options.accountKey === "string" && options.accountKey.trim()
+      ? options.accountKey.trim()
+      : null;
+  const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
+  const maxAgeDays = Number(options.maxAgeDays) > 0 ? Number(options.maxAgeDays) : EWLS_MAX_AGE_DAYS;
+  const halfLifeDays = Number(options.halfLifeDays) > 0 ? Number(options.halfLifeDays) : EWLS_HALF_LIFE_DAYS;
+  const maxAgeMs = maxAgeDays * 86400_000;
+  const fiveHourBudgetUsd = Number(options.fiveHourBudgetUsd) || 0;
+  const weeklyBudgetUsd = Number(options.weeklyBudgetUsd) || 0;
+  if (!(fiveHourBudgetUsd > 0) || !(weeklyBudgetUsd > 0)) return empty;
+  const ratio = clamp(weeklyBudgetUsd / fiveHourBudgetUsd, 2.0, 8.0);
+  const poolTurns = Array.isArray(options.poolTurns) ? options.poolTurns : null;
+  const pricingTable = options.pricingTable || DEFAULT_PRICING_TABLE;
+  const minTurnMs = Number(options.minTurnMs) > 0 ? Number(options.minTurnMs) : 0;
+  const tzOffsetMin = Number.isFinite(options.tzOffsetMin) ? options.tzOffsetMin : null;
+  const effMinTelemetryTurnMs =
+    options.minTelemetryTurnMs !== undefined
+      ? options.minTelemetryTurnMs
+      : computeMinTelemetryTurnMs(poolTurns);
+  const canRecomputeFromTurns = (fromMs) =>
+    Boolean(
+      poolTurns &&
+        poolTurns.length > 0 &&
+        Number.isFinite(fromMs) &&
+        effMinTelemetryTurnMs !== null &&
+        effMinTelemetryTurnMs <= fromMs + 5 * 60_000 &&
+        (!minTurnMs || minTurnMs <= fromMs)
+    );
+
+  const filtered = [];
+  for (const rec of historyEntries) {
+    if (!rec || typeof rec !== "object") continue;
+    if (rec.planTier && normalizePlanTier(rec.planTier) !== planTier) continue;
+    const recAcct =
+      typeof rec.accountKey === "string" && rec.accountKey.trim() ? rec.accountKey.trim() : null;
+    if (accountKey && recAcct && recAcct !== accountKey) continue;
+    const capMs = Number.isFinite(rec.capturedAtMs) ? rec.capturedAtMs : Date.parse(rec.capturedAt || "");
+    if (!Number.isFinite(capMs)) continue;
+    if (minTurnMs > 0 && !recAcct && capMs < minTurnMs) continue;
+    const ageMs = nowMs - capMs;
+    if (ageMs < -60_000 || ageMs > maxAgeMs) continue;
+    filtered.push({ rec, capMs, recAcct: recAcct || "" });
+  }
+  if (filtered.length === 0) return empty;
+  filtered.sort((a, b) => a.capMs - b.capMs);
+
+  const observations = [];
+  for (const winKey of ["fiveHour", "weekly"]) {
+    const winBudgetUsd = winKey === "fiveHour" ? fiveHourBudgetUsd : weeklyBudgetUsd;
+    const alignTolMs = winKey === "weekly" ? 90 * 60_000 : 20 * 60_000;
+    const prevByAcct = new Map();
+
+    for (const { rec, capMs, recAcct } of filtered) {
+      const winSnap = rec.pools?.[poolId]?.[winKey];
+      const span = rec.spans?.[poolId]?.[winKey];
+      const recRem =
+        winSnap?.remainingPct !== undefined &&
+        winSnap?.remainingPct !== null &&
+        Number.isFinite(Number(winSnap.remainingPct))
+          ? Number(winSnap.remainingPct)
+          : null;
+      let recResetMs =
+        span?.resetAt || winSnap?.resetAt ? Date.parse(span?.resetAt || winSnap?.resetAt) : NaN;
+      if (winKey === "weekly" && Number.isFinite(recResetMs) && recRem !== null) {
+        const prev = prevByAcct.get(recAcct);
+        if (prev && Number.isFinite(prev.resetMs) && recRem <= prev.rem + 1.5) {
+          const healed = repairOcrMissingDaysWeeklyResetMs(recResetMs, prev.resetMs, capMs);
+          if (healed !== null) recResetMs = healed;
+        }
+      }
+
+      let fromMs = NaN;
+      let toMs = NaN;
+      let dp = NaN;
+      let qUsd = NaN;
+      let inclusiveFrom = false;
+
+      if (span && typeof span === "object") {
+        fromMs = span.fromAt
+          ? Date.parse(span.fromAt)
+          : span.spanStartAt
+            ? Date.parse(span.spanStartAt)
+            : NaN;
+        toMs = span.toAt ? Date.parse(span.toAt) : capMs;
+        dp = Number(span.deltaPct);
+        const fromRem = Number(span.fromRemainingPct);
+        inclusiveFrom = Boolean(span.syntheticOrigin || span.inclusiveFrom || (Number.isFinite(fromRem) && fromRem >= 99.9));
+        if (Number.isFinite(fromMs) && Number.isFinite(toMs) && toMs > fromMs && canRecomputeFromTurns(fromMs)) {
+          qUsd = measureSpanQuotaCostUsd(poolTurns, fromMs, toMs, pricingTable, inclusiveFrom, poolId, minTurnMs);
+        } else {
+          qUsd = Number(span.spanQuotaCostUsd ?? span.spanCostUsd);
+        }
+      } else if (recRem !== null) {
+        const prev = prevByAcct.get(recAcct);
+        if (
+          prev &&
+          capMs > prev.capMs &&
+          recRem <= prev.rem &&
+          Number.isFinite(prev.resetMs) &&
+          Number.isFinite(recResetMs) &&
+          Math.abs(recResetMs - prev.resetMs) <= alignTolMs &&
+          capMs <= prev.resetMs + alignTolMs &&
+          canRecomputeFromTurns(prev.capMs)
+        ) {
+          fromMs = prev.capMs;
+          toMs = capMs;
+          dp = round1(prev.rem - recRem);
+          qUsd = measureSpanQuotaCostUsd(poolTurns, fromMs, toMs, pricingTable, false, poolId, minTurnMs);
+        }
+      }
+
+      if (recRem !== null) {
+        prevByAcct.set(recAcct, { capMs, rem: recRem, resetMs: recResetMs });
+      }
+
+      if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || !(toMs > fromMs)) continue;
+      if (!Number.isFinite(dp) || dp < 0 || !Number.isFinite(qUsd) || qUsd < 0) continue;
+      const durH = (toMs - fromMs) / 3600_000;
+      const minDurH = winKey === "weekly" ? 1.5 : 0.15;
+      if (durH < minDurH || durH > 72) continue;
+
+      const localPct = (qUsd / winBudgetUsd) * 100;
+      // Preserve bounded negative integer-quantization residuals so zero-teammate spans cancel
+      // positive rounding noise cleanly before NNLS enforces non-negative rates >= 0.
+      const negFloor = winKey === "fiveHour" ? -1.5 : -0.6;
+      const excessPct = Math.max(negFloor, dp - localPct);
+      const matePp5h = winKey === "fiveHour" ? excessPct : excessPct * ratio;
+      observations.push({ winKey, fromMs, toMs, durH, matePp5h });
+    }
+  }
+
+  let positiveSpanCount = 0;
+  let totalObservedHours = 0;
+  for (const obs of observations) {
+    totalObservedHours += obs.durH;
+    if (obs.matePp5h >= CARPOOL_TEAMMATE_POSITIVE_MIN_PP5H) {
+      positiveSpanCount += 1;
+    }
+  }
+  if (
+    observations.length < CARPOOL_TEAMMATE_MIN_SPANS ||
+    positiveSpanCount < CARPOOL_TEAMMATE_MIN_POSITIVE_SPANS ||
+    totalObservedHours < CARPOOL_TEAMMATE_MIN_OBSERVED_HOURS
+  ) {
+    return {
+      ...empty,
+      sampleCount: observations.length,
+      positiveSpanCount,
+      totalObservedHours: Number(totalObservedHours.toFixed(2)),
+    };
+  }
+
+  const fitRows = observations.map((obs) => {
+    const ageDays = Math.max(0, (nowMs - obs.toMs) / 86400_000);
+    // Quantization-aware weighting: 1% weekly integer quantization maps to ~5pp5h,
+    // so short weekly spans carry higher rate variance than 5h spans.
+    const weeklyQuantFactor = obs.winKey === "weekly" ? obs.durH / (obs.durH + 2.0) : 1.0;
+    const w =
+      Math.pow(0.5, ageDays / halfLifeDays) *
+      (obs.winKey === "fiveHour" ? 1.0 : 0.7 * weeklyQuantFactor);
+    const y = Math.min(obs.matePp5h, CARPOOL_TEAMMATE_MAX_RATE_PP5H_PER_HOUR * obs.durH);
+    const x = splitCircadianTimeBlocks(obs.fromMs, obs.toMs, tzOffsetMin);
+    const invSqrtH = 1 / Math.sqrt(Math.max(0.5, obs.durH));
+    return {
+      w,
+      x: [
+        x[0] * invSqrtH,
+        x[1] * invSqrtH,
+        x[2] * invSqrtH,
+        x[3] * invSqrtH,
+        x[4] * invSqrtH,
+        x[5] * invSqrtH,
+      ],
+      y: y * invSqrtH,
+    };
+  });
+
+  const rates = [0, 0, 0, 0, 0, 0];
+  for (let iter = 0; iter < 40; iter++) {
+    const wkActiveMean = (rates[1] + rates[2] + rates[3]) / 3;
+    for (let j = 0; j < 6; j++) {
+      let num = 0;
+      let den = 0;
+      for (const row of fitRows) {
+        const xj = row.x[j];
+        if (xj <= 0) continue;
+        const pred =
+          row.x[0] * rates[0] +
+          row.x[1] * rates[1] +
+          row.x[2] * rates[2] +
+          row.x[3] * rates[3] +
+          row.x[4] * rates[4] +
+          row.x[5] * rates[5];
+        num += row.w * xj * (row.y - (pred - xj * rates[j]));
+        den += row.w * xj * xj;
+      }
+      den += CARPOOL_TEAMMATE_RIDGE_LAMBDA;
+      if (j >= 1 && j <= 3) {
+        num += CARPOOL_TEAMMATE_WEEKDAY_SMOOTH * wkActiveMean;
+        den += CARPOOL_TEAMMATE_WEEKDAY_SMOOTH;
+      }
+      rates[j] =
+        den > 0 ? clamp(num / den, 0, CARPOOL_TEAMMATE_MAX_RATE_PP5H_PER_HOUR) : 0;
+    }
+  }
+
+  return {
+    active: rates.some((r) => r >= 0.05),
+    rates: rates.map((r) => Number(r.toFixed(4))),
+    sampleCount: observations.length,
+    positiveSpanCount,
+    totalObservedHours: Number(totalObservedHours.toFixed(2)),
+  };
+}
+
+const carpoolTeammateModelMemo = new Map();
+const MAX_CARPOOL_TEAMMATE_MODEL_MEMO = 64;
+
+function getMemoizedCarpoolTeammateModel({
+  configDir,
+  histStat,
+  historyEntries,
+  planTier,
+  accountKey,
+  poolId,
+  fiveHourBudgetUsd,
+  weeklyBudgetUsd,
+  poolTurns,
+  pricingTable,
+  minTurnMs,
+  nowMs,
+  tzOffsetMin,
+}) {
+  const canMemo = Boolean(histStat && histStat.size > 0 && typeof configDir === "string" && configDir);
+  let memoKey = null;
+  if (canMemo) {
+    let lastTurnMs = 0;
+    if (Array.isArray(poolTurns) && poolTurns.length > 0) {
+      for (let i = poolTurns.length - 1; i >= 0; i--) {
+        const ts = Number(poolTurns[i]?.createdAtMs);
+        if (Number.isFinite(ts) && ts > lastTurnMs) lastTurnMs = ts;
+      }
+    }
+    const nowBucket = Math.floor(nowMs / 60_000);
+    memoKey = [
+      path.resolve(configDir),
+      histStat.mtimeMs,
+      histStat.size,
+      accountKey || "",
+      planTier,
+      poolId,
+      Math.round(fiveHourBudgetUsd * 10),
+      Math.round(weeklyBudgetUsd * 10),
+      minTurnMs || 0,
+      poolTurns?.length || 0,
+      lastTurnMs,
+      nowBucket,
+      Number.isFinite(tzOffsetMin) ? tzOffsetMin : "local",
+    ].join("|");
+    if (carpoolTeammateModelMemo.has(memoKey)) {
+      return carpoolTeammateModelMemo.get(memoKey);
+    }
+  }
+  const model = fitCarpoolTeammateBurnModel(historyEntries, {
+    poolId,
+    planTier,
+    accountKey,
+    nowMs,
+    fiveHourBudgetUsd,
+    weeklyBudgetUsd,
+    poolTurns,
+    pricingTable,
+    minTurnMs,
+    tzOffsetMin,
+  });
+  if (memoKey) {
+    if (carpoolTeammateModelMemo.size >= MAX_CARPOOL_TEAMMATE_MODEL_MEMO) {
+      const oldest = carpoolTeammateModelMemo.keys().next().value;
+      carpoolTeammateModelMemo.delete(oldest);
+    }
+    carpoolTeammateModelMemo.set(memoKey, model);
+  }
+  return model;
+}
+
+function applyCarpoolTeammateProjection({
+  poolId,
+  poolResult,
+  poolConfig,
+  poolTurns,
+  historyEntries = null,
+  planTier = DEFAULT_PLAN_TIER,
+  accountKey = null,
+  nowMs = Date.now(),
+  pricingTable = DEFAULT_PRICING_TABLE,
+  minTurnMs = 0,
+  passive5hResult = null,
+  configDir = null,
+  histStat = null,
+  tzOffsetMin = null,
+  needsCalibrationFlag = false,
+  precomputedModel = null,
+}) {
+  const fiveHour = poolResult?.fiveHour;
+  const weekly = poolResult?.weekly;
+  if (!fiveHour && !weekly) return;
+
+  const fiveHourBudgetUsd = Number(fiveHour?.budgetUsd || poolConfig?.fiveHour?.budgetUsd || 0);
+  const weeklyBudgetUsd = Number(weekly?.budgetUsd || poolConfig?.weekly?.budgetUsd || 0);
+  if (!(fiveHourBudgetUsd > 0) || !(weeklyBudgetUsd > 0)) return;
+
+  const model =
+    precomputedModel ||
+    getMemoizedCarpoolTeammateModel({
+      configDir,
+      histStat,
+      historyEntries,
+      planTier,
+      accountKey,
+      poolId,
+      fiveHourBudgetUsd,
+      weeklyBudgetUsd,
+      poolTurns,
+      pricingTable,
+      minTurnMs,
+      nowMs,
+      tzOffsetMin,
+    });
+  if (!model || !model.active) return;
+
+  const ratio = clamp(weeklyBudgetUsd / fiveHourBudgetUsd, 2.0, 8.0);
+  const curBucket = getCircadianBucketIndex(nowMs, tzOffsetMin);
+  const curRate5hPpPerHour = Number((model.rates[curBucket] || 0).toFixed(2));
+  const curRate7dPpPerHour = Number(((model.rates[curBucket] || 0) / ratio).toFixed(2));
+
+  // 1. Project teammate burn onto 5h window (aligned with phase-locked rollover / idle wake-up)
+  if (fiveHour && fiveHour.remainingPct !== null && fiveHour.remainingPct !== undefined) {
+    const raw5hResetMs = poolConfig?.fiveHour?.resetAt ? Date.parse(poolConfig.fiveHour.resetAt) : NaN;
+    const raw5hAnchorMs = poolConfig?.fiveHour?.anchorAt ? Date.parse(poolConfig.fiveHour.anchorAt) : NaN;
+    const eff5hAnchorMs = fiveHour.calibratedAt ? Date.parse(fiveHour.calibratedAt) : NaN;
+    const eff5hResetMs = fiveHour.resetAt ? Date.parse(fiveHour.resetAt) : NaN;
+    const wasIdlePlaceholder = isIdleWindowPlaceholder(
+      poolConfig?.fiveHour,
+      raw5hAnchorMs,
+      raw5hResetMs,
+      FIVE_HOUR_MS
+    );
+
+    let proj5hStartMs = NaN;
+    let proj5hEndMs = nowMs;
+    let rolloverCycleStartMs = NaN;
+    if (!fiveHour.waitingForFirstTurn && Number.isFinite(eff5hAnchorMs) && nowMs > eff5hAnchorMs) {
+      proj5hStartMs = eff5hAnchorMs;
+      proj5hEndMs = Math.min(
+        nowMs,
+        Number.isFinite(eff5hResetMs) && eff5hResetMs > eff5hAnchorMs
+          ? eff5hResetMs
+          : eff5hAnchorMs + FIVE_HOUR_MS
+      );
+    } else if (fiveHour.waitingForFirstTurn) {
+      const floorMs = wasIdlePlaceholder
+        ? raw5hAnchorMs
+        : Number.isFinite(eff5hAnchorMs)
+          ? eff5hAnchorMs
+          : raw5hResetMs;
+      if (Number.isFinite(floorMs) && nowMs > floorMs) {
+        const spanStart = Math.max(floorMs, nowMs - FIVE_HOUR_MS);
+        rolloverCycleStartMs = spanStart;
+        proj5hStartMs = spanStart;
+      }
+    }
+
+    if (Number.isFinite(proj5hStartMs) && proj5hEndMs > proj5hStartMs) {
+      const rawProj5h = integrateCarpoolTeammatePp5h(model, proj5hStartMs, proj5hEndMs, tzOffsetMin);
+      const proj5hDrop = round1(rawProj5h);
+      const canApplyOnWaiting =
+        !fiveHour.waitingForFirstTurn || proj5hDrop >= CARPOOL_TEAMMATE_5H_ROLLOVER_MIN_DROP_PCT;
+      if (proj5hDrop > 0 && canApplyOnWaiting) {
+        if (fiveHour.waitingForFirstTurn && Number.isFinite(rolloverCycleStartMs)) {
+          fiveHour.waitingForFirstTurn = false;
+          fiveHour.calibratedAt = new Date(rolloverCycleStartMs).toISOString();
+          fiveHour.resetAt = new Date(rolloverCycleStartMs + FIVE_HOUR_MS).toISOString();
+          fiveHour.resetInText = formatResetIn(rolloverCycleStartMs + FIVE_HOUR_MS - nowMs);
+          fiveHour.hoursSinceAnchor = Number(((nowMs - rolloverCycleStartMs) / 3600_000).toFixed(2));
+        }
+        const next5Rem = round1(clamp(Number(fiveHour.remainingPct) - proj5hDrop, 0, 100));
+        fiveHour.remainingPct = next5Rem;
+        fiveHour.usedPct = round1(100 - next5Rem);
+        fiveHour.estimatedDropPct = Number(
+          (Number(fiveHour.estimatedDropPct || 0) + proj5hDrop).toFixed(2)
+        );
+        fiveHour.projectedTeammateDropPct = proj5hDrop;
+        fiveHour.teammateBurnPpPerHour = curRate5hPpPerHour;
+        fiveHour.teammateModelSamples = model.sampleCount;
+
+        const ageMs5 = Number.isFinite(Date.parse(fiveHour.calibratedAt || ""))
+          ? Math.max(0, nowMs - Date.parse(fiveHour.calibratedAt))
+          : 0;
+        const dropHit5 = fiveHour.estimatedDropPct >= DRIFT_SYNC_FIVE_HOUR_DROP_PCT;
+        const ageHit5 =
+          ageMs5 >= DRIFT_SYNC_MAX_AGE_MS &&
+          (Number(fiveHour.turnsSinceAnchor || 0) > 0 || proj5hDrop >= CARPOOL_PASSIVE_5H_TEAMMATE_NOISE_PCT);
+        if (dropHit5 || ageHit5 || needsCalibrationFlag) {
+          fiveHour.needsSync = true;
+          fiveHour.syncHintReason = needsCalibrationFlag ? "account_switch" : dropHit5 ? "spend" : "age";
+        }
+      } else if (curRate5hPpPerHour > 0) {
+        fiveHour.teammateBurnPpPerHour = curRate5hPpPerHour;
+        fiveHour.teammateModelSamples = model.sampleCount;
+      }
+    }
+  }
+
+  // 2. Project teammate burn onto 7d window strictly over all uncovered gaps NOT observed by passive 5h
+  if (weekly && !weekly.waitingForFirstTurn && weekly.remainingPct !== null && weekly.remainingPct !== undefined) {
+    const eff7dAnchorMs = weekly.calibratedAt ? Date.parse(weekly.calibratedAt) : NaN;
+    const weeklyResetMs = weekly.resetAt ? Date.parse(weekly.resetAt) : NaN;
+    const withinCycle = !Number.isFinite(weeklyResetMs) || nowMs < weeklyResetMs;
+    if (withinCycle && Number.isFinite(eff7dAnchorMs) && nowMs > eff7dAnchorMs) {
+      const obsIntervals = Array.isArray(passive5hResult?.observedIntervals)
+        ? passive5hResult.observedIntervals
+        : Number(passive5hResult?.latestObservedMs || 0) > eff7dAnchorMs
+          ? [[eff7dAnchorMs, Math.min(Number(passive5hResult.latestObservedMs), nowMs)]]
+          : [];
+      const uncoveredGaps = subtractTimeIntervals(eff7dAnchorMs, nowMs, obsIntervals);
+      const maxProjMs = CARPOOL_TEAMMATE_MAX_PROJECTION_HOURS * 3600_000;
+      let remainingProjBudgetMs = maxProjMs;
+      let rawProjPp5h = 0;
+      for (const [segStart, segEnd] of uncoveredGaps) {
+        if (remainingProjBudgetMs <= 0) break;
+        const effEnd = Math.min(segEnd, segStart + remainingProjBudgetMs);
+        if (effEnd > segStart) {
+          rawProjPp5h += integrateCarpoolTeammatePp5h(model, segStart, effEnd, tzOffsetMin);
+          remainingProjBudgetMs -= effEnd - segStart;
+        }
+      }
+      if (rawProjPp5h > 0) {
+        const proj7dDrop = round1(rawProjPp5h / ratio);
+        if (proj7dDrop > 0) {
+          const next7Rem = round1(clamp(Number(weekly.remainingPct) - proj7dDrop, 0, 100));
+          weekly.remainingPct = next7Rem;
+          weekly.usedPct = round1(100 - next7Rem);
+          weekly.estimatedDropPct = Number(
+            (Number(weekly.estimatedDropPct || 0) + proj7dDrop).toFixed(2)
+          );
+          weekly.projectedTeammateDropPct = proj7dDrop;
+          weekly.teammateBurnPpPerHour = curRate7dPpPerHour;
+          weekly.teammateModelSamples = model.sampleCount;
+
+          const ageMs7 = Math.max(0, nowMs - eff7dAnchorMs);
+          const dropHit7 = weekly.estimatedDropPct >= DRIFT_SYNC_WEEKLY_DROP_PCT;
+          const ageHit7 =
+            ageMs7 >= DRIFT_SYNC_MAX_AGE_MS &&
+            (Number(weekly.turnsSinceAnchor || 0) > 0 || proj7dDrop >= 0.5);
+          if (dropHit7 || ageHit7 || needsCalibrationFlag) {
+            weekly.needsSync = true;
+            weekly.syncHintReason = needsCalibrationFlag ? "account_switch" : dropHit7 ? "spend" : "age";
+          }
+        } else if (curRate7dPpPerHour > 0) {
+          weekly.teammateBurnPpPerHour = curRate7dPpPerHour;
+          weekly.teammateModelSamples = model.sampleCount;
+        }
+      } else if (curRate7dPpPerHour > 0) {
+        weekly.teammateBurnPpPerHour = curRate7dPpPerHour;
+        weekly.teammateModelSamples = model.sampleCount;
+      }
+    }
+  }
+
+  // 3. Reflect current teammate burn rate in pool burn forecast (estExhaustHours / willExhaustBeforeReset)
+  if (curRate5hPpPerHour > 0) {
+    const mateUsdPerHour = (curRate5hPpPerHour / 100) * fiveHourBudgetUsd;
+    const totalRateUsdPerHour = Number(
+      (Number(poolResult.burnRateUsdPerHour || 0) + mateUsdPerHour).toFixed(2)
+    );
+    if (totalRateUsdPerHour > 0.05) {
+      const rem5Pct = Number(fiveHour?.remainingPct ?? 100);
+      const rem7Pct = Number(weekly?.remainingPct ?? 100);
+      const rem5Usd = Math.max(0, fiveHourBudgetUsd * (clamp(rem5Pct, 0, 100) / 100));
+      const rem7Usd = Math.max(0, weeklyBudgetUsd * (clamp(rem7Pct, 0, 100) / 100));
+      const est5hHours = rem5Usd / totalRateUsdPerHour;
+      const est7dHours = rem7Usd / totalRateUsdPerHour;
+      const estExhaustHours = Number(Math.max(0, Math.min(est5hHours, est7dHours)).toFixed(1));
+      const reset5Ms = fiveHour?.resetAt ? Date.parse(fiveHour.resetAt) : NaN;
+      const hoursTo5hReset =
+        Number.isFinite(reset5Ms) && reset5Ms > nowMs ? (reset5Ms - nowMs) / 3600_000 : 5;
+      const reset7Ms = weekly?.resetAt ? Date.parse(weekly.resetAt) : NaN;
+      const hoursTo7dReset =
+        Number.isFinite(reset7Ms) && reset7Ms > nowMs ? (reset7Ms - nowMs) / 3600_000 : 168;
+      const willExhaustBeforeReset = Boolean(
+        est5hHours < hoursTo5hReset ||
+          (est7dHours < hoursTo7dReset && (est7dHours <= 8 || clamp(rem7Pct, 0, 100) <= 15))
+      );
+      poolResult.burnRateUsdPerHour = totalRateUsdPerHour;
+      poolResult.estExhaustHours = estExhaustHours;
+      poolResult.willExhaustBeforeReset = willExhaustBeforeReset;
+      if (fiveHour) {
+        fiveHour.burnRateUsdPerHour = totalRateUsdPerHour;
+        fiveHour.estExhaustHours = estExhaustHours;
+        fiveHour.willExhaustBeforeReset = willExhaustBeforeReset;
+      }
+    }
+  }
+}
+
+function resolveCarpoolCycleBounds(weeklyResult, poolCarpoolCfg, nowMs, minTurnMs = 0) {
+  const rawResetMs = weeklyResult?.resetAt ? Date.parse(weeklyResult.resetAt) : NaN;
+  const hasReset = Number.isFinite(rawResetMs) && rawResetMs > 0;
+  const cycleResetMs = hasReset ? rawResetMs : nowMs;
+  let cycleStartMs = hasReset ? rawResetMs - WEEKLY_MS : nowMs - WEEKLY_MS;
+
+  const savedStartMs = poolCarpoolCfg?.cycleStartAt ? Date.parse(poolCarpoolCfg.cycleStartAt) : NaN;
+  const savedResetMs = poolCarpoolCfg?.cycleResetAt ? Date.parse(poolCarpoolCfg.cycleResetAt) : NaN;
+  const reason = poolCarpoolCfg?.cycleResetReason || "auto";
+  if (Number.isFinite(savedStartMs) && savedStartMs > 0) {
+    const resetMatches =
+      !hasReset ||
+      !Number.isFinite(savedResetMs) ||
+      Math.abs(savedResetMs - cycleResetMs) <= CARPOOL_RESET_SHIFT_TOLERANCE_MS;
+    if (resetMatches && savedStartMs <= nowMs) {
+      const isExplicitCut =
+        reason === "manual_reset" ||
+        reason === "fraction_rebounded" ||
+        reason === "reset_time_shifted";
+      if (isExplicitCut) {
+        cycleStartMs = Math.max(cycleStartMs, savedStartMs);
+      } else if (Math.abs(savedStartMs - cycleStartMs) <= 90 * 60_000) {
+        // Prevent OCR hour-truncation jitter (e.g. "5d 8h" ±59m) from sliding cycleStart forward
+        // and silently dropping local turns in the first hour after a natural weekly reset.
+        const prevResetIso = poolCarpoolCfg?.previousCycles?.[0]?.resetAt || null;
+        const prevResetMs = prevResetIso ? Date.parse(prevResetIso) : NaN;
+        const earliestCandidate = Math.min(cycleStartMs, savedStartMs);
+        cycleStartMs =
+          Number.isFinite(prevResetMs) && prevResetMs <= nowMs && earliestCandidate < prevResetMs - 90 * 60_000
+            ? Math.max(earliestCandidate, prevResetMs)
+            : earliestCandidate;
+      } else {
+        cycleStartMs = Math.max(cycleStartMs, savedStartMs);
+      }
+    }
+  }
+  if (minTurnMs > 0 && minTurnMs <= nowMs) {
+    cycleStartMs = Math.max(cycleStartMs, minTurnMs);
+  }
+  return {
+    cycleStartMs,
+    cycleResetMs: hasReset ? cycleResetMs : null,
+    cycleStartAt: new Date(cycleStartMs).toISOString(),
+    cycleResetAt: hasReset ? new Date(cycleResetMs).toISOString() : null,
+  };
+}
+
+function measureLocalCycleSpend(poolTurns, cycleStartMs, nowMs, poolId, pricingTable, minTurnMs = 0) {
+  let quotaCostUsd = 0;
+  let rawCostUsd = 0;
+  let tokens = 0;
+  let turns = 0;
+  for (const t of poolTurns) {
+    const ts = Number(t?.createdAtMs);
+    if (!Number.isFinite(ts) || ts < cycleStartMs || ts > nowMs) continue;
+    if (minTurnMs > 0 && ts < minTurnMs) continue;
+    turns += 1;
+    tokens += Math.max(0, Number(t.totalTokens) || 0);
+    rawCostUsd += getTurnCostUsd(t, pricingTable);
+    quotaCostUsd += getTurnQuotaCostUsd(t, poolId, pricingTable);
+  }
+  return {
+    quotaCostUsd: Number(quotaCostUsd.toFixed(4)),
+    rawCostUsd: Number(rawCostUsd.toFixed(4)),
+    tokens,
+    turns,
+  };
+}
+
+function computePoolCarpoolMetrics({
+  poolId,
+  poolResult,
+  poolTurns,
+  poolConfig,
+  carpoolConfig,
+  tierBudgets,
+  nowMs,
+  pricingTable,
+  minTurnMs = 0,
+  contaminatedSpansSkipped = 0,
+  wlsCleanSamples = 0,
+  historyEntries = null,
+  accountKey = null,
+  planTier = DEFAULT_PLAN_TIER,
+}) {
+  const cfg = normalizeCarpoolConfig(carpoolConfig);
+  const poolState = cfg.pools?.[poolId] || createDefaultCarpoolPoolState();
+  const weekly = poolResult?.weekly || {};
+  const bounds = resolveCarpoolCycleBounds(weekly, poolState, nowMs, minTurnMs);
+  const spend = measureLocalCycleSpend(
+    poolTurns,
+    bounds.cycleStartMs,
+    nowMs,
+    poolId,
+    pricingTable,
+    minTurnMs
+  );
+  const weeklyBudgetUsd =
+    Number(weekly.budgetUsd) > 0
+      ? Number(weekly.budgetUsd)
+      : Number(poolConfig?.weekly?.budgetUsd) > 0
+        ? Number(poolConfig.weekly.budgetUsd)
+        : Number(tierBudgets?.weeklyBudgetUsd) || 0;
+  const budgetSource =
+    weekly.budgetSource ||
+    poolConfig?.weekly?.budgetSource ||
+    (poolConfig?.weekly?.customBudgetUsd ? "manual" : "preset");
+  const manualOffsetPct = Number(poolState.manualOffsetPct) || 0;
+
+  const isCalibratedOrSnap =
+    poolResult?.sourceMode === "calibrated" || poolResult?.sourceMode === "snapshot";
+  const accountUsedPct =
+    isCalibratedOrSnap && weekly.usedPct != null && Number.isFinite(Number(weekly.usedPct))
+      ? round1(clamp(Number(weekly.usedPct), 0, 100))
+      : null;
+
+  let attributionMode = "global";
+  let observedIntervals = 0;
+  let teammateActiveIntervals = 0;
+  let rawLocalSharePct =
+    weeklyBudgetUsd > 0 ? (spend.quotaCostUsd / weeklyBudgetUsd) * 100 : 0;
+
+  if (
+    cfg.enabled &&
+    isCalibratedOrSnap &&
+    weeklyBudgetUsd > 0 &&
+    Array.isArray(historyEntries) &&
+    historyEntries.length > 0 &&
+    Number.isFinite(bounds.cycleStartMs)
+  ) {
+    const targetPlanTier = normalizePlanTier(planTier);
+    const targetResetMs = Number.isFinite(bounds.cycleResetMs)
+      ? bounds.cycleResetMs
+      : bounds.cycleStartMs + WEEKLY_MS;
+    const rawSnaps = [];
+    for (const rec of historyEntries) {
+      if (!rec || typeof rec !== "object") continue;
+      if (rec.planTier && normalizePlanTier(rec.planTier) !== targetPlanTier) continue;
+      const recAcct =
+        typeof rec.accountKey === "string" && rec.accountKey.trim()
+          ? rec.accountKey.trim()
+          : null;
+      if (accountKey && recAcct && recAcct !== accountKey) continue;
+      const capMs = rec.capturedAt ? Date.parse(rec.capturedAt) : NaN;
+      if (!Number.isFinite(capMs)) continue;
+      if (minTurnMs > 0 && !recAcct && capMs < minTurnMs) continue;
+      if (capMs < bounds.cycleStartMs - 60_000 || capMs > nowMs + 60_000) continue;
+      const winSnap = rec.pools?.[poolId]?.weekly;
+      if (!winSnap || winSnap.remainingPct === undefined || winSnap.remainingPct === null) continue;
+      const rem = Number(winSnap.remainingPct);
+      if (!Number.isFinite(rem) || rem < 0 || rem > 100) continue;
+      let recResetMs = winSnap.resetAt ? Date.parse(winSnap.resetAt) : NaN;
+      if (
+        Number.isFinite(recResetMs) &&
+        Math.abs(recResetMs - targetResetMs) > CARPOOL_RESET_SHIFT_TOLERANCE_MS
+      ) {
+        const repairedResetMs = repairOcrMissingDaysWeeklyResetMs(recResetMs, targetResetMs, capMs);
+        if (repairedResetMs !== null) {
+          recResetMs = repairedResetMs;
+        } else {
+          continue;
+        }
+      }
+      rawSnaps.push({ capMs, rem });
+    }
+
+    // Include current active weekly anchor if newer or missing from history
+    const activeWinCfg = poolConfig?.weekly;
+    const activeAnchorIso = activeWinCfg?.anchorAt || activeWinCfg?.calibratedAt || null;
+    if (
+      activeWinCfg &&
+      activeAnchorIso &&
+      activeWinCfg.remainingPct !== undefined &&
+      activeWinCfg.remainingPct !== null
+    ) {
+      const anchorMs = Date.parse(activeAnchorIso);
+      const anchorRem = Number(activeWinCfg.remainingPct);
+      const anchorResetMs = activeWinCfg.resetAt ? Date.parse(activeWinCfg.resetAt) : NaN;
+      const repairedAnchorResetMs =
+        Number.isFinite(anchorResetMs) &&
+        Math.abs(anchorResetMs - targetResetMs) > CARPOOL_RESET_SHIFT_TOLERANCE_MS
+          ? repairOcrMissingDaysWeeklyResetMs(anchorResetMs, targetResetMs, anchorMs)
+          : anchorResetMs;
+      const resetOk =
+        !Number.isFinite(anchorResetMs) ||
+        (repairedAnchorResetMs !== null &&
+          Math.abs(repairedAnchorResetMs - targetResetMs) <= CARPOOL_RESET_SHIFT_TOLERANCE_MS);
+      if (
+        Number.isFinite(anchorMs) &&
+        Number.isFinite(anchorRem) &&
+        anchorRem >= 0 &&
+        anchorRem <= 100 &&
+        anchorMs >= bounds.cycleStartMs - 60_000 &&
+        anchorMs <= nowMs + 60_000 &&
+        resetOk
+      ) {
+        rawSnaps.push({ capMs: anchorMs, rem: anchorRem });
+      }
+    }
+
+    rawSnaps.sort((a, b) => a.capMs - b.capMs);
+    const dedupSnaps = [];
+    for (const s of rawSnaps) {
+      if (dedupSnaps.length > 0 && s.capMs - dedupSnaps[dedupSnaps.length - 1].capMs <= 5_000) {
+        dedupSnaps[dedupSnaps.length - 1] = s;
+      } else {
+        dedupSnaps.push(s);
+      }
+    }
+
+    if (dedupSnaps.length > 0) {
+      let prevMs = bounds.cycleStartMs;
+      let prevRem = 100;
+      let isFirst = true;
+      let carriedCost = 0;
+      let creditedTotal = 0;
+      let intervals = 0;
+      let mateIntervals = 0;
+
+      for (const snap of dedupSnaps) {
+        if (snap.capMs <= prevMs) continue;
+        const cI = measureSpanQuotaCostUsd(
+          poolTurns,
+          prevMs,
+          snap.capMs,
+          pricingTable,
+          isFirst,
+          poolId,
+          minTurnMs
+        );
+        const dI = round1(prevRem - snap.rem);
+        if (dI <= 0) {
+          carriedCost += cI;
+          prevMs = snap.capMs;
+          isFirst = false;
+        } else {
+          const intervalCost = carriedCost + cI;
+          carriedCost = 0;
+          const rawIntervalPct = (intervalCost / weeklyBudgetUsd) * 100;
+          const isWithinSoloRoundingNoise =
+            intervalCost > 0 &&
+            dI - rawIntervalPct < CARPOOL_INTERVAL_OCR_NOISE_PCT &&
+            rawIntervalPct >= dI * CARPOOL_INTERVAL_SOLO_MIN_SHARE_RATIO;
+          const creditedI =
+            intervalCost <= 0
+              ? 0
+              : isWithinSoloRoundingNoise
+                ? dI
+                : Math.min(dI, rawIntervalPct);
+          creditedTotal += creditedI;
+          intervals += 1;
+          if (dI - creditedI >= CARPOOL_INTERVAL_OCR_NOISE_PCT) {
+            mateIntervals += 1;
+          }
+          prevMs = snap.capMs;
+          prevRem = snap.rem;
+          isFirst = false;
+        }
+      }
+
+      if (intervals >= 1) {
+        const tailCost =
+          carriedCost +
+          (nowMs > prevMs
+            ? measureSpanQuotaCostUsd(
+                poolTurns,
+                prevMs,
+                nowMs,
+                pricingTable,
+                false,
+                poolId,
+                minTurnMs
+              )
+            : 0);
+        const tailDrop = (tailCost / weeklyBudgetUsd) * 100;
+        rawLocalSharePct = creditedTotal + tailDrop;
+        attributionMode = "per_span";
+        observedIntervals = intervals;
+        teammateActiveIntervals = mateIntervals;
+      }
+    }
+  }
+
+  const maxLocalCapPct =
+    accountUsedPct !== null && (attributionMode === "per_span" || manualOffsetPct === 0)
+      ? accountUsedPct
+      : 100;
+  const localSharePct = round1(clamp(rawLocalSharePct + manualOffsetPct, 0, maxLocalCapPct));
+
+  const accountRemainingPct =
+    accountUsedPct !== null ? round1(Math.max(0, 100 - accountUsedPct)) : null;
+  const teammatesSharePct =
+    accountUsedPct !== null ? round1(Math.max(0, accountUsedPct - localSharePct)) : null;
+  const warnThresholdPct = cfg.warnThresholdPct;
+  const personalRemainingPct = round1(Math.max(0, warnThresholdPct - localSharePct));
+  const personalUsageRatioPct =
+    warnThresholdPct > 0 ? round1((localSharePct / warnThresholdPct) * 100) : 0;
+  const alertLevel =
+    localSharePct >= warnThresholdPct
+      ? "danger"
+      : localSharePct >= warnThresholdPct * 0.8
+        ? "warn"
+        : "normal";
+
+  const rawToQuotaRatio =
+    spend.quotaCostUsd > 0 && spend.rawCostUsd > 0
+      ? spend.rawCostUsd / spend.quotaCostUsd
+      : null;
+  const estimatedRawWeeklyBudgetUsd =
+    weeklyBudgetUsd > 0 && rawToQuotaRatio !== null
+      ? round1(weeklyBudgetUsd * rawToQuotaRatio)
+      : null;
+
+  return {
+    enabled: cfg.enabled,
+    seats: cfg.seats,
+    warnThresholdPct,
+    localSharePct,
+    rawLocalSharePct: round1(rawLocalSharePct),
+    manualOffsetPct,
+    accountUsedPct,
+    accountRemainingPct,
+    teammatesSharePct,
+    personalRemainingPct,
+    personalUsageRatioPct,
+    alertLevel,
+    localCycleQuotaCostUsd: spend.quotaCostUsd,
+    localCycleRawCostUsd: spend.rawCostUsd,
+    localCycleTokens: spend.tokens,
+    localCycleTurns: spend.turns,
+    weeklyBudgetUsd: round1(weeklyBudgetUsd),
+    estimatedRawWeeklyBudgetUsd,
+    budgetSource,
+    cycleStartAt: bounds.cycleStartAt,
+    cycleResetAt: bounds.cycleResetAt,
+    cycleResetReason: poolState.cycleResetReason || "auto",
+    attributionMode,
+    observedIntervals,
+    teammateActiveIntervals,
+    wlsCleanSamples: Number(wlsCleanSamples) || 0,
+    contaminatedSpansSkipped: Number(contaminatedSpansSkipped) || 0,
+    projected5hTeammateDropPct: Number(poolResult?.fiveHour?.projectedTeammateDropPct || 0),
+    projectedWeeklyTeammateDropPct: Number(weekly?.projectedTeammateDropPct || 0),
+    teammateModelActive: Boolean(
+      Number(poolResult?.fiveHour?.teammateModelSamples || 0) > 0 ||
+        Number(weekly?.teammateModelSamples || 0) > 0
+    ),
+    teammateModelSamples: Number(
+      poolResult?.fiveHour?.teammateModelSamples || weekly?.teammateModelSamples || 0
+    ),
+    previousCyclesCount: Array.isArray(poolState.previousCycles) ? poolState.previousCycles.length : 0,
+  };
+}
+
+/**
+ * Format a compact shareable carpool weekly usage report text for clipboard copying.
+ */
+export function formatCarpoolReportText(pools = [], carpoolConfig = null, options = {}) {
+  const list = Array.isArray(pools) ? pools : [];
+  const cfg = normalizeCarpoolConfig(carpoolConfig || list.carpool || list[0]?.carpool);
+  const tierRaw = String(options.planTier || list[0]?.planTier || "ultra").toLowerCase();
+  const tierLabel = tierRaw === "ultra5x" ? "Ultra 5x" : tierRaw === "pro" ? "Pro" : "Ultra 20x";
+  const header = `🚗 ${cfg.seats}人拼车周账单 (${tierLabel} · 个人上限 ${cfg.warnThresholdPct}%)`;
+  const lines = [header];
+  for (const p of list) {
+    if (!p || !p.carpool) continue;
+    const c = p.carpool;
+    const name = p.id === "claudeGpt" ? "Claude+GPT" : "Gemini";
+    const localStr = `${Number(c.localSharePct ?? 0).toFixed(1)}%`;
+    const totalStr = c.accountUsedPct != null ? `${Number(c.accountUsedPct).toFixed(1)}%` : "--";
+    const mateStr = c.teammatesSharePct != null ? `~${Number(c.teammatesSharePct).toFixed(1)}%` : "--";
+    const remStr = c.accountRemainingPct != null ? `剩余 ${Number(c.accountRemainingPct).toFixed(1)}%` : "待粘贴总余量";
+    const resetStr = p.weekly?.resetInText ? ` · ${p.weekly.resetInText}后重置` : "";
+    lines.push(`- ${name}：本机 ${localStr} / 车友 ${mateStr} / 账号总已用 ${totalStr}（${remStr}${resetStr}）`);
+  }
+  return lines.join("\n");
 }
 
 function measureSpanDetail(
@@ -2889,6 +5522,31 @@ export function appendCalibrationHistory(entry, configDir = DEFAULT_CONFIG_DIR) 
  * telescoping macro-span aggregation, quantization confidence weighting, and adaptive prior.
  * Returns null (or diagnostic object when includeDiagnostics=true) when total valid deltaPct < minCumDeltaPct (6%).
  */
+function computeWeightedQuantileImplied(candidates, quantile = CARPOOL_RATE_QUANTILE) {
+  if (!Array.isArray(candidates) || candidates.length === 0) return null;
+  const sorted = [...candidates]
+    .filter((s) => Number.isFinite(s.implied) && s.implied > 0 && Number.isFinite(s.weight) && s.weight > 0)
+    .sort((a, b) => a.implied - b.implied);
+  if (sorted.length === 0) return null;
+  let pool = sorted;
+  if (pool.length >= 3) {
+    const top = pool[pool.length - 1];
+    const second = pool[pool.length - 2];
+    if (top.implied > second.implied * CARPOOL_OUTLIER_SPIKE_RATIO) {
+      pool = pool.slice(0, -1);
+    }
+  }
+  const totalW = pool.reduce((sum, s) => sum + s.weight, 0);
+  if (!(totalW > 0)) return pool[pool.length - 1].implied;
+  const targetW = totalW * quantile;
+  let accW = 0;
+  for (const s of pool) {
+    accW += s.weight;
+    if (accW >= targetW) return s.implied;
+  }
+  return pool[pool.length - 1].implied;
+}
+
 export function computeEwlsBudgetUsd(historyEntriesOrOpts, maybeOptions = {}) {
   const isOptsFirst =
     !Array.isArray(historyEntriesOrOpts) &&
@@ -2941,6 +5599,7 @@ export function computeEwlsBudgetUsd(historyEntriesOrOpts, maybeOptions = {}) {
     options.priorWeight !== null &&
     Number.isFinite(Number(options.priorWeight));
   const explicitPriorW = hasExplicitPriorW ? Number(options.priorWeight) : EWLS_PRIOR_WEIGHT;
+  const carpoolEnabled = Boolean(options.carpoolEnabled);
   const alignToleranceMs = winKey === "weekly" ? 90 * 60_000 : 20 * 60_000;
   const defaultWindowMs = winKey === "weekly" ? WEEKLY_MS : FIVE_HOUR_MS;
   const poolTurns = Array.isArray(options.poolTurns) ? options.poolTurns : null;
@@ -2992,11 +5651,20 @@ export function computeEwlsBudgetUsd(historyEntriesOrOpts, maybeOptions = {}) {
     const winSnap = rec.pools?.[poolId]?.[winKey];
     const span = rec.spans?.[poolId]?.[winKey];
     const poolResetStr = span?.resetAt || winSnap?.resetAt || null;
-    const recResetMs = poolResetStr ? Date.parse(poolResetStr) : NaN;
+    let recResetMs = poolResetStr ? Date.parse(poolResetStr) : NaN;
     const recRem =
       winSnap?.remainingPct !== undefined && winSnap?.remainingPct !== null && Number.isFinite(Number(winSnap.remainingPct))
         ? Number(winSnap.remainingPct)
         : null;
+    if (winKey === "weekly" && Number.isFinite(recResetMs) && recRem !== null) {
+      const prevForHeal = prevByAcct.get(recAcct);
+      if (prevForHeal && Number.isFinite(prevForHeal.resetMs) && recRem <= prevForHeal.rem + 1.5) {
+        const repairedMs = repairOcrMissingDaysWeeklyResetMs(recResetMs, prevForHeal.resetMs, capMs);
+        if (repairedMs !== null) {
+          recResetMs = repairedMs;
+        }
+      }
+    }
 
     let emittedForRec = false;
 
@@ -3025,14 +5693,32 @@ export function computeEwlsBudgetUsd(historyEntriesOrOpts, maybeOptions = {}) {
       const spanResetMs = span.resetAt ? Date.parse(span.resetAt) : recResetMs;
 
       let sqc = NaN;
-      if (rec.costBasis === QUOTA_COST_BASIS) {
-        sqc = Number(span.spanQuotaCostUsd ?? span.spanCostUsd);
-      } else if (
+      const canRecomputeFromTurns =
         Number.isFinite(spanFromMs) &&
         Number.isFinite(spanToMs) &&
         spanToMs > spanFromMs &&
-        canBackfillFromTurns(spanFromMs)
-      ) {
+        canBackfillFromTurns(spanFromMs);
+      if (carpoolEnabled && canRecomputeFromTurns) {
+        const inclusiveFrom = Boolean(
+          span.syntheticOrigin ||
+            span.inclusiveFrom ||
+            (Number.isFinite(fromRem) &&
+              fromRem >= 99.9 &&
+              Number.isFinite(spanResetMs) &&
+              Math.abs(spanResetMs - defaultWindowMs - spanFromMs) <= 60_000)
+        );
+        sqc = measureSpanQuotaCostUsd(
+          poolTurns,
+          spanFromMs,
+          spanToMs,
+          pricingTable,
+          inclusiveFrom,
+          poolId,
+          acctSwitchMs
+        );
+      } else if (rec.costBasis === QUOTA_COST_BASIS) {
+        sqc = Number(span.spanQuotaCostUsd ?? span.spanCostUsd);
+      } else if (canRecomputeFromTurns) {
         const inclusiveFrom = Boolean(
           span.syntheticOrigin ||
             span.inclusiveFrom ||
@@ -3199,8 +5885,9 @@ export function computeEwlsBudgetUsd(historyEntriesOrOpts, maybeOptions = {}) {
     }
   }
 
-  // Step 2: Full Same-Cycle Telescoping (merge contiguous spans, replace/dedup overlapping spans)
+  // Step 2: Same-Cycle Telescoping (Solo: full-cycle telescoping; Carpool: atomic spans, only bridge dp<=0 within 48h)
   const macroSpans = [];
+  let contaminatedSpansSkipped = 0;
   let acc = null;
   const flushAcc = () => {
     if (!acc) return;
@@ -3215,10 +5902,14 @@ export function computeEwlsBudgetUsd(historyEntriesOrOpts, maybeOptions = {}) {
         fromRem: acc.fromRem,
         toRem: acc.toRem,
       });
+    } else if (carpoolEnabled && acc.deltaPct >= minDeltaPct && acc.quotaCost <= 0) {
+      // Pure teammate drop (account dropped while local spend was $0)
+      contaminatedSpansSkipped += 1;
     }
     acc = null;
   };
 
+  const CARPOOL_BRIDGE_MAX_MS = 48 * 3600_000;
   for (const s of rawSpans) {
     if (!acc) {
       acc = { ...s };
@@ -3241,7 +5932,12 @@ export function computeEwlsBudgetUsd(historyEntriesOrOpts, maybeOptions = {}) {
     if (sameAccount && sameCycle && timeContiguous) {
       const pctsContiguous =
         accHasPcts && sHasPcts && s.fromRem <= acc.toRem + 0.5 && s.fromRem >= acc.toRem - 0.5;
-      if (pctsContiguous || (!accHasPcts && !sHasPcts && acc.deltaPct < 2)) {
+      const shouldMerge = carpoolEnabled
+        ? acc.deltaPct <= 0 &&
+          s.capMs - acc.capMs <= CARPOOL_BRIDGE_MAX_MS &&
+          (pctsContiguous || (!accHasPcts && !sHasPcts))
+        : pctsContiguous || (!accHasPcts && !sHasPcts && acc.deltaPct < 2);
+      if (shouldMerge) {
         acc.quotaCost += s.quotaCost;
         acc.capMs = s.capMs;
         if (Number.isFinite(s.toMs)) acc.toMs = s.toMs;
@@ -3256,10 +5952,16 @@ export function computeEwlsBudgetUsd(historyEntriesOrOpts, maybeOptions = {}) {
       }
     }
 
-    // Overlapping same-cycle spans (e.g. duplicate origin spans): replace with superset or merge/drop subset
+    // Overlapping same-cycle spans (e.g. duplicate origin spans, even with >20m OCR resetAt jitter): replace with superset or merge/drop subset
+    const overlapsWithinWindow =
+      sameCycle ||
+      (hasTimestamps &&
+        Number.isFinite(acc.fromMs) &&
+        Number.isFinite(s.toMs) &&
+        Math.max(acc.toMs, s.toMs) - Math.min(acc.fromMs, s.fromMs) <= defaultWindowMs + 90 * 60_000);
     if (
       sameAccount &&
-      sameCycle &&
+      overlapsWithinWindow &&
       hasTimestamps &&
       Number.isFinite(acc.fromMs) &&
       Number.isFinite(s.toMs) &&
@@ -3320,8 +6022,7 @@ export function computeEwlsBudgetUsd(historyEntriesOrOpts, maybeOptions = {}) {
   }
   flushAcc();
 
-  const valid = [];
-  let totalDeltaPct = 0;
+  const rawCandidates = [];
   for (const s of macroSpans) {
     if (!Number.isFinite(s.deltaPct) || s.deltaPct < minDeltaPct) continue;
     if (!Number.isFinite(s.quotaCost) || s.quotaCost <= 0) continue;
@@ -3335,7 +6036,7 @@ export function computeEwlsBudgetUsd(historyEntriesOrOpts, maybeOptions = {}) {
     const ageMs = Math.max(0, nowMs - s.capMs);
     const qWeight = Math.min(1, s.deltaPct / 8);
     const w = Math.pow(0.5, ageMs / halfLifeMs) * qWeight;
-    valid.push({
+    rawCandidates.push({
       cost: s.quotaCost,
       deltaPct: s.deltaPct,
       weight: w,
@@ -3348,6 +6049,47 @@ export function computeEwlsBudgetUsd(historyEntriesOrOpts, maybeOptions = {}) {
       fromRemainingPct: Number.isFinite(s.fromRem) ? s.fromRem : null,
       toRemainingPct: Number.isFinite(s.toRem) ? s.toRem : null,
     });
+  }
+
+  let valid = rawCandidates;
+  if (carpoolEnabled && rawCandidates.length > 0) {
+    const substantialCandidates = rawCandidates.filter((c) => c.deltaPct >= 3);
+    const quantilePool = substantialCandidates.length > 0 ? substantialCandidates : rawCandidates;
+    const q80Implied = computeWeightedQuantileImplied(quantilePool, CARPOOL_RATE_QUANTILE);
+    const strongCandidates = rawCandidates.filter(
+      (c) => c.deltaPct >= CARPOOL_STRONG_SPAN_MIN_DELTA_PCT
+    );
+    const upperEnvelopeImplied =
+      strongCandidates.length > 0
+        ? strongCandidates.reduce((mx, c) => Math.max(mx, c.implied), 0)
+        : 0;
+    const refBudget = Math.max(
+      tierBudgetUsd * 0.85,
+      q80Implied || 0,
+      upperEnvelopeImplied || 0
+    );
+    const minCleanImplied = refBudget / CARPOOL_CONTAMINATION_RATIO;
+    const maxTinySpanImplied = refBudget * CARPOOL_TINY_SPAN_UPPER_SPIKE_RATIO;
+    const clean = [];
+    for (const cand of rawCandidates) {
+      if (cand.implied < minCleanImplied) {
+        contaminatedSpansSkipped += 1;
+      } else if (
+        rawCandidates.length >= 3 &&
+        cand.deltaPct <= CARPOOL_TINY_SPAN_MAX_DELTA_PCT &&
+        cand.implied > maxTinySpanImplied
+      ) {
+        // Skip tiny-delta (1-2%) upper quantization spikes without inflating contaminatedSpansSkipped
+        continue;
+      } else {
+        clean.push(cand);
+      }
+    }
+    valid = clean;
+  }
+
+  let totalDeltaPct = 0;
+  for (const s of valid) {
     totalDeltaPct += s.deltaPct;
   }
 
@@ -3362,6 +6104,7 @@ export function computeEwlsBudgetUsd(historyEntriesOrOpts, maybeOptions = {}) {
         weightedRmsePp: null,
         priorBudgetUsd: tierBudgetUsd,
         effectivePriorWeight: explicitPriorW,
+        contaminatedSpansSkipped,
         source: "insufficient_delta",
         spans: valid,
       };
@@ -3379,11 +6122,14 @@ export function computeEwlsBudgetUsd(historyEntriesOrOpts, maybeOptions = {}) {
 
   const empTheta = sumWcDp / sumWc2;
   const empBudget = 100 / empTheta;
+  const priorRelDiff = Math.abs(empBudget - tierBudgetUsd) / tierBudgetUsd;
   const effPriorWeight = hasExplicitPriorW
     ? explicitPriorW
-    : totalDeltaPct >= 10 && Math.abs(empBudget - tierBudgetUsd) / tierBudgetUsd > 0.35
+    : totalDeltaPct >= 10 && priorRelDiff > 0.35
       ? 0.15
-      : EWLS_PRIOR_WEIGHT;
+      : totalDeltaPct >= 25 && priorRelDiff > 0.20
+        ? 0.20
+        : EWLS_PRIOR_WEIGHT;
 
   // Bayesian Zero-Intercept WLS: dp_i = theta * c_i + eps_i, budget = 100 / theta
   const priorCost = tierBudgetUsd * (priorPct / 100);
@@ -3416,6 +6162,7 @@ export function computeEwlsBudgetUsd(historyEntriesOrOpts, maybeOptions = {}) {
     totalDeltaPct: round1(totalDeltaPct),
     rmsePct,
     weightedRmsePp: rmsePct,
+    contaminatedSpansSkipped,
     source: "bayesian_wls",
   };
   if (options.includeDiagnostics) {
@@ -3515,9 +6262,24 @@ function applyWindowCalibration(
         inputWin.resetInDays !== "" &&
         inputWin.resetInDays !== null)
     );
-    const resolvedNextResetIso = resolveResetAtIso(inputWin, anchorMs, defaultWindowMs);
-    const nextResetMs = Date.parse(resolvedNextResetIso);
+    let resolvedNextResetIso = resolveResetAtIso(inputWin, anchorMs, defaultWindowMs);
+    let nextResetMs = Date.parse(resolvedNextResetIso);
     const newRem = round1(clamp(Number(remCandidate), 0, 100));
+    if (
+      defaultWindowMs === WEEKLY_MS &&
+      hasResetInput &&
+      existingWin.resetAt &&
+      existingWin.remainingPct !== null &&
+      existingWin.remainingPct !== undefined &&
+      newRem <= Number(existingWin.remainingPct) + 1.5
+    ) {
+      const prevResetMsForHeal = Date.parse(existingWin.resetAt);
+      const repairedMs = repairOcrMissingDaysWeeklyResetMs(nextResetMs, prevResetMsForHeal, anchorMs);
+      if (repairedMs !== null) {
+        nextResetMs = repairedMs;
+        resolvedNextResetIso = new Date(repairedMs).toISOString();
+      }
+    }
     const alignToleranceMs = defaultWindowMs === WEEKLY_MS ? 90 * 60_000 : 20 * 60_000;
 
     let recordedAlignedSpan = false;
@@ -3772,7 +6534,7 @@ function applyWindowCalibration(
             },
           },
         };
-        const ewls = computeEwlsBudgetUsd([...learnCtx.historyEntries, syntheticRec], {
+        let ewls = computeEwlsBudgetUsd([...learnCtx.historyEntries, syntheticRec], {
           planTier: learnCtx.planTier,
           accountKey: learnCtx.accountKey,
           poolId: learnCtx.poolId,
@@ -3783,7 +6545,24 @@ function applyWindowCalibration(
           minTelemetryTurnMs,
           accountSwitchedAtMs: minTurnMs,
           pricingTable: learnCtx.pricingTable,
+          carpoolEnabled: Boolean(learnCtx.carpoolEnabled),
         });
+        if (!ewls && learnCtx.carpoolEnabled && learnCtx.windowKey === "weekly") {
+          ewls = computeEwlsBudgetUsd([...learnCtx.historyEntries, syntheticRec], {
+            planTier: learnCtx.planTier,
+            accountKey: learnCtx.accountKey,
+            poolId: learnCtx.poolId,
+            windowKey: learnCtx.windowKey,
+            nowMs: anchorMs,
+            maxAgeDays: CARPOOL_WEEKLY_FALLBACK_MAX_AGE_DAYS,
+            tierBudgetUsd: tierBudget,
+            poolTurns: learnCtx.poolTurns,
+            minTelemetryTurnMs,
+            accountSwitchedAtMs: minTurnMs,
+            pricingTable: learnCtx.pricingTable,
+            carpoolEnabled: true,
+          });
+        }
         if (ewls) {
           next.budgetUsd = ewls.budgetUsd;
           next.budgetSource = "learned";
@@ -3800,7 +6579,22 @@ function applyWindowCalibration(
   if (hasRem) {
     next.remainingPct = round1(clamp(Number(remCandidate), 0, 100));
     next.anchorAt = new Date(anchorMs).toISOString();
-    next.resetAt = resolveResetAtIso(inputWin, anchorMs, defaultWindowMs);
+    let finalResetIso = resolveResetAtIso(inputWin, anchorMs, defaultWindowMs);
+    if (
+      defaultWindowMs === WEEKLY_MS &&
+      existingWin.resetAt &&
+      existingWin.remainingPct !== null &&
+      existingWin.remainingPct !== undefined &&
+      next.remainingPct <= Number(existingWin.remainingPct) + 1.5
+    ) {
+      const prevResetMsForHeal = Date.parse(existingWin.resetAt);
+      const candResetMs = Date.parse(finalResetIso);
+      const repairedMs = repairOcrMissingDaysWeeklyResetMs(candResetMs, prevResetMsForHeal, anchorMs);
+      if (repairedMs !== null) {
+        finalResetIso = new Date(repairedMs).toISOString();
+      }
+    }
+    next.resetAt = finalResetIso;
     const src =
       typeof inputWin?.anchorSource === "string" && inputWin.anchorSource.trim()
         ? inputWin.anchorSource.trim()
@@ -3907,6 +6701,7 @@ function applyPoolCalibration(poolId, existingPoolCfg, poolPayload, fallbackMode
         pricingTable: poolLearnCtx.pricingTable,
         tierBudgetUsd: tierBudgets.fiveHourBudgetUsd,
         disableEmaLearn: poolLearnCtx.disableEmaLearn,
+        carpoolEnabled: Boolean(poolLearnCtx.carpoolEnabled),
         historyEntries: poolLearnCtx.historyEntries,
         spanRecorder: poolLearnCtx.recordSpan
           ? (span) => poolLearnCtx.recordSpan(poolId, "fiveHour", span)
@@ -3926,6 +6721,7 @@ function applyPoolCalibration(poolId, existingPoolCfg, poolPayload, fallbackMode
         pricingTable: poolLearnCtx.pricingTable,
         tierBudgetUsd: tierBudgets.weeklyBudgetUsd,
         disableEmaLearn: poolLearnCtx.disableEmaLearn,
+        carpoolEnabled: Boolean(poolLearnCtx.carpoolEnabled),
         historyEntries: poolLearnCtx.historyEntries,
         spanRecorder: poolLearnCtx.recordSpan
           ? (span) => poolLearnCtx.recordSpan(poolId, "weekly", span)
@@ -4048,6 +6844,7 @@ function syncActiveAccountProfile(config, nowIso) {
   config.accounts[config.activeAccountKey] = {
     accountLabel: config.activeAccountLabel || null,
     planTier: config.planTier,
+    carpool: structuredClone(normalizeCarpoolConfig(config.carpool)),
     pools: structuredClone(config.pools),
     updatedAt: config.updatedAt,
     lastSeenAt: nowIso,
@@ -4156,6 +6953,7 @@ export function calibrateQuota(payload = {}, options = {}) {
   const hasBudgetEdit =
     hasExplicitPoolBudgetEdit(payload) ||
     Boolean(effectivePoolsPayload && Object.values(effectivePoolsPayload).some(hasExplicitPoolBudgetEdit));
+  const hasCarpoolEdit = Boolean(payload.carpool && typeof payload.carpool === "object");
 
   const hasExplicitWinResetInput = (winObj) =>
     Boolean(
@@ -4188,10 +6986,12 @@ export function calibrateQuota(payload = {}, options = {}) {
   // Check each incoming window against its OWN anchorAt (never global config.updatedAt), and bypass for passive swarm sync.
   if (
     effectiveSource !== "swarm_models_passive" &&
+    effectiveSource !== "mgy_passive" &&
     !isSwitchAccount &&
     !config.needsCalibration &&
     payload.resetToDefault !== true &&
     !hasBudgetEdit &&
+    !hasCarpoolEdit &&
     !tierChanged &&
     !autoSwitched &&
     (effectivePoolsPayload || hasSinglePoolFields)
@@ -4302,6 +7102,44 @@ export function calibrateQuota(payload = {}, options = {}) {
     config.pools.claudeGpt = createFreshSwitchedPoolConfig("claudeGpt", config.planTier, nowMs);
   }
 
+  config.carpool = normalizeCarpoolConfig(config.carpool);
+  const prevWeeklyStateByPool = {
+    gemini: {
+      remainingPct: config.pools.gemini?.weekly?.remainingPct ?? null,
+      resetAt: config.pools.gemini?.weekly?.resetAt || null,
+      budgetUsd: config.pools.gemini?.weekly?.budgetUsd || null,
+    },
+    claudeGpt: {
+      remainingPct: config.pools.claudeGpt?.weekly?.remainingPct ?? null,
+      resetAt: config.pools.claudeGpt?.weekly?.resetAt || null,
+      budgetUsd: config.pools.claudeGpt?.weekly?.budgetUsd || null,
+    },
+  };
+
+  if (hasCarpoolEdit) {
+    const cp = payload.carpool;
+    if (typeof cp.enabled === "boolean") {
+      config.carpool.enabled = cp.enabled;
+    }
+    let seatsChanged = false;
+    if (cp.seats !== undefined && cp.seats !== null && cp.seats !== "") {
+      const parsedSeats = Number.parseInt(String(cp.seats), 10);
+      if (Number.isFinite(parsedSeats)) {
+        const clampedSeats = clamp(parsedSeats, 2, 10);
+        seatsChanged = clampedSeats !== config.carpool.seats;
+        config.carpool.seats = clampedSeats;
+      }
+    }
+    if (cp.warnThresholdPct !== undefined && cp.warnThresholdPct !== null && cp.warnThresholdPct !== "") {
+      const parsedWarn = Number(cp.warnThresholdPct);
+      if (Number.isFinite(parsedWarn) && parsedWarn >= 1 && parsedWarn <= 100) {
+        config.carpool.warnThresholdPct = round1(parsedWarn);
+      }
+    } else if (seatsChanged) {
+      config.carpool.warnThresholdPct = round1(100 / config.carpool.seats);
+    }
+  }
+
   const accountSwitchedAtMs = config.accountSwitchedAt ? Date.parse(config.accountSwitchedAt) : 0;
   const minTurnMs = Number.isFinite(accountSwitchedAtMs) && accountSwitchedAtMs > 0 ? accountSwitchedAtMs : 0;
 
@@ -4350,6 +7188,7 @@ export function calibrateQuota(payload = {}, options = {}) {
                     minTelemetryTurnMs: effMinTelemetryTurnMs,
                     accountSwitchedAtMs: minTurnMs,
                     pricingTable,
+                    carpoolEnabled: Boolean(config.carpool?.enabled),
                   })
                 : null;
             if (ewls) {
@@ -4392,6 +7231,7 @@ export function calibrateQuota(payload = {}, options = {}) {
     poolTurns: turnsByPool ? turnsByPool[poolId] : null,
     pricingTable,
     disableEmaLearn: isSwitchAccount || options.disableEmaLearn === true,
+    carpoolEnabled: Boolean(config.carpool?.enabled),
     historyEntries: existingHistory,
     recordSpan,
   });
@@ -4450,6 +7290,174 @@ export function calibrateQuota(payload = {}, options = {}) {
     }
   }
 
+  // Carpool cycle reconciliation (natural expiry / resetAt shift > 3h / rebound >= 10%) & explicit carpool actions
+  const archiveCarpoolCycleForPool = (poolId, reason, prevWeekly, nextResetIso) => {
+    const cpState = config.carpool.pools[poolId] || createDefaultCarpoolPoolState();
+    const prevBounds = resolveCarpoolCycleBounds(prevWeekly, cpState, nowMs, minTurnMs);
+    const prevResetMs = prevWeekly?.resetAt ? Date.parse(prevWeekly.resetAt) : NaN;
+    const spendEndMs =
+      reason === "natural_reset" &&
+      Number.isFinite(prevResetMs) &&
+      prevResetMs > prevBounds.cycleStartMs &&
+      prevResetMs < nowMs
+        ? prevResetMs
+        : nowMs;
+    const prevSpend = turnsByPool
+      ? measureLocalCycleSpend(
+          turnsByPool[poolId] || [],
+          prevBounds.cycleStartMs,
+          spendEndMs,
+          poolId,
+          pricingTable || DEFAULT_PRICING_TABLE,
+          minTurnMs
+        )
+      : { quotaCostUsd: 0 };
+    const prevBudgetUsd =
+      Number(prevWeekly?.budgetUsd) > 0
+        ? Number(prevWeekly.budgetUsd)
+        : getTierPoolBudgets(config.planTier, poolId).weeklyBudgetUsd;
+    const prevAccountUsedPct =
+      prevWeekly?.remainingPct != null && Number.isFinite(Number(prevWeekly.remainingPct))
+        ? round1(clamp(100 - Number(prevWeekly.remainingPct), 0, 100))
+        : null;
+    const maxLocalCap = prevAccountUsedPct !== null ? prevAccountUsedPct : 100;
+    const prevLocalPct =
+      prevBudgetUsd > 0
+        ? round1(
+            clamp(
+              (prevSpend.quotaCostUsd / prevBudgetUsd) * 100 + (Number(cpState.manualOffsetPct) || 0),
+              0,
+              maxLocalCap
+            )
+          )
+        : 0;
+    const archived = {
+      startedAt: prevBounds.cycleStartAt,
+      endedAt: new Date(spendEndMs).toISOString(),
+      resetAt: prevWeekly?.resetAt || cpState.cycleResetAt || null,
+      reason,
+      localSharePct: prevLocalPct,
+      accountUsedPct: prevAccountUsedPct,
+      localQuotaCostUsd: prevSpend.quotaCostUsd,
+    };
+    const prevList = Array.isArray(cpState.previousCycles)
+      ? cpState.previousCycles.slice(0, CARPOOL_MAX_PREVIOUS_CYCLES - 1)
+      : [];
+    const nextResetMs = nextResetIso ? Date.parse(nextResetIso) : NaN;
+    let nextStartIso = nowIso;
+    if (reason === "natural_reset" && Number.isFinite(nextResetMs) && nextResetMs > nowMs) {
+      nextStartIso = new Date(Math.min(nowMs, nextResetMs - WEEKLY_MS)).toISOString();
+    }
+    config.carpool.pools[poolId] = {
+      cycleStartAt: nextStartIso,
+      cycleResetAt: Number.isFinite(nextResetMs) ? new Date(nextResetMs).toISOString() : null,
+      cycleResetReason: reason,
+      manualOffsetPct: 0,
+      previousCycles: [archived, ...prevList].slice(0, CARPOOL_MAX_PREVIOUS_CYCLES),
+    };
+  };
+
+  if (!isSwitchAccount && payload.resetToDefault !== true) {
+    for (const poolId of ["gemini", "claudeGpt"]) {
+      const prevW = prevWeeklyStateByPool[poolId];
+      const nextW = config.pools[poolId]?.weekly;
+      const cpState = config.carpool.pools[poolId] || createDefaultCarpoolPoolState();
+      const prevResetMs = prevW?.resetAt ? Date.parse(prevW.resetAt) : NaN;
+      const nextResetMs = nextW?.resetAt ? Date.parse(nextW.resetAt) : NaN;
+      const prevRem =
+        prevW?.remainingPct !== null && prevW?.remainingPct !== undefined && Number.isFinite(Number(prevW.remainingPct))
+          ? Number(prevW.remainingPct)
+          : null;
+      const nextRem =
+        nextW?.remainingPct !== null && nextW?.remainingPct !== undefined && Number.isFinite(Number(nextW.remainingPct))
+          ? Number(nextW.remainingPct)
+          : null;
+
+      let resetReason = null;
+      if (Number.isFinite(prevResetMs) && nowMs >= prevResetMs && Number.isFinite(nextResetMs) && nextResetMs > prevResetMs) {
+        resetReason = "natural_reset";
+      } else if (
+        Number.isFinite(prevResetMs) &&
+        Number.isFinite(nextResetMs) &&
+        Math.abs(nextResetMs - prevResetMs) > CARPOOL_RESET_SHIFT_TOLERANCE_MS &&
+        (nextRem === null || prevRem === null || nextRem > prevRem || nextRem >= 95)
+      ) {
+        resetReason = "reset_time_shifted";
+      } else if (
+        prevRem !== null &&
+        nextRem !== null &&
+        (nextRem - prevRem >= CARPOOL_REBOUND_PCT_THRESHOLD ||
+          (nextRem >= CARPOOL_FULL_REBOUND_TARGET_PCT && prevRem <= CARPOOL_FULL_REBOUND_MIN_PREV_PCT))
+      ) {
+        resetReason = "fraction_rebounded";
+      }
+
+      if (resetReason) {
+        archiveCarpoolCycleForPool(poolId, resetReason, prevW, nextW?.resetAt || null);
+      } else if (Number.isFinite(nextResetMs)) {
+        cpState.cycleResetAt = new Date(nextResetMs).toISOString();
+      }
+    }
+  }
+
+  if (hasCarpoolEdit) {
+    const cp = payload.carpool;
+    if (cp.resetCycle === true || cp.resetCycle === "gemini" || cp.resetCycle === "claudeGpt") {
+      const targetPools = cp.resetCycle === true ? ["gemini", "claudeGpt"] : [cp.resetCycle];
+      for (const pid of targetPools) {
+        archiveCarpoolCycleForPool(pid, "manual_reset", config.pools[pid]?.weekly, config.pools[pid]?.weekly?.resetAt || null);
+      }
+    }
+    if (cp.unlockBudgetPoolId === "gemini" || cp.unlockBudgetPoolId === "claudeGpt") {
+      const pid = cp.unlockBudgetPoolId;
+      const tierB = getTierPoolBudgets(config.planTier, pid).weeklyBudgetUsd;
+      const win = config.pools[pid]?.weekly;
+      if (win) {
+        win.budgetSource = "preset";
+        win.customBudgetUsd = false;
+        win.budgetUsd = tierB;
+        delete win.wlsSamples;
+        delete win.wlsCumDeltaPct;
+        delete win.wlsRmsePct;
+      }
+      if (config.carpool.pools[pid]) {
+        config.carpool.pools[pid].manualOffsetPct = 0;
+      }
+    }
+    if (cp.calibrateLocalShare && typeof cp.calibrateLocalShare === "object") {
+      const pid = cp.calibrateLocalShare.poolId === "claudeGpt" ? "claudeGpt" : "gemini";
+      const targetPct = Number(cp.calibrateLocalShare.targetLocalPct);
+      if (Number.isFinite(targetPct) && targetPct > 0 && targetPct <= 100) {
+        const cpState = config.carpool.pools[pid] || createDefaultCarpoolPoolState();
+        const bounds = resolveCarpoolCycleBounds(config.pools[pid]?.weekly, cpState, nowMs, minTurnMs);
+        const spend = turnsByPool
+          ? measureLocalCycleSpend(
+              turnsByPool[pid] || [],
+              bounds.cycleStartMs,
+              nowMs,
+              pid,
+              pricingTable || DEFAULT_PRICING_TABLE,
+              minTurnMs
+            )
+          : { quotaCostUsd: 0 };
+        const tierB = getTierPoolBudgets(config.planTier, pid).weeklyBudgetUsd;
+        if (spend.quotaCostUsd > 0.01) {
+          const inferredBudget = round1(
+            clamp((spend.quotaCostUsd / targetPct) * 100, tierB * 0.25, tierB * 4.0)
+          );
+          config.pools[pid].weekly.budgetUsd = inferredBudget;
+          config.pools[pid].weekly.budgetSource = "manual";
+          config.pools[pid].weekly.customBudgetUsd = true;
+          config.pools[pid].weekly.deductBy = "usd";
+          cpState.manualOffsetPct = 0;
+        } else {
+          cpState.manualOffsetPct = round1(clamp(targetPct, 0, 100));
+        }
+        config.carpool.pools[pid] = cpState;
+      }
+    }
+  }
+
   // Build calibration snapshot for history ledger and detect if a real calibration occurred
   const snapPools = {};
   if (payload.resetToDefault !== true && (effectivePoolsPayload || hasSinglePoolFields)) {
@@ -4487,9 +7495,17 @@ export function calibrateQuota(payload = {}, options = {}) {
     config.needsCalibration = false;
   }
 
+  if (payload.pendingWeeklyResets && typeof payload.pendingWeeklyResets === "object") {
+    config.pendingWeeklyResets = structuredClone(payload.pendingWeeklyResets);
+  }
+  if (payload.lastBonusResets && typeof payload.lastBonusResets === "object") {
+    config.lastBonusResets = structuredClone(payload.lastBonusResets);
+  }
   const prevUpdatedMs = config.updatedAt ? Date.parse(config.updatedAt) : NaN;
   config.updatedAt =
-    effectiveSource === "swarm_models_passive" && Number.isFinite(prevUpdatedMs) && prevUpdatedMs > nowMs
+    (effectiveSource === "swarm_models_passive" || effectiveSource === "mgy_passive") &&
+    Number.isFinite(prevUpdatedMs) &&
+    prevUpdatedMs > nowMs
       ? new Date(prevUpdatedMs).toISOString()
       : nowIso;
   syncActiveAccountProfile(config, nowIso);
@@ -4497,6 +7513,7 @@ export function calibrateQuota(payload = {}, options = {}) {
   const configPath = writeQuotaConfigAtomic(configDir, config);
   dynamicWlsMemo.clear();
   passiveAnchorMemo.clear();
+  mgyPassiveApplyMemo.clear();
 
   // Append official calibration snapshot to immutable calibration_history.jsonl ledger
   const shouldRecordHistory =

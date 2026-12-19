@@ -8,7 +8,7 @@ export const POOLS = Object.freeze({
     name: "Gemini Models",
     pillLabel: "Gemini",
     modelsLabel:
-      "Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Argon, Gemini 4 Hydrogen, Orchestrator (Neon/Carbon/Argon), Gemini 3.8 Flash, Gemini Flash Worker",
+      "Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Argon, Gemini 4 Hydrogen, Gemini 4 Helium, Orchestrator (Neon/Carbon/Argon), Gemini 3.8 Flash, Gemini Flash Worker",
   }),
   claudeGpt: Object.freeze({
     id: "claudeGpt",
@@ -21,6 +21,7 @@ export const POOLS = Object.freeze({
 
 const TIER_LABELS = Object.freeze({
   xhigh: "XHigh",
+  "tiered-xhigh": "Tiered XHigh",
   "tiered-high": "Tiered High",
   "tiered-medium": "Tiered Medium",
   high: "High",
@@ -53,6 +54,11 @@ const EXACT_MODEL_MAP = Object.freeze({
   },
   "gemini-4-argon": {
     displayName: "Gemini 4 Argon",
+    poolId: "gemini",
+    contextWindow: 1_000_000,
+  },
+  "gemini-4-helium": {
+    displayName: "Gemini 4 Helium",
     poolId: "gemini",
     contextWindow: 1_000_000,
   },
@@ -93,6 +99,11 @@ const EXACT_MODEL_MAP = Object.freeze({
   },
   "gemini-pro-orchestrator-hydrogen": {
     displayName: "Orchestrator (Hydrogen)",
+    poolId: "gemini",
+    contextWindow: 1_000_000,
+  },
+  "gemini-pro-orchestrator-helium": {
+    displayName: "Orchestrator (Helium)",
     poolId: "gemini",
     contextWindow: 1_000_000,
   },
@@ -164,6 +175,12 @@ const FAMILY_RULES = [
     contextWindow: 1_000_000,
   },
   {
+    prefix: "gemini-4-helium-",
+    baseName: "Gemini 4 Helium",
+    poolId: "gemini",
+    contextWindow: 1_000_000,
+  },
+  {
     prefix: "gemini-pro-orchestrator-neon-",
     baseName: "Orchestrator (Neon)",
     poolId: "gemini",
@@ -184,6 +201,12 @@ const FAMILY_RULES = [
   {
     prefix: "gemini-pro-orchestrator-hydrogen-",
     baseName: "Orchestrator (Hydrogen)",
+    poolId: "gemini",
+    contextWindow: 1_000_000,
+  },
+  {
+    prefix: "gemini-pro-orchestrator-helium-",
+    baseName: "Orchestrator (Helium)",
     poolId: "gemini",
     contextWindow: 1_000_000,
   },
@@ -294,6 +317,7 @@ const ORCHESTRATOR_VARIANT_MAP = Object.freeze({
   carbon: "gemini-pro-orchestrator",
   argon: "gemini-pro-orchestrator-argon",
   hydrogen: "gemini-pro-orchestrator-hydrogen",
+  helium: "gemini-pro-orchestrator-helium",
 });
 
 /**
@@ -344,7 +368,7 @@ export function inferModelIdFromDisplayName(rawDisplayName) {
   }
 
   const gemini4Match = normalized.match(
-    /^gemini\s+4\s+(neon|carbon|argon|hydrogen)(?:\s*\(\s*([^)]+?)\s*\))?$/i
+    /^gemini\s+(?:4\s+)?(neon|carbon|argon|hydrogen|helium)(?:\s*\(\s*([^)]+?)\s*\))?$/i
   );
   if (gemini4Match) {
     const family = gemini4Match[1].toLowerCase();

@@ -104,6 +104,20 @@ done
 
 find "${STAGING_DIR}" -name '.DS_Store' -delete 2>/dev/null || true
 
+# Pin installed mcp_config.json command to resolved NODE_BIN so GUI-launched Antigravity finds Node >=22.
+"${NODE_BIN}" -e '
+  const fs = require("node:fs");
+  const p = process.argv[1];
+  const nodeBin = process.argv[2];
+  if (fs.existsSync(p) && nodeBin) {
+    const cfg = JSON.parse(fs.readFileSync(p, "utf8"));
+    if (cfg?.mcpServers?.gemipulse?.command === "node") {
+      cfg.mcpServers.gemipulse.command = nodeBin;
+      fs.writeFileSync(p, JSON.stringify(cfg, null, 2) + "\n", "utf8");
+    }
+  }
+' "${STAGING_DIR}/mcp_config.json" "${NODE_BIN}"
+
 chmod +x "${STAGING_DIR}/bin/run-mcp.sh"
 if [[ -f "${STAGING_DIR}/bin/gemipulse-pet" ]]; then
   chmod +x "${STAGING_DIR}/bin/gemipulse-pet"

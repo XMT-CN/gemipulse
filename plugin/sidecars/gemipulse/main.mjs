@@ -24,7 +24,6 @@ const CORE_DIR = resolveResourceDir('core');
 const UI_DIR = resolveResourceDir('ui');
 const PETS_DIR = resolveResourceDir('pets');
 const BIN_DIR = resolveResourceDir('bin');
-const OVERLAY_BIN = path.join(BIN_DIR, 'gemipulse-pet');
 
 const importCore = (file) => import(pathToFileURL(path.join(CORE_DIR, file)).href);
 const [
@@ -50,6 +49,7 @@ const [
   { scanBrainStorage, validateBrainRevealPath },
   { computeAchievements },
   { ingestDroppedItems },
+  { getPlatformCapabilities, resolveOverlayBinaryPath, revealPathInFileManager },
 ] = await Promise.all([
   importCore('telemetry.mjs'),
   importCore('quota.mjs'),
@@ -57,7 +57,10 @@ const [
   importCore('brain-stats.mjs'),
   importCore('achievements.mjs'),
   importCore('dropzone.mjs'),
+  importCore('platform.mjs'),
 ]);
+
+const OVERLAY_BIN = resolveOverlayBinaryPath(BIN_DIR);
 
 const configDir = process.env.GEMIPULSE_CONFIG_DIR || process.env.AGY_PET_CONFIG_DIR || QUOTA_DEFAULT_CONFIG_DIR;
 const antigravityDir = process.env.GEMIPULSE_ANTIGRAVITY_DIR || process.env.AGY_PET_ANTIGRAVITY_DIR || DEFAULT_ANTIGRAVITY_DIR;
@@ -137,6 +140,7 @@ function stateSignature(state) {
         ...state.pet,
         continuousActiveMinutes: Math.floor(Number(state.pet.continuousActiveMinutes) || 0),
         hitl: state.pet.hitl ? { ...state.pet.hitl, waitSec: 0 } : state.pet.hitl,
+        completion: state.pet.completion ? { ...state.pet.completion, ageSec: 0 } : state.pet.completion,
         ttftStall: state.pet.ttftStall
           ? {
               ...state.pet.ttftStall,
@@ -357,7 +361,10 @@ function serveUiAsset(filename, contentType) {
 
 const app = new SidecarApp({ name: 'gemipulse' });
 
-app.page('/', () => renderIndexHtml());
+app.page('/', () => {
+  indexHits += 1;
+  return renderIndexHtml();
+});
 app.page('/pet.html', () => renderPetHtml());
 app.page('/styles.css', () => serveUiAsset('styles.css', 'text/css; charset=utf-8'));
 app.page('/pet.css', () => serveUiAsset('pet.css', 'text/css; charset=utf-8'));
@@ -372,6 +379,17 @@ app.api('/api/health', () => ({
   ok: true,
   service: 'gemipulse-sidecar',
   uptimeMs: Math.max(0, Date.now() - startedAtMs),
+  focusBridge: {
+    indexHits,
+    focusWaitRequests,
+    activeListeners: focusWaiters.size,
+    focusSeq,
+    lastListenerEndAgoMs:
+      lastFocusListenerNormalEndAtMs > 0 ? Math.max(0, Date.now() - lastFocusListenerNormalEndAtMs) : null,
+    pendingUndelivered: Boolean(
+      lastFocusEvent && !lastFocusEvent.delivered && Date.now() - lastFocusEvent.atMs < FOCUS_DEFERRED_REPLAY_TTL_MS,
+    ),
+  },
 }), 'GET');
 
 app.api('/api/state', () => buildState(false), 'GET');
@@ -429,15 +447,8 @@ app.api('/api/reveal-path', async (data = {}) => {
     );
   }
   try {
-    if (process.platform === 'darwin') {
-      await new Promise((resolve, reject) => {
-        execFile('open', ['-R', check.resolvedPath], (err) => {
-          if (err) reject(err);
-          else resolve();
-        });
-      });
-    }
-    return { ok: true, path: check.resolvedPath };
+    const revealRes = await revealPathInFileManager(check.resolvedPath);
+    return { ok: true, path: check.resolvedPath, fileManager: revealRes.fileManager };
   } catch (err) {
     return jsonError(err, 500);
   }
@@ -459,9 +470,12 @@ app.api('/api/doctor', () => {
     antigravityDir,
     configDir,
   });
+  const capabilities = getPlatformCapabilities(BIN_DIR);
   return {
     ok: true,
     ...doctor,
+    platform: capabilities.platform,
+    capabilities,
     port: boundPort,
     uptimeMs: Math.max(0, Date.now() - startedAtMs),
   };
@@ -522,7 +536,7 @@ app.api('/api/settings/backup', () => {
   try {
     return {
       ok: true,
-      version: '3.4.0',
+      version: '3.5.0',
       exportedAt: new Date().toISOString(),
       quotaConfig: loadQuotaConfig(configDir),
       petSettings: loadPetSettings(configDir),
@@ -615,6 +629,21 @@ function stopOverlayProcess() {
   const child = overlayChild;
   overlayChild = null;
   if (child.exitCode === null && !child.killed) {
+    if (process.platform === 'win32') {
+      try {
+        child.kill();
+      } catch {
+        // ignore
+      }
+      if (Number.isInteger(child.pid) && child.pid > 0) {
+        try {
+          execFile('taskkill', ['/PID', String(child.pid), '/T', '/F'], () => {});
+        } catch {
+          // ignore
+        }
+      }
+      return;
+    }
     try {
       child.kill('SIGTERM');
     } catch {
@@ -664,10 +693,11 @@ function scheduleOverlayRespawn(childSpawnedAtMs) {
 function syncOverlayProcess(enabled) {
   if (shuttingDown) return;
   const shouldRun = (
-    process.platform === 'darwin' &&
+    (process.platform === 'darwin' || process.platform === 'win32') &&
     enabled !== false &&
     process.env.GEMIPULSE_NO_OVERLAY !== '1' &&
     boundPort > 0 &&
+    Boolean(OVERLAY_BIN) &&
     fs.existsSync(OVERLAY_BIN)
   );
   if (!shouldRun) {
@@ -798,6 +828,136 @@ app.api('/api/quota/calibrate', (data = {}) => {
   }
 }, 'POST');
 
+let indexHits = 0;
+let focusWaitRequests = 0;
+let focusSeq = 0;
+let lastFocusEvent = null;
+let lastFocusListenerNormalEndAtMs = 0;
+const focusWaiters = new Set();
+
+const FOCUS_INTER_POLL_GRACE_MS = 1500;
+const FOCUS_DEFERRED_REPLAY_TTL_MS = 30_000;
+
+function resolveAllFocusWaiters(payload) {
+  const waiters = [...focusWaiters];
+  focusWaiters.clear();
+  let delivered = 0;
+  for (const w of waiters) {
+    clearTimeout(w.timer);
+    w.cleanup?.();
+    if (w.res && (w.res.writableEnded || w.res.destroyed)) {
+      continue;
+    }
+    try {
+      w.resolve(payload);
+      delivered += 1;
+    } catch {
+      // ignore
+    }
+  }
+  return delivered;
+}
+
+app.api('/api/focus-conversation', (data = {}) => {
+  const conversationId = String(data?.conversationId || '').trim();
+  if (!conversationId) {
+    return jsonError(new Error('Missing conversationId'), 400);
+  }
+  const title = String(data?.title || '').trim();
+  const workspaceName = String(data?.workspaceName || '').trim();
+  const nowMs = Date.now();
+  focusSeq += 1;
+  lastFocusEvent = {
+    seq: focusSeq,
+    conversationId,
+    title,
+    workspaceName,
+    atMs: nowMs,
+    delivered: false,
+  };
+  const wokenCount = resolveAllFocusWaiters({ ok: true, ...lastFocusEvent });
+  if (wokenCount > 0) {
+    lastFocusEvent.delivered = true;
+    lastFocusListenerNormalEndAtMs = nowMs;
+  }
+  const listenerBetweenPolls =
+    lastFocusListenerNormalEndAtMs > 0 && nowMs - lastFocusListenerNormalEndAtMs < FOCUS_INTER_POLL_GRACE_MS;
+  return {
+    ok: true,
+    seq: focusSeq,
+    deliveredToSidecarUi: wokenCount > 0 || listenerBetweenPolls,
+    activeListeners: wokenCount,
+    deferredReplayWindowSec: Math.round(FOCUS_DEFERRED_REPLAY_TTL_MS / 1000),
+  };
+}, 'POST');
+
+function handleSidecarFocusWait(req, res, reqUrl) {
+  focusWaitRequests += 1;
+  const origin = req.headers.origin;
+  const sendJsonResp = (payload) => {
+    if (res.writableEnded || res.destroyed) return;
+    const headers = {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+      Vary: 'Origin',
+    };
+    if (origin && LOOPBACK_ORIGIN_RE.test(origin.trim())) {
+      headers['Access-Control-Allow-Origin'] = origin.trim();
+    }
+    res.writeHead(200, headers);
+    res.end(JSON.stringify(payload));
+  };
+
+  const nowMs = Date.now();
+  const after = Math.max(0, Number(reqUrl.searchParams.get('after')) || 0);
+  const canReplayDeferred =
+    lastFocusEvent &&
+    nowMs - lastFocusEvent.atMs < FOCUS_DEFERRED_REPLAY_TTL_MS &&
+    lastFocusEvent.seq > after &&
+    (after > 0 || !lastFocusEvent.delivered);
+  if (canReplayDeferred) {
+    lastFocusEvent.delivered = true;
+    lastFocusListenerNormalEndAtMs = nowMs;
+    sendJsonResp({ ok: true, ...lastFocusEvent });
+    return;
+  }
+
+  const timeoutMs = Math.max(1000, Math.min(20_000, Number(reqUrl.searchParams.get('timeoutMs')) || 12_000));
+  const waiter = {
+    res,
+    timer: null,
+    cleanup: null,
+    resolve: (payload) => {
+      if (payload && !payload.shutdown) {
+        lastFocusListenerNormalEndAtMs = Date.now();
+      }
+      sendJsonResp(payload);
+    },
+  };
+  const onClose = () => {
+    if (res.writableEnded) return;
+    if (!focusWaiters.has(waiter)) return;
+    focusWaiters.delete(waiter);
+    clearTimeout(waiter.timer);
+    if (focusWaiters.size === 0) {
+      lastFocusListenerNormalEndAtMs = 0;
+    }
+  };
+  waiter.cleanup = () => {
+    res.off?.('close', onClose);
+  };
+  res.once('close', onClose);
+  waiter.timer = setTimeout(() => {
+    if (!focusWaiters.has(waiter)) return;
+    focusWaiters.delete(waiter);
+    waiter.cleanup?.();
+    lastFocusListenerNormalEndAtMs = Date.now();
+    sendJsonResp({ ok: true, seq: focusSeq, timeout: true });
+  }, timeoutMs);
+  waiter.timer.unref?.();
+  focusWaiters.add(waiter);
+}
+
 app.api('/api/refresh', () => {
   refreshTelemetryCache();
   invalidateMemo();
@@ -828,10 +988,12 @@ const WATCHED_CODE_FILES = [
   path.join(CORE_DIR, 'export-xlsx.mjs'),
   path.join(CORE_DIR, 'loess.mjs'),
   path.join(CORE_DIR, 'conv-db.mjs'),
+  path.join(CORE_DIR, 'history-store.mjs'),
   path.join(CORE_DIR, 'decode-tps.mjs'),
   path.join(CORE_DIR, 'achievements.mjs'),
   path.join(CORE_DIR, 'dropzone.mjs'),
   path.join(CORE_DIR, 'weather.mjs'),
+  path.join(CORE_DIR, 'platform.mjs'),
 ];
 
 function getMaxCodeMtimeMs() {
@@ -886,6 +1048,7 @@ function handleShutdown(exitCode = 0) {
     settingsWatchTimer = null;
   }
   closeAllSseClients();
+  resolveAllFocusWaiters({ ok: true, seq: focusSeq, shutdown: true });
   stopOverlayProcess();
   const forceExitTimer = setTimeout(() => {
     process.exit(exitCode);
@@ -914,6 +1077,10 @@ if (server && typeof server.listeners === 'function') {
     const reqUrl = new URL(req.url || '/', `http://127.0.0.1:${boundPort || 80}`);
     if ((req.method || 'GET').toUpperCase() === 'GET' && reqUrl.pathname === '/api/events') {
       handleSidecarSse(req, res);
+      return;
+    }
+    if ((req.method || 'GET').toUpperCase() === 'GET' && reqUrl.pathname === '/api/focus-conversation/wait') {
+      handleSidecarFocusWait(req, res, reqUrl);
       return;
     }
     for (const listener of sdkListeners) {

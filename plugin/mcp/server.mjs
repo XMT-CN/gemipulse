@@ -112,6 +112,11 @@ const TOOLS = [
           },
           additionalProperties: true,
         },
+        carpool: {
+          type: "object",
+          description: "拼车周占比模式配置（enabled/seats/warnThresholdPct/resetCycle/calibrateLocalShare/unlockBudgetPoolId）",
+          additionalProperties: true,
+        },
         resetToDefault: { type: "boolean" },
       },
     },
@@ -341,7 +346,7 @@ function handleRequest(req) {
     return {
       protocolVersion: typeof params.protocolVersion === "string" ? params.protocolVersion : "2025-03-26",
       capabilities: { tools: {}, resources: {} },
-      serverInfo: { name: "gemipulse", version: "3.4.0" },
+      serverInfo: { name: "gemipulse", version: "3.5.0" },
     };
   }
   if (method === "ping") return {};

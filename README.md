@@ -2,7 +2,7 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-**GemiPulse v3.4.0** is an **Antigravity** built-in sidecar companion & **SQLite-first** local usage telemetry plugin. It embeds an interactive Gemini-chan companion stage, real-time analytics dashboard, and **Pet Studio** inside Antigravity's auxiliary pane via `sidecar_sdk` and **MCP Apps**, and automatically supervises an embedded single-binary macOS floating desktop companion (`bin/gemipulse-pet`)—no separate `.app` bundle required.
+**GemiPulse v3.5.0** is a cross-platform (**macOS & Windows 11**) **Antigravity** built-in sidecar companion & **SQLite-first** local usage telemetry plugin. It embeds an interactive Gemini-chan companion stage, real-time analytics dashboard, and **Pet Studio** inside Antigravity's auxiliary pane via `sidecar_sdk` and **MCP Apps**, and on macOS automatically supervises an embedded single-binary floating desktop companion (`bin/gemipulse-pet`)—no separate `.app` bundle required.
 
 ## Features
 
@@ -18,7 +18,20 @@ GemiPulse reads only official local SQLite & transcript files (`~/.gemini/antigr
 
 ## Quick Install
 
-Requirements: **macOS** (Apple Silicon / Intel), **Node.js `>= 22.0.0`**, and Xcode Command Line Tools (`swiftc`, for building `bin/gemipulse-pet`).
+Requirements: **macOS or Windows 11**, **Node.js `>= 22.0.0`** (macOS also needs Xcode Command Line Tools `swiftc` to compile `bin/gemipulse-pet`).
+
+### Windows 11 (PowerShell)
+
+```powershell
+git clone https://github.com/your-org/gemipulse.git
+cd gemipulse
+
+# Installs plugin -> %USERPROFILE%\.gemini\config\plugins\gemipulse (preserving user pets & settings)
+.\scripts\install.ps1
+# or: npm run install:local
+```
+
+### macOS / Linux
 
 ```bash
 git clone https://github.com/your-org/gemipulse.git
@@ -26,7 +39,8 @@ cd gemipulse
 
 # Builds embedded bin/gemipulse-pet + MCP dashboard.html, cleans legacy .app bundles,
 # and installs plugin -> ~/.gemini/config/plugins/gemipulse (preserving ~/.gemini/config/gemipulse/pets/)
-bash scripts/install.sh
+npm run install:local
+# (bash scripts/install.sh remains supported)
 ```
 
 ## Directory Structure

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>GemiPulse v3.4.0</title>
+  <title>GemiPulse v3.5.0</title>
   <style>
 :root {
   --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Helvetica Neue", Arial, sans-serif;
@@ -1701,11 +1701,12 @@ html[data-theme="light"] .compressed-pill {
 }
 
 .qwin-track {
+  position: relative;
   flex: 1 1 auto;
   height: 7px;
   border-radius: 999px;
   background: var(--chart-track);
-  overflow: hidden;
+  overflow: visible;
   min-width: 40px;
 }
 
@@ -1714,6 +1715,152 @@ html[data-theme="light"] .compressed-pill {
   border-radius: 999px;
   background: var(--emerald);
   transition: width 260ms ease, background-color 200ms ease;
+}
+
+.qwin-pace-cursor {
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  width: 2px;
+  margin-left: -1px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.94);
+  box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.45);
+  pointer-events: auto;
+  z-index: 2;
+}
+
+html[data-theme="light"] .qwin-pace-cursor {
+  background: #ffffff;
+  box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.55);
+}
+
+.qwin-pace-tag {
+  margin-left: 6px;
+  font-weight: 500;
+}
+
+.qwin-pace-tag.is-fast {
+  color: var(--rose, #f43f5e);
+}
+
+.qwin-pace-tag.is-ahead {
+  color: var(--emerald, #10b981);
+}
+
+.quota-anomaly-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0 0 10px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  font-size: 12px;
+  line-height: 1.45;
+  background: rgba(244, 63, 94, 0.12);
+  border: 1px solid rgba(244, 63, 94, 0.3);
+  color: var(--text-primary);
+}
+
+.quota-anomaly-banner.is-bonus {
+  background: rgba(16, 185, 129, 0.12);
+  border-color: rgba(16, 185, 129, 0.32);
+}
+
+.quota-anomaly-banner.hidden {
+  display: none;
+}
+
+.cache-miss-card {
+  gap: 10px;
+}
+
+.cache-miss-pill {
+  font-size: 11px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--surface-muted, rgba(148, 163, 184, 0.14));
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.cache-miss-pill.is-warn {
+  background: rgba(245, 158, 11, 0.16);
+  color: var(--amber, #f59e0b);
+}
+
+.cache-miss-pill.is-ok {
+  background: rgba(16, 185, 129, 0.14);
+  color: var(--emerald, #10b981);
+}
+
+.cache-miss-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cache-miss-empty {
+  font-size: 12px;
+  color: var(--text-secondary);
+  padding: 4px 2px;
+}
+
+.cache-miss-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: var(--surface-subtle, rgba(148, 163, 184, 0.08));
+  font-size: 12px;
+}
+
+.cache-miss-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.cache-miss-title {
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cache-miss-meta {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.cache-miss-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.cache-miss-waste {
+  font-weight: 600;
+  color: var(--rose, #f43f5e);
+}
+
+.cache-miss-status {
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(244, 63, 94, 0.14);
+  color: var(--rose, #f43f5e);
+}
+
+.cache-miss-status.is-recovered {
+  background: rgba(16, 185, 129, 0.14);
+  color: var(--emerald, #10b981);
 }
 
 .qwin-fill.warn {
@@ -2076,16 +2223,56 @@ html[data-theme="light"] .tree-sub-tag {
 }
 
 .kpi-big-sub {
-  font-size: 0.76em;
+  font-size: 0.74em;
   color: var(--text-muted);
-  line-height: 1.2;
+  line-height: 1.25;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .kpi-small-val {
   font-size: 0.94em;
   font-weight: 600;
   color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.kpi-plan-roi-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-top: 1px solid var(--border-soft);
+  background: rgba(16, 185, 129, 0.06);
+  cursor: default;
+}
+
+.kpi-plan-roi-bar.hidden {
+  display: none;
+}
+
+.kpi-plan-roi-text {
+  font-size: 0.76em;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.kpi-plan-roi-pill {
+  flex-shrink: 0;
+  font-size: 0.75em;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.16);
+  color: var(--emerald, #10b981);
+  white-space: nowrap;
 }
 
 /* Adaptive Trend & Monthly Stacked SVG Charts */
@@ -3573,7 +3760,7 @@ html[data-theme="light"] .skin-preview .pet-custom-img {
   z-index: 9999;
   pointer-events: none;
   min-width: 150px;
-  max-width: min(268px, calc(100vw - 20px));
+  max-width: min(340px, calc(100vw - 20px));
   background: var(--tooltip-bg);
   border: 1px solid var(--tooltip-border);
   border-radius: 8px;
@@ -3644,9 +3831,9 @@ html[data-theme="light"] .skin-preview .pet-custom-img {
 
 .gtip-row {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   justify-content: space-between;
-  gap: 10px;
+  gap: 16px;
 }
 
 .gtip-key {
@@ -3654,8 +3841,7 @@ html[data-theme="light"] .skin-preview .pet-custom-img {
   align-items: center;
   gap: 5px;
   color: var(--text-secondary);
-  overflow: hidden;
-  text-overflow: ellipsis;
+  flex-shrink: 0;
   white-space: nowrap;
 }
 
@@ -3669,8 +3855,11 @@ html[data-theme="light"] .skin-preview .pet-custom-img {
 .gtip-val {
   font-weight: 600;
   color: var(--text-primary);
-  white-space: nowrap;
-  flex-shrink: 0;
+  white-space: normal;
+  text-align: right;
+  word-break: break-word;
+  min-width: 0;
+  flex: 1 1 auto;
 }
 
 /* =========================================================
@@ -4416,6 +4605,11 @@ html[data-theme="light"] .heatmap-cell {
   vertical-align: middle;
 }
 
+.ws-badge--archived {
+  border-style: dashed;
+  color: var(--text-muted);
+}
+
 .session-card-ctx-bar {
   display: flex;
   align-items: center;
@@ -4933,6 +5127,426 @@ html[data-theme="light"] .budget-source-badge.is-manual {
   flex-wrap: wrap;
 }
 
+/* =========================================================
+   APPLE LIQUID GLASS MICRO-POLISH (ZERO-WEBGL2, ZERO-REFLOW)
+   ========================================================= */
+.top-deck {
+  backdrop-filter: blur(20px) saturate(170%);
+  -webkit-backdrop-filter: blur(20px) saturate(170%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1);
+}
+
+html[data-theme="light"] .top-deck {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85);
+}
+
+/* Native macOS 26 NSGlassEffectView / NSVisualEffectView popup translucency */
+html[data-native-modal="1"],
+html[data-native-modal="1"] body.modal-body {
+  background: transparent;
+}
+
+html[data-native-modal="1"] .modal-shell {
+  border-radius: 14px;
+  background: rgba(13, 16, 23, 0.62);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+html[data-native-modal="1"] .dsh-card,
+html[data-native-modal="1"] .bento-tile {
+  background: rgba(20, 24, 34, 0.8);
+}
+
+html[data-theme="light"][data-native-modal="1"] .modal-shell {
+  background: rgba(246, 248, 252, 0.66);
+  border: 1px solid rgba(255, 255, 255, 0.72);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+html[data-theme="light"][data-native-modal="1"] .dsh-card,
+html[data-theme="light"][data-native-modal="1"] .bento-tile {
+  background: rgba(255, 255, 255, 0.86);
+}
+
+/* Segmented Controls: Frosted Glass Track + Spring Sliding Lens */
+.main-tab-nav,
+.mini-seg,
+.seg-mini,
+.theme-switcher,
+.cal-tier-seg {
+  position: relative;
+  isolation: isolate;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    inset 0 1px 3px rgba(0, 0, 0, 0.22);
+}
+
+html[data-theme="light"] .main-tab-nav,
+html[data-theme="light"] .mini-seg,
+html[data-theme="light"] .seg-mini,
+html[data-theme="light"] .theme-switcher,
+html[data-theme="light"] .cal-tier-seg {
+  background: rgba(15, 23, 42, 0.055);
+  box-shadow:
+    inset 0 1px 2px rgba(15, 23, 42, 0.07),
+    0 1px 0 rgba(255, 255, 255, 0.8);
+}
+
+.main-tab-nav > button,
+.mini-seg > button,
+.seg-mini > button,
+.theme-switcher > button,
+.cal-tier-seg > button {
+  position: relative;
+  z-index: 1;
+}
+
+.has-lg-lens > button.active {
+  background: transparent !important;
+  box-shadow: none !important;
+}
+
+.lg-lens {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 0;
+  pointer-events: none;
+  border-radius: 6px;
+  background: linear-gradient(180deg, rgba(129, 140, 248, 0.46) 0%, rgba(79, 70, 229, 0.72) 100%);
+  backdrop-filter: blur(10px) saturate(165%);
+  -webkit-backdrop-filter: blur(10px) saturate(165%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.36),
+    inset 0 -1px 0 rgba(199, 210, 254, 0.16),
+    0 0 0 0.5px rgba(255, 255, 255, 0.22),
+    0 3px 10px rgba(30, 27, 75, 0.4);
+  opacity: 0;
+  will-change: transform, width, height;
+  transition:
+    transform 240ms cubic-bezier(0.22, 1.12, 0.36, 1),
+    width 240ms cubic-bezier(0.22, 1.12, 0.36, 1),
+    height 240ms cubic-bezier(0.22, 1.12, 0.36, 1),
+    opacity 140ms ease;
+}
+
+.main-tab-nav > .lg-lens,
+.theme-switcher > .lg-lens {
+  border-radius: 999px;
+}
+
+.lg-lens.is-ready {
+  opacity: 1;
+}
+
+.lg-lens.is-instant {
+  transition: none !important;
+}
+
+html[data-theme="light"] .lg-lens {
+  background: linear-gradient(180deg, rgba(99, 102, 241, 0.9) 0%, rgba(79, 70, 229, 0.98) 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.46),
+    0 0 0 0.5px rgba(79, 70, 229, 0.25),
+    0 2px 8px rgba(79, 70, 229, 0.28);
+}
+
+/* Specular Liquid Glass Floating Overlays (Dropdown, Tooltip, Toast) */
+.export-dropdown,
+.global-tooltip,
+.modal-toast {
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  box-shadow:
+    0 12px 32px rgba(0, 0, 0, 0.42),
+    inset 0 1px 0 rgba(255, 255, 255, 0.2),
+    inset 0 0 0 0.5px rgba(255, 255, 255, 0.08);
+}
+
+html[data-theme="light"] .export-dropdown,
+html[data-theme="light"] .global-tooltip,
+html[data-theme="light"] .modal-toast {
+  box-shadow:
+    0 12px 28px rgba(15, 23, 42, 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 0.92),
+    0 0 0 0.5px rgba(15, 23, 42, 0.08);
+}
+
+/* Tactile Press Micro-Feedback (Zero Idle Spotlight) */
+.btn-xs,
+.deck-icon-btn,
+.back-btn {
+  transition:
+    background 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease,
+    box-shadow 140ms ease,
+    transform 110ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.btn-xs:hover:not(:disabled),
+.deck-icon-btn:hover {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+
+.btn-xs.primary {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.32),
+    0 2px 8px rgba(79, 70, 229, 0.3);
+}
+
+.btn-xs:active:not(:disabled),
+.deck-icon-btn:active,
+.back-btn:active {
+  transform: scale(0.965);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lg-lens {
+    transition: opacity 80ms ease !important;
+  }
+  .btn-xs:active:not(:disabled),
+  .deck-icon-btn:active,
+  .back-btn:active {
+    transform: none;
+  }
+}
+
+/* =========================================================
+   CARPOOL WEEKLY SHARE & STACKED DUAL-LAYER PROGRESS BAR
+   ========================================================= */
+.quota-title-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.quota-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.carpool-head-pill {
+  font-size: 0.76em;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  color: #38bdf8;
+  background: rgba(56, 189, 248, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  white-space: nowrap;
+}
+
+html[data-theme="light"] .carpool-head-pill {
+  color: #0284c7;
+  background: rgba(2, 132, 199, 0.1);
+  border-color: rgba(2, 132, 199, 0.24);
+}
+
+.qcarpool-block {
+  margin-top: 2px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  cursor: default;
+}
+
+.qcarpool-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 0.78em;
+  min-width: 0;
+}
+
+.qcarpool-local {
+  font-weight: 600;
+  color: var(--emerald);
+  white-space: nowrap;
+}
+
+.qcarpool-meta {
+  color: var(--text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.qcarpool-track {
+  position: relative;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--chart-track);
+  overflow: visible;
+}
+
+.qcarpool-fill-account {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.36);
+  transition: width 260ms ease;
+}
+
+html[data-theme="light"] .qcarpool-fill-account {
+  background: rgba(100, 116, 139, 0.28);
+}
+
+.qcarpool-fill-local {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  border-radius: 999px;
+  background: var(--emerald);
+  transition: width 260ms ease, background-color 200ms ease;
+}
+
+.qcarpool-fill-local.warn {
+  background: var(--amber);
+}
+
+.qcarpool-fill-local.danger {
+  background: var(--rose);
+}
+
+.qcarpool-threshold-mark {
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  width: 2px;
+  margin-left: -1px;
+  border-radius: 1px;
+  background: rgba(245, 158, 11, 0.9);
+  box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.35);
+  pointer-events: none;
+}
+
+html[data-theme="light"] .qcarpool-threshold-mark {
+  background: #d97706;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.85);
+}
+
+.carpool-status-badge {
+  font-size: 0.74em;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 999px;
+  color: var(--text-dim);
+  background: var(--card-inset);
+  border: 1px solid var(--border-soft);
+}
+
+.carpool-status-badge.is-on {
+  color: var(--emerald);
+  background: rgba(16, 185, 129, 0.12);
+  border-color: rgba(16, 185, 129, 0.3);
+}
+
+.carpool-switch-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.84em;
+  font-weight: 500;
+  color: var(--text-primary);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.carpool-config-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.carpool-controls-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.carpool-warn-field {
+  width: 108px;
+}
+
+.carpool-save-col {
+  display: flex;
+  align-items: flex-end;
+  padding-bottom: 1px;
+}
+
+.carpool-mini-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 8px;
+}
+
+.carpool-mini-box {
+  background: var(--card-inset);
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  padding: 8px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.carpool-mini-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 0.84em;
+}
+
+.carpool-mini-sub {
+  font-size: 0.76em;
+  color: var(--text-dim);
+}
+
+.carpool-mini-cal {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.carpool-mini-input {
+  flex: 1 1 auto;
+  min-width: 90px;
+  padding: 3px 7px !important;
+  font-size: 0.8em !important;
+}
+
+.carpool-footer-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.carpool-footer-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+
+
+
 /* GemiPulse Stage & 60fps Spring Companion Styles — Linked AFTER /styles.css */
 
 html:has(body.pet-body),
@@ -5054,6 +5668,18 @@ body.is-top-pull .pet-speech-bubble::after {
   display: flex;
   flex-direction: column;
   transform: translate3d(var(--popover-shift-x, 0px), 0, 0);
+  backdrop-filter: blur(22px) saturate(185%);
+  -webkit-backdrop-filter: blur(22px) saturate(185%);
+  box-shadow:
+    var(--popover-shadow),
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.05);
+}
+
+html[data-theme="light"] .quota-popover {
+  box-shadow:
+    var(--popover-shadow),
+    inset 0 1px 0 rgba(255, 255, 255, 0.94);
 }
 
 .popover-scroll-body {
@@ -5067,12 +5693,64 @@ body.is-top-pull .pet-speech-bubble::after {
 }
 
 .quota-track {
+  position: relative;
+  overflow: visible;
   background: var(--chart-track, rgba(255, 255, 255, 0.1));
 }
 
+.quota-pace-cursor {
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  width: 2px;
+  margin-left: -1px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.94);
+  box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.5);
+  z-index: 2;
+}
+
+.pill-tightest-btn {
+  font-size: 11px;
+  opacity: 0.65;
+  transition: opacity 150ms ease, background-color 150ms ease, color 150ms ease;
+}
+
+.pill-tightest-btn.is-active {
+  opacity: 1;
+  background: rgba(56, 189, 248, 0.22);
+  color: #38bdf8;
+}
+
 .quota-pill {
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(20px) saturate(185%);
+  -webkit-backdrop-filter: blur(20px) saturate(185%);
+  box-shadow:
+    var(--pill-shadow),
+    inset 0 1px 0 rgba(255, 255, 255, 0.26),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.06);
+}
+
+html[data-theme="light"] .quota-pill {
+  box-shadow:
+    var(--pill-shadow),
+    inset 0 1px 0 rgba(255, 255, 255, 0.96);
+}
+
+.pet-speech-bubble,
+.pet-hover-hud {
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  box-shadow:
+    0 10px 26px rgba(0, 0, 0, 0.44),
+    inset 0 1px 0 rgba(255, 255, 255, 0.24);
+}
+
+html[data-theme="light"] .pet-speech-bubble,
+html[data-theme="light"] .pet-hover-hud {
+  box-shadow:
+    0 10px 24px rgba(15, 23, 42, 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 0.92);
 }
 
 .popover-header,
@@ -6674,11 +7352,12 @@ html[data-theme="light"] .cal-paste-input {
   box-shadow: 0 4px 14px rgba(2, 6, 23, 0.42);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
+  transform: translate3d(var(--badge-shift-x, 0px), 0, 0);
   transition: transform 0.14s ease, border-color 0.14s ease, background 0.14s ease;
 }
 
 .pet-action-badge:hover {
-  transform: translateY(-1px) scale(1.03);
+  transform: translate3d(var(--badge-shift-x, 0px), -1px, 0) scale(1.03);
 }
 
 .pet-action-badge[data-tone="warn"] {
@@ -6693,6 +7372,13 @@ html[data-theme="light"] .cal-paste-input {
   background: rgba(45, 10, 22, 0.92);
   color: #fecdd3;
   box-shadow: 0 4px 14px rgba(244, 63, 94, 0.34);
+}
+
+.pet-action-badge[data-tone="success"] {
+  border-color: rgba(52, 211, 153, 0.65);
+  background: rgba(6, 36, 26, 0.92);
+  color: #a7f3d0;
+  box-shadow: 0 4px 14px rgba(16, 185, 129, 0.28);
 }
 
 .pet-action-badge[data-tone="info"] {
@@ -7203,6 +7889,12 @@ html[data-theme="light"] .pet-action-badge[data-tone="danger"] {
   color: #be123c;
   border-color: rgba(225, 29, 72, 0.48);
 }
+html[data-theme="light"] .pet-action-badge[data-tone="success"] {
+  background: rgba(236, 253, 245, 0.96);
+  color: #047857;
+  border-color: rgba(16, 185, 129, 0.48);
+  box-shadow: 0 4px 12px rgba(16, 185, 129, 0.16);
+}
 html[data-theme="light"] .pet-focus-ring {
   background: rgba(255, 255, 255, 0.92);
   color: #0369a1;
@@ -7264,7 +7956,7 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
           </button>
           <span class="brand-badge" aria-hidden="true">✦</span>
           <h1 id="modalTitle" class="brand-title">GemiPulse</h1>
-          <span class="ver-pill">v3.4.0</span>
+          <span class="ver-pill">v3.5.0</span>
           <span id="liveStatusPill" class="live-status-pill tabular" data-gtip="活跃池剩余估算（悬停查看双池详情）" aria-label="活跃池剩余估算">
             <i class="live-dot" aria-hidden="true"></i>
             <span id="liveStatusText">--</span>
@@ -7371,10 +8063,16 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
       <article id="liveQuotaCard" class="dsh-card quota-card">
         <div class="dsh-card-head">
           <div class="card-head-stack">
-            <span class="dsh-card-title">四池额度监控</span>
-            <span class="trust-subtitle">Token/费用: 精确本地统计 · 额度条: 本地估算 ±1~2%</span>
+            <div class="quota-title-line">
+              <span class="dsh-card-title">四池额度监控</span>
+              <span id="quotaCarpoolBadge" class="carpool-head-pill hidden tabular"></span>
+            </div>
+            <span id="quotaTrustSubtitle" class="trust-subtitle">Token/费用: 精确本地统计 · 额度条: 本地估算 ±1~2%</span>
           </div>
-          <button id="jumpCalibrateBtn" class="btn-xs primary" type="button">粘贴 View Usage 校准</button>
+          <div class="quota-head-actions">
+            <button id="copyCarpoolReportBtn" class="btn-xs hidden" type="button" data-gtip="复制拼车周占比对账单">复制账单</button>
+            <button id="jumpCalibrateBtn" class="btn-xs primary" type="button">粘贴 View Usage 校准</button>
+          </div>
         </div>
         <!-- Non-alarming Account-Switch / Reset Hint Banner -->
         <div id="quotaSwitchBanner" class="acct-switch-banner hidden">
@@ -7384,6 +8082,7 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
             <button id="quickBannerCalBtn" class="btn-xs" type="button">粘贴校准</button>
           </div>
         </div>
+        <div id="quotaAnomalyBanner" class="quota-anomaly-banner hidden" role="status"></div>
         <div id="quotaPoolsHost" class="quota-pools-grid"></div>
       </article>
 
@@ -7452,10 +8151,12 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
               <div class="kpi-big-cell">
                 <span class="kpi-lbl">总 Token</span>
                 <strong id="aKpiTokens" class="kpi-big-val tabular gp-sensitive">--</strong>
+                <span id="aKpiTokensSub" class="kpi-big-sub tabular gp-sensitive"></span>
               </div>
-              <div class="kpi-big-cell">
+              <div id="aKpiCostCell" class="kpi-big-cell">
                 <span class="kpi-lbl">参考费用</span>
                 <strong id="aKpiCost" class="kpi-big-val tabular gp-sensitive">--</strong>
+                <span id="aKpiCostSub" class="kpi-big-sub tabular gp-sensitive"></span>
               </div>
               <div id="aKpiRoiCell" class="kpi-big-cell">
                 <span class="kpi-lbl">缓存命中率</span>
@@ -7476,6 +8177,10 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
                 <span class="kpi-lbl">平均首字</span>
                 <span id="aKpiTtft" class="kpi-small-val tabular">--</span>
               </div>
+            </div>
+            <div id="aKpiPlanRoiBar" class="kpi-plan-roi-bar hidden" aria-label="本月套餐回本统计">
+              <span id="aKpiPlanRoiText" class="kpi-plan-roi-text tabular gp-sensitive"></span>
+              <span id="aKpiPlanRoiPill" class="kpi-plan-roi-pill tabular"></span>
             </div>
           </div>
 
@@ -7599,6 +8304,18 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
             <input id="behaviorSearch" class="mini-search" type="search" placeholder="搜索技能 / 工具 / 命令..." aria-label="搜索行为洞察" />
           </div>
           <div id="behaviorRankList" class="rank-list"></div>
+        </article>
+
+        <!-- ROW 4.5 FULL (12 cols): Prompt Cache Miss Streak Diagnostics -->
+        <article id="cacheMissDiagCard" class="dsh-card bento-span-12 cache-miss-card">
+          <div class="dsh-card-head">
+            <div class="card-head-stack">
+              <span class="dsh-card-title">缓存失命中诊断</span>
+              <span id="cacheMissDiagSub" class="dsh-card-sub tabular">连续 2 轮及以上冷输入（命中率 &lt;35%）自动追踪</span>
+            </div>
+            <span id="cacheMissDiagBadge" class="cache-miss-pill tabular">--</span>
+          </div>
+          <div id="cacheMissDiagHost" class="cache-miss-list"></div>
         </article>
 
         <!-- ROW 5 FULL (12 cols): M8 Workspace Session Cards Wall -->
@@ -7746,6 +8463,54 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
           <div id="pastePreviewBox" class="paste-preview-box hidden"></div>
         </article>
 
+        <!-- Carpool Weekly Share & WLS Anti-Contamination Card -->
+        <article id="carpoolSettingsCard" class="dsh-card carpool-card">
+          <div class="dsh-card-head">
+            <div class="card-head-stack">
+              <div class="quota-title-line">
+                <span class="dsh-card-title">🚗 拼车周占比与防污染</span>
+                <span id="carpoolStatusBadge" class="carpool-status-badge">已关闭</span>
+              </div>
+              <span class="dsh-card-sub">按 quota_v3 实时统计本机纯周占比并推算车友占用，自动过滤车友并行消耗防止 WLS 周预算被拉偏</span>
+            </div>
+            <label class="carpool-switch-label">
+              <input id="carpoolEnabledToggle" type="checkbox" />
+              <span>开启拼车模式</span>
+            </label>
+          </div>
+
+          <div id="carpoolConfigBody" class="carpool-config-body hidden">
+            <div class="carpool-controls-row">
+              <div class="cal-field">
+                <span>拼车人数（快捷人均配额）</span>
+                <div id="carpoolSeatsSeg" class="cal-tier-seg compact-tier-seg" role="group" aria-label="拼车人数">
+                  <button class="cal-tier-btn" type="button" data-seats="2">2人 · 50%</button>
+                  <button class="cal-tier-btn active" type="button" data-seats="3">3人 · 33.3%</button>
+                  <button class="cal-tier-btn" type="button" data-seats="4">4人 · 25%</button>
+                  <button class="cal-tier-btn" type="button" data-seats="5">5人 · 20%</button>
+                </div>
+              </div>
+              <label class="cal-field carpool-warn-field">
+                <span>个人周上限 %</span>
+                <input id="carpoolWarnPctInput" class="cal-input tabular" type="number" min="1" max="100" step="0.1" value="33.3" />
+              </label>
+              <div class="carpool-save-col">
+                <button id="carpoolSaveBtn" class="btn-xs primary" type="button">保存配额</button>
+              </div>
+            </div>
+
+            <div id="carpoolPoolsMiniHost" class="carpool-mini-grid"></div>
+
+            <div class="carpool-footer-row">
+              <span id="carpoolSaveStatus" class="cal-status"></span>
+              <div class="carpool-footer-actions">
+                <button id="carpoolCopyReportBtn" class="btn-xs" type="button">📋 复制拼车账单</button>
+                <button id="carpoolResetCycleBtn" class="btn-xs" type="button">↻ 重置本周期</button>
+              </div>
+            </div>
+          </div>
+        </article>
+
         <!-- Collapsible Manual Fine-Tune Form (preserves dataset.origResetAt) -->
         <details id="manualCalDetails" class="dsh-card cal-details">
           <summary class="cal-details-summary">
@@ -7872,7 +8637,7 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
             <div class="shortcut-item"><kbd>1</kbd>–<kbd>4</kbd><span>切换四大标签页</span></div>
             <div class="shortcut-item"><kbd>R</kbd><span>立即刷新数据</span></div>
             <div class="shortcut-item"><kbd>/</kbd><span>聚焦调用明细搜索</span></div>
-            <div class="shortcut-item"><kbd>⌘W</kbd><span>退出详情页 / 关闭面板</span></div>
+            <div class="shortcut-item"><kbd id="shortcutCloseKey">⌘W</kbd><span>退出详情页 / 关闭面板</span></div>
             <div class="shortcut-item"><kbd>Esc</kbd><span>收起展开行 / 导出菜单</span></div>
           </div>
         </article>
@@ -8332,6 +9097,7 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
       return;
     }
 
+    syncViewportDims();
     const wasVisible = tipVisible;
     activeTipKey = nextKey;
 
@@ -8554,15 +9320,29 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
       migrateStaticTitles(document);
     }
 
-    document.addEventListener('pointerover', (ev) => {
-      if (ev.isTrusted) lastNativePointerMs = performance.now();
+    let lastDocPtrMs = 0;
+
+    const handleDocOver = (ev, fromMouse = false) => {
+      const now = performance.now();
+      if (ev.isTrusted) lastNativePointerMs = now;
+      if (fromMouse) {
+        if (now - lastDocPtrMs < 20) return;
+      } else {
+        lastDocPtrMs = now;
+      }
       const target = resolveDelegatedTarget(ev.target);
       if (!target) return;
       showTooltipForDelegatedTarget(target, ev);
-    }, { passive: true });
+    };
 
-    document.addEventListener('pointermove', (ev) => {
-      if (ev.isTrusted) lastNativePointerMs = performance.now();
+    const handleDocMove = (ev, fromMouse = false) => {
+      const now = performance.now();
+      if (ev.isTrusted) lastNativePointerMs = now;
+      if (fromMouse) {
+        if (now - lastDocPtrMs < 20) return;
+      } else {
+        lastDocPtrMs = now;
+      }
       if (!activeDelegatedTarget) {
         if (!tipVisible) {
           const recovered = resolveDelegatedTarget(ev.target);
@@ -8575,16 +9355,23 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
         return;
       }
       moveGlobalTooltip(ev, false);
-    }, { passive: true });
+    };
 
-    document.addEventListener('pointerout', (ev) => {
+    const handleDocOut = (ev) => {
       if (!activeDelegatedTarget) return;
       const rel = ev.relatedTarget;
       if (rel && activeDelegatedTarget.contains(rel)) return;
       const nextTarget = rel ? resolveDelegatedTarget(rel) : null;
       if (nextTarget === activeDelegatedTarget) return;
       if (!nextTarget) hideGlobalTooltip();
-    }, { passive: true });
+    };
+
+    document.addEventListener('pointerover', (ev) => handleDocOver(ev, false), { passive: true });
+    document.addEventListener('mouseover', (ev) => handleDocOver(ev, true), { passive: true });
+    document.addEventListener('pointermove', (ev) => handleDocMove(ev, false), { passive: true });
+    document.addEventListener('mousemove', (ev) => handleDocMove(ev, true), { passive: true });
+    document.addEventListener('pointerout', handleDocOut, { passive: true });
+    document.addEventListener('mouseout', handleDocOut, { passive: true });
 
     document.addEventListener('pointerdown', () => {
       if (tipVisible) hideGlobalTooltip();
@@ -8680,6 +9467,47 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
 
       dispatchHoverEventPair(nextTarget, 'pointermove', 'mousemove', clientX, clientY, true, null);
     };
+  }
+
+  function bindUnifiedHover(el, { onEnter, onMove, onLeave } = {}) {
+    if (!el || typeof el.addEventListener !== 'function') return;
+    let lastPtrMoveMs = 0;
+    let lastPtrLeaveMs = 0;
+
+    const handleEnter = (ev, fromMouse = false) => {
+      const now = performance.now();
+      if (fromMouse && now - lastPtrMoveMs < 24) return;
+      if (!fromMouse) lastPtrMoveMs = now;
+      if (typeof onEnter === 'function') onEnter(ev);
+      if (typeof onMove === 'function' && Number.isFinite(ev?.clientX)) onMove(ev);
+    };
+
+    const handleMove = (ev, fromMouse = false) => {
+      const now = performance.now();
+      if (fromMouse) {
+        if (now - lastPtrMoveMs < 24) return;
+      } else {
+        lastPtrMoveMs = now;
+      }
+      if (typeof onMove === 'function') onMove(ev);
+    };
+
+    const handleLeave = (ev, fromMouse = false) => {
+      const now = performance.now();
+      if (fromMouse) {
+        if (now - lastPtrLeaveMs < 24) return;
+      } else {
+        lastPtrLeaveMs = now;
+      }
+      if (typeof onLeave === 'function') onLeave(ev);
+    };
+
+    el.addEventListener('pointerenter', (ev) => handleEnter(ev, false), { passive: true });
+    el.addEventListener('pointermove', (ev) => handleMove(ev, false), { passive: true });
+    el.addEventListener('pointerleave', (ev) => handleLeave(ev, false), { passive: true });
+    el.addEventListener('mouseenter', (ev) => handleEnter(ev, true), { passive: true });
+    el.addEventListener('mousemove', (ev) => handleMove(ev, true), { passive: true });
+    el.addEventListener('mouseleave', (ev) => handleLeave(ev, true), { passive: true });
   }
 
   // =========================================================
@@ -8786,37 +9614,39 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
         ? opts.formatValue
         : (v) => (v >= 1000 ? formatTokensCompact(v) : (Number.isInteger(v) ? String(v) : v.toFixed(1)));
       svg.style.cursor = 'crosshair';
-      svg.addEventListener('pointerenter', () => {
-        spRect = svg.getBoundingClientRect();
-      }, { passive: true });
-      svg.addEventListener('pointermove', (ev) => {
-        if (!spRect || !spRect.width) spRect = svg.getBoundingClientRect();
-        if (!spRect.width) return;
-        const frac = Math.max(0, Math.min(1, (ev.clientX - spRect.left) / spRect.width));
-        const idx = Math.min(raw.length - 1, Math.max(0, Math.round(frac * (raw.length - 1))));
-        if (idx !== spIdx || !tipVisible || activeHoverAnchorEl !== svg) {
-          spIdx = idx;
-          const srcItem = Array.isArray(values) ? values[idx] : null;
-          const ptLabel = (srcItem && typeof srcItem === 'object' && (srcItem.label || srcItem.time))
-            ? String(srcItem.label || srcItem.time)
-            : `样本 #${idx + 1}/${raw.length}`;
-          showGlobalTooltip(
-            opts.label || '趋势采样',
-            ptLabel,
-            [{ color, label: '数值', value: fmtVal(raw[idx]), sensitive: Boolean(opts.sensitive) }],
-            ev,
-            `spark:${opts.label || ''}:${idx}:${raw[idx]}`,
-            { anchorEl: svg }
-          );
-        } else {
-          moveGlobalTooltip(ev, false);
-        }
-      }, { passive: true });
-      svg.addEventListener('pointerleave', () => {
-        spIdx = -1;
-        spRect = null;
-        hideGlobalTooltip();
-      }, { passive: true });
+      bindUnifiedHover(svg, {
+        onEnter: () => {
+          spRect = svg.getBoundingClientRect();
+        },
+        onMove: (ev) => {
+          if (!spRect || !spRect.width) spRect = svg.getBoundingClientRect();
+          if (!spRect.width) return;
+          const frac = Math.max(0, Math.min(1, (ev.clientX - spRect.left) / spRect.width));
+          const idx = Math.min(raw.length - 1, Math.max(0, Math.round(frac * (raw.length - 1))));
+          if (idx !== spIdx || !tipVisible || activeHoverAnchorEl !== svg) {
+            spIdx = idx;
+            const srcItem = Array.isArray(values) ? values[idx] : null;
+            const ptLabel = (srcItem && typeof srcItem === 'object' && (srcItem.label || srcItem.time))
+              ? String(srcItem.label || srcItem.time)
+              : `样本 #${idx + 1}/${raw.length}`;
+            showGlobalTooltip(
+              opts.label || '趋势采样',
+              ptLabel,
+              [{ color, label: '数值', value: fmtVal(raw[idx]), sensitive: Boolean(opts.sensitive) }],
+              ev,
+              `spark:${opts.label || ''}:${idx}:${raw[idx]}`,
+              { anchorEl: svg }
+            );
+          } else {
+            moveGlobalTooltip(ev, false);
+          }
+        },
+        onLeave: () => {
+          spIdx = -1;
+          spRect = null;
+          hideGlobalTooltip();
+        },
+      });
     }
 
     el.appendChild(svg);
@@ -9209,77 +10039,77 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
       return Math.min(buckets.length - 1, Math.max(0, Math.floor((svgX - padL) / colW)));
     };
 
-    svg.addEventListener('pointerenter', () => {
-      cachedSvgRect = svg.getBoundingClientRect();
-      cachedRectAt = performance.now();
-    }, { passive: true });
+    bindUnifiedHover(svg, {
+      onEnter: () => {
+        cachedSvgRect = svg.getBoundingClientRect();
+        cachedRectAt = performance.now();
+      },
+      onMove: (ev) => {
+        const idx = resolveTrendIdx(ev);
+        if (idx < 0) {
+          if (hoveredIdx >= 0) clearTrendHover();
+          return;
+        }
+        if (idx === hoveredIdx && tipVisible && activeHoverAnchorEl === svg) {
+          moveGlobalTooltip(ev, false);
+          return;
+        }
+        if (hoveredIdx >= 0 && barEls[hoveredIdx]) {
+          barEls[hoveredIdx].classList.remove('is-hovered');
+        }
+        hoveredIdx = idx;
+        svg.classList.add('has-hover');
+        barEls[idx]?.classList.add('is-hovered');
+        hoverBand.setAttribute('x', (padL + colW * idx).toFixed(1));
+        hoverBand.classList.add('is-visible');
 
-    svg.addEventListener('pointermove', (ev) => {
-      const idx = resolveTrendIdx(ev);
-      if (idx < 0) {
-        if (hoveredIdx >= 0) clearTrendHover();
-        return;
-      }
-      if (idx === hoveredIdx && tipVisible && activeHoverAnchorEl === svg) {
-        moveGlobalTooltip(ev, false);
-        return;
-      }
-      if (hoveredIdx >= 0 && barEls[hoveredIdx]) {
-        barEls[hoveredIdx].classList.remove('is-hovered');
-      }
-      hoveredIdx = idx;
-      svg.classList.add('has-hover');
-      barEls[idx]?.classList.add('is-hovered');
-      hoverBand.setAttribute('x', (padL + colW * idx).toFixed(1));
-      hoverBand.classList.add('is-visible');
-
-      const b = buckets[idx];
-      const val = getVal(b);
-      const bPrompt = hasPromptData(b);
-      const hasData = b.hasData !== undefined ? Boolean(b.hasData) : (val > 0 || Number(b.turns || 0) > 0);
-      const title = isHourly
-        ? `${b.date ? `${b.date.slice(5)} ` : ''}${String(b.hour ?? b.label ?? idx).padStart(2, '0')}:00`
-        : `${b.date || b.label || ''}${!hasData ? ' (无记录)' : ''}`;
-      const hitVal = bPrompt ? `${toPctFromBucket(b).toFixed(1)}%` : '—';
-      const savedVal = Number(b.cacheSavedUsd || 0);
-      const cacheReadRow = {
-        color: '#2dd4bf',
-        label: '缓存读取',
-        value: bPrompt
-          ? `${formatTokensCompact(b.cacheReadTokens || 0)}${savedVal > 0 ? ` (省 ${formatUsd(savedVal)})` : ''}`
-          : '—',
-        sensitive: true,
-      };
-      const rows = isCache
-        ? [
-            { color: '#14b8a6', label: '缓存命中', value: hitVal },
-            cacheReadRow,
-            { color: '#3b82f6', label: 'Token', value: formatTokensCompact(b.totalTokens), sensitive: true },
-            { color: '#10b981', label: '参考费用', value: formatUsd(b.costUsd), sensitive: true },
-            { color: '#a855f7', label: '调用轮次', value: `${Number(b.turns || b.calls || 0)} 轮` },
-          ]
-        : [
-            { color: '#3b82f6', label: 'Token', value: formatTokensCompact(b.totalTokens), sensitive: true },
-            { color: '#10b981', label: '参考费用', value: formatUsd(b.costUsd), sensitive: true },
-            { color: '#14b8a6', label: '缓存命中', value: hitVal },
-            cacheReadRow,
-            { color: '#a855f7', label: '调用轮次', value: `${Number(b.turns || b.calls || 0)} 轮` },
-          ];
-      if (b.sessions != null) rows.push({ color: '#f59e0b', label: '活跃会话', value: `${Number(b.sessions)} 个` });
-      showGlobalTooltip(
-        title,
-        !isHourly && onSelectDay ? '点击筛选' : '',
-        rows,
-        ev,
-        `trend:${mode}:${metric}:${idx}:${b.totalTokens || 0}:${hitVal}`,
-        { anchorEl: svg }
-      );
-    }, { passive: true });
-
-    svg.addEventListener('pointerleave', () => {
-      cachedSvgRect = null;
-      clearTrendHover();
-    }, { passive: true });
+        const b = buckets[idx];
+        const val = getVal(b);
+        const bPrompt = hasPromptData(b);
+        const hasData = b.hasData !== undefined ? Boolean(b.hasData) : (val > 0 || Number(b.turns || 0) > 0);
+        const title = isHourly
+          ? `${b.date ? `${b.date.slice(5)} ` : ''}${String(b.hour ?? b.label ?? idx).padStart(2, '0')}:00`
+          : `${b.date || b.label || ''}${!hasData ? ' (无记录)' : ''}`;
+        const hitVal = bPrompt ? `${toPctFromBucket(b).toFixed(1)}%` : '—';
+        const savedVal = Number(b.cacheSavedUsd || 0);
+        const cacheReadRow = {
+          color: '#2dd4bf',
+          label: '缓存读取',
+          value: bPrompt
+            ? `${formatTokensCompact(b.cacheReadTokens || 0)}${savedVal > 0 ? ` (省 ${formatUsd(savedVal)})` : ''}`
+            : '—',
+          sensitive: true,
+        };
+        const rows = isCache
+          ? [
+              { color: '#14b8a6', label: '缓存命中', value: hitVal },
+              cacheReadRow,
+              { color: '#3b82f6', label: 'Token', value: formatTokensCompact(b.totalTokens), sensitive: true },
+              { color: '#10b981', label: '参考费用', value: formatUsd(b.costUsd), sensitive: true },
+              { color: '#a855f7', label: '调用轮次', value: `${Number(b.turns || b.calls || 0)} 轮` },
+            ]
+          : [
+              { color: '#3b82f6', label: 'Token', value: formatTokensCompact(b.totalTokens), sensitive: true },
+              { color: '#10b981', label: '参考费用', value: formatUsd(b.costUsd), sensitive: true },
+              { color: '#14b8a6', label: '缓存命中', value: hitVal },
+              cacheReadRow,
+              { color: '#a855f7', label: '调用轮次', value: `${Number(b.turns || b.calls || 0)} 轮` },
+            ];
+        if (b.sessions != null) rows.push({ color: '#f59e0b', label: '活跃会话', value: `${Number(b.sessions)} 个` });
+        showGlobalTooltip(
+          title,
+          !isHourly && onSelectDay ? '点击筛选' : '',
+          rows,
+          ev,
+          `trend:${mode}:${metric}:${idx}:${b.totalTokens || 0}:${hitVal}`,
+          { anchorEl: svg }
+        );
+      },
+      onLeave: () => {
+        cachedSvgRect = null;
+        clearTrendHover();
+      },
+    });
 
     if (!isHourly && onSelectDay) {
       svg.addEventListener('click', (ev) => {
@@ -9564,14 +10394,16 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
       ];
       showGlobalTooltip(meta.title, meta.badge, rows, ev, `hmscale:${lvl}:${meta.rangeText}:${meta.days}`, { anchorEl: scaleEl });
     };
-    scaleEl.addEventListener('pointerenter', () => {
-      scaleRect = scaleEl.getBoundingClientRect();
-    }, { passive: true });
-    scaleEl.addEventListener('pointermove', handleLegendHover, { passive: true });
-    scaleEl.addEventListener('pointerleave', () => {
-      scaleRect = null;
-      clearLegendHover();
-    }, { passive: true });
+    bindUnifiedHover(scaleEl, {
+      onEnter: () => {
+        scaleRect = scaleEl.getBoundingClientRect();
+      },
+      onMove: handleLegendHover,
+      onLeave: () => {
+        scaleRect = null;
+        clearLegendHover();
+      },
+    });
   }
 
   // Emerald Calendar Heatmap (>90d)
@@ -9789,15 +10621,17 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
       ], ev, `emhm:${metric}:${b.date}:${b.totalTokens}:${hitVal}`, { anchorEl: colsWrap });
     };
 
-    colsWrap.addEventListener('pointerenter', () => {
-      emColsRect = colsWrap.getBoundingClientRect();
-      emRectAt = performance.now();
-    }, { passive: true });
-    colsWrap.addEventListener('pointermove', handleCellHover, { passive: true });
-    colsWrap.addEventListener('pointerleave', () => {
-      emColsRect = null;
-      clearEmHover();
-    }, { passive: true });
+    bindUnifiedHover(colsWrap, {
+      onEnter: () => {
+        emColsRect = colsWrap.getBoundingClientRect();
+        emRectAt = performance.now();
+      },
+      onMove: handleCellHover,
+      onLeave: () => {
+        emColsRect = null;
+        clearEmHover();
+      },
+    });
     scrollArea.addEventListener('scroll', () => {
       emColsRect = null;
     }, { passive: true });
@@ -10053,74 +10887,74 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
       return Math.min(list.length - 1, Math.max(0, Math.floor((svgX - padL) / colW)));
     };
 
-    svg.addEventListener('pointerenter', () => {
-      mSvgRect = svg.getBoundingClientRect();
-      mRectAt = performance.now();
-    }, { passive: true });
+    bindUnifiedHover(svg, {
+      onEnter: () => {
+        mSvgRect = svg.getBoundingClientRect();
+        mRectAt = performance.now();
+      },
+      onMove: (ev) => {
+        const idx = resolveMonthIdx(ev);
+        if (idx < 0) {
+          if (hoveredMonthIdx >= 0) clearMonthHover();
+          return;
+        }
+        if (idx === hoveredMonthIdx && tipVisible && activeHoverAnchorEl === svg) {
+          moveGlobalTooltip(ev, false);
+          return;
+        }
+        if (hoveredMonthIdx >= 0 && monthColEls[hoveredMonthIdx]) {
+          monthColEls[hoveredMonthIdx].classList.remove('is-hovered');
+        }
+        hoveredMonthIdx = idx;
+        svg.classList.add('has-hover');
+        monthColEls[idx]?.classList.add('is-hovered');
+        monthHoverBand.setAttribute('x', (padL + colW * idx).toFixed(1));
+        monthHoverBand.classList.add('is-visible');
 
-    svg.addEventListener('pointermove', (ev) => {
-      const idx = resolveMonthIdx(ev);
-      if (idx < 0) {
-        if (hoveredMonthIdx >= 0) clearMonthHover();
-        return;
-      }
-      if (idx === hoveredMonthIdx && tipVisible && activeHoverAnchorEl === svg) {
-        moveGlobalTooltip(ev, false);
-        return;
-      }
-      if (hoveredMonthIdx >= 0 && monthColEls[hoveredMonthIdx]) {
-        monthColEls[hoveredMonthIdx].classList.remove('is-hovered');
-      }
-      hoveredMonthIdx = idx;
-      svg.classList.add('has-hover');
-      monthColEls[idx]?.classList.add('is-hovered');
-      monthHoverBand.setAttribute('x', (padL + colW * idx).toFixed(1));
-      monthHoverBand.classList.add('is-visible');
-
-      const m = list[idx];
-      const mPrompt = hasPromptData(m);
-      const mHitStr = mPrompt ? `${toPctFromBucket(m).toFixed(1)}%` : '—';
-      const mSaved = Number(m.cacheSavedUsd || 0);
-      const rows = [
-        {
-          color: null,
-          label: '月度合计',
-          value: `${formatTokensCompact(m.totalTokens)} · ${formatUsd(m.totalCostUsd)}`,
-          sensitive: true,
-        },
-        {
-          color: '#14b8a6',
-          label: '月度缓存命中',
-          value: mPrompt ? `${mHitStr}${mSaved > 0 ? ` · 省 ${formatUsd(mSaved)}` : ''}` : '—',
-          sensitive: mSaved > 0,
-        },
-      ];
-      for (const seg of (m.segments || [])) {
-        const val = isCost ? Number(seg.costUsd || 0) : Number(seg.tokens || 0);
-        if (val <= 0) continue;
-        const k = seg.model || 'other';
-        const segHit = hasPromptData(seg) ? ` (缓 ${toPctFromBucket(seg).toFixed(1)}%)` : '';
-        rows.push({
-          color: colorMap.get(k),
-          label: modelLabels.get(k) || k,
-          value: `${isCost ? formatUsd(seg.costUsd) : formatTokensCompact(seg.tokens)}${segHit}`,
-          sensitive: true,
-        });
-      }
-      showGlobalTooltip(
-        m.month,
-        `${Number(m.totalCalls || 0)} 轮 · 点击筛选`,
-        rows.slice(0, 8),
-        ev,
-        `monthly:${metric}:${m.month}:${m.totalTokens || 0}:${mHitStr}`,
-        { anchorEl: svg }
-      );
-    }, { passive: true });
-
-    svg.addEventListener('pointerleave', () => {
-      mSvgRect = null;
-      clearMonthHover();
-    }, { passive: true });
+        const m = list[idx];
+        const mPrompt = hasPromptData(m);
+        const mHitStr = mPrompt ? `${toPctFromBucket(m).toFixed(1)}%` : '—';
+        const mSaved = Number(m.cacheSavedUsd || 0);
+        const rows = [
+          {
+            color: null,
+            label: '月度合计',
+            value: `${formatTokensCompact(m.totalTokens)} · ${formatUsd(m.totalCostUsd)}`,
+            sensitive: true,
+          },
+          {
+            color: '#14b8a6',
+            label: '月度缓存命中',
+            value: mPrompt ? `${mHitStr}${mSaved > 0 ? ` · 省 ${formatUsd(mSaved)}` : ''}` : '—',
+            sensitive: mSaved > 0,
+          },
+        ];
+        for (const seg of (m.segments || [])) {
+          const val = isCost ? Number(seg.costUsd || 0) : Number(seg.tokens || 0);
+          if (val <= 0) continue;
+          const k = seg.model || 'other';
+          const segHit = hasPromptData(seg) ? ` (缓 ${toPctFromBucket(seg).toFixed(1)}%)` : '';
+          rows.push({
+            color: colorMap.get(k),
+            label: modelLabels.get(k) || k,
+            value: `${isCost ? formatUsd(seg.costUsd) : formatTokensCompact(seg.tokens)}${segHit}`,
+            sensitive: true,
+          });
+        }
+        showGlobalTooltip(
+          m.month,
+          `${Number(m.totalCalls || 0)} 轮 · 点击筛选`,
+          rows.slice(0, 8),
+          ev,
+          `monthly:${metric}:${m.month}:${m.totalTokens || 0}:${mHitStr}`,
+          { anchorEl: svg }
+        );
+      },
+      onLeave: () => {
+        mSvgRect = null;
+        clearMonthHover();
+      },
+    });
 
     if (onSelectMonth) {
       svg.addEventListener('click', (ev) => {
@@ -10173,8 +11007,10 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
         });
       };
 
-      item.addEventListener('pointerenter', () => applyModelPreview(key), { passive: true });
-      item.addEventListener('pointerleave', () => applyModelPreview(''), { passive: true });
+      bindUnifiedHover(item, {
+        onEnter: () => applyModelPreview(key),
+        onLeave: () => applyModelPreview(''),
+      });
       item.addEventListener('click', () => {
         if (onSelectModel) {
           onSelectModel(activeModel === key ? '' : key, labelTxt);
@@ -10521,61 +11357,61 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     let loessRectAt = 0;
     let lastQuantSlot = -1;
 
-    overlay.addEventListener('pointerenter', () => {
-      loessRect = svg.getBoundingClientRect();
-      loessRectAt = performance.now();
-    }, { passive: true });
-
-    overlay.addEventListener('pointermove', (ev) => {
-      const now = performance.now();
-      if (!loessRect || !loessRect.width || now - loessRectAt > 400) {
+    bindUnifiedHover(overlay, {
+      onEnter: () => {
         loessRect = svg.getBoundingClientRect();
-        loessRectAt = now;
-      }
-      if (!loessRect.width) return;
-      const relX = ((ev.clientX - loessRect.left) / loessRect.width) * W;
-      const clampedX = Math.max(padL, Math.min(W - padR, relX));
-      crosshair.setAttribute('x1', clampedX.toFixed(1));
-      crosshair.setAttribute('x2', clampedX.toFixed(1));
-      crosshair.classList.add('visible');
+        loessRectAt = performance.now();
+      },
+      onMove: (ev) => {
+        const now = performance.now();
+        if (!loessRect || !loessRect.width || now - loessRectAt > 400) {
+          loessRect = svg.getBoundingClientRect();
+          loessRectAt = now;
+        }
+        if (!loessRect.width) return;
+        const relX = ((ev.clientX - loessRect.left) / loessRect.width) * W;
+        const clampedX = Math.max(padL, Math.min(W - padR, relX));
+        crosshair.setAttribute('x1', clampedX.toFixed(1));
+        crosshair.setAttribute('x2', clampedX.toFixed(1));
+        crosshair.classList.add('visible');
 
-      const quantSlot = Math.round(((clampedX - padL) / Math.max(1, plotW)) * 84);
-      if (quantSlot === lastQuantSlot && tipVisible && activeHoverAnchorEl === svg) {
-        moveGlobalTooltip(ev, false);
-        return;
-      }
-      lastQuantSlot = quantSlot;
+        const quantSlot = Math.round(((clampedX - padL) / Math.max(1, plotW)) * 84);
+        if (quantSlot === lastQuantSlot && tipVisible && activeHoverAnchorEl === svg) {
+          moveGlobalTooltip(ev, false);
+          return;
+        }
+        lastQuantSlot = quantSlot;
 
-      const dataX = minX + ((clampedX - padL) / plotW) * (maxX - minX);
-      const rows = [];
-      const xTol = (maxX - minX) * 0.05;
-      for (const entry of preparedCurves) {
-        if (dataX < entry.mMin - xTol || dataX > entry.mMax + xTol) continue;
-        const nearest = findNearestCurvePt(entry.sorted, dataX);
-        const ciStr = (nearest.ciLow != null && nearest.ciHigh != null)
-          ? (isCacheMetric
-              ? ` [${Math.max(0, nearest.ciLow).toFixed(1)}%~${Math.min(100, nearest.ciHigh).toFixed(1)}%]`
-              : ` [${formatY(Math.max(0, nearest.ciLow))}~${formatY(nearest.ciHigh)}]`)
-          : '';
-        rows.push({
-          color: entry.model.color,
-          label: entry.model.label,
-          value: `${formatYFull(nearest.y)}${ciStr}`,
-        });
-      }
-      if (!rows.length) {
+        const dataX = minX + ((clampedX - padL) / plotW) * (maxX - minX);
+        const rows = [];
+        const xTol = (maxX - minX) * 0.05;
+        for (const entry of preparedCurves) {
+          if (dataX < entry.mMin - xTol || dataX > entry.mMax + xTol) continue;
+          const nearest = findNearestCurvePt(entry.sorted, dataX);
+          const ciStr = (nearest.ciLow != null && nearest.ciHigh != null)
+            ? (isCacheMetric
+                ? ` [${Math.max(0, nearest.ciLow).toFixed(1)}%~${Math.min(100, nearest.ciHigh).toFixed(1)}%]`
+                : ` [${formatY(Math.max(0, nearest.ciLow))}~${formatY(nearest.ciHigh)}]`)
+            : '';
+          rows.push({
+            color: entry.model.color,
+            label: entry.model.label,
+            value: `${formatYFull(nearest.y)}${ciStr}`,
+          });
+        }
+        if (!rows.length) {
+          hideGlobalTooltip();
+          return;
+        }
+        showGlobalTooltip(`上下文 ≈ ${formatTokensCompact(dataX)}`, '95% CI', rows, ev, `loess:${metricKey}:${quantSlot}`, { anchorEl: svg });
+      },
+      onLeave: () => {
+        loessRect = null;
+        lastQuantSlot = -1;
+        crosshair.classList.remove('visible');
         hideGlobalTooltip();
-        return;
-      }
-      showGlobalTooltip(`上下文 ≈ ${formatTokensCompact(dataX)}`, '95% CI', rows, ev, `loess:${metricKey}:${quantSlot}`, { anchorEl: svg });
-    }, { passive: true });
-
-    overlay.addEventListener('pointerleave', () => {
-      loessRect = null;
-      lastQuantSlot = -1;
-      crosshair.classList.remove('visible');
-      hideGlobalTooltip();
-    }, { passive: true });
+      },
+    });
 
     svg.appendChild(overlay);
     wrap.appendChild(svg);
@@ -10688,44 +11524,44 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
         hideGlobalTooltip();
       };
 
-      svg.addEventListener('pointerenter', () => {
-        dRect = svg.getBoundingClientRect();
-        dRectAt = performance.now();
-      }, { passive: true });
-
-      svg.addEventListener('pointermove', (ev) => {
-        const hit = resolveArcAtPointer(ev);
-        if (!hit) {
-          if (hoveredEntry) clearDonutHover();
-          return;
-        }
-        if (hit === hoveredEntry && tipVisible && activeHoverAnchorEl === svg) {
-          moveGlobalTooltip(ev, false);
-          return;
-        }
-        hoveredEntry = hit;
-        const { seg, segIdx } = hit;
-        svg.style.cursor = (seg.model || opts.onSegmentClick) ? 'pointer' : 'default';
-        setActiveArc(segIdx);
-        opts.onHoverSegment?.(segIdx, seg);
-        const rows = [
-          { color: seg.color || '#3b82f6', label: opts.valueLabel || '数值明细', value: seg.subText || formatTokensCompact(seg.value), sensitive: Boolean(seg.sensitive) },
-          { color: '#64748b', label: '区间占比', value: `${Number(seg.pct || 0).toFixed(1)}%` },
-        ];
-        showGlobalTooltip(
-          seg.label,
-          (seg.model || opts.onSegmentClick) ? '点击筛选明细' : (opts.centerSub || ''),
-          rows,
-          ev,
-          `donut:${opts.centerSub || ''}:${segIdx}:${seg.value}`,
-          { anchorEl: svg }
-        );
-      }, { passive: true });
-
-      svg.addEventListener('pointerleave', () => {
-        dRect = null;
-        clearDonutHover();
-      }, { passive: true });
+      bindUnifiedHover(svg, {
+        onEnter: () => {
+          dRect = svg.getBoundingClientRect();
+          dRectAt = performance.now();
+        },
+        onMove: (ev) => {
+          const hit = resolveArcAtPointer(ev);
+          if (!hit) {
+            if (hoveredEntry) clearDonutHover();
+            return;
+          }
+          if (hit === hoveredEntry && tipVisible && activeHoverAnchorEl === svg) {
+            moveGlobalTooltip(ev, false);
+            return;
+          }
+          hoveredEntry = hit;
+          const { seg, segIdx } = hit;
+          svg.style.cursor = (seg.model || opts.onSegmentClick) ? 'pointer' : 'default';
+          setActiveArc(segIdx);
+          opts.onHoverSegment?.(segIdx, seg);
+          const rows = [
+            { color: seg.color || '#3b82f6', label: opts.valueLabel || '数值明细', value: seg.subText || formatTokensCompact(seg.value), sensitive: Boolean(seg.sensitive) },
+            { color: '#64748b', label: '区间占比', value: `${Number(seg.pct || 0).toFixed(1)}%` },
+          ];
+          showGlobalTooltip(
+            seg.label,
+            (seg.model || opts.onSegmentClick) ? '点击筛选明细' : (opts.centerSub || ''),
+            rows,
+            ev,
+            `donut:${opts.centerSub || ''}:${segIdx}:${seg.value}`,
+            { anchorEl: svg }
+          );
+        },
+        onLeave: () => {
+          dRect = null;
+          clearDonutHover();
+        },
+      });
 
       svg.addEventListener('click', (ev) => {
         const hit = resolveArcAtPointer(ev);
@@ -10897,15 +11733,17 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
       showGlobalTooltip(c.date, '点击按日筛选', rows, ev, `hm8w:${c.date}:${c.totalTokens}:${cHitStr}`, { anchorEl: grid });
     };
 
-    grid.addEventListener('pointerenter', () => {
-      hmGridRect = grid.getBoundingClientRect();
-      hmRectAt = performance.now();
-    }, { passive: true });
-    grid.addEventListener('pointermove', handleHmHover, { passive: true });
-    grid.addEventListener('pointerleave', () => {
-      hmGridRect = null;
-      clearHmHover();
-    }, { passive: true });
+    bindUnifiedHover(grid, {
+      onEnter: () => {
+        hmGridRect = grid.getBoundingClientRect();
+        hmRectAt = performance.now();
+      },
+      onMove: handleHmHover,
+      onLeave: () => {
+        hmGridRect = null;
+        clearHmHover();
+      },
+    });
     if (typeof onSelectDay === 'function') {
       grid.addEventListener('click', (ev) => {
         const btn = resolveHmCell(ev);
@@ -11130,57 +11968,57 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     let tlRectAt = 0;
     let hoveredStepIdx = -1;
 
-    svg.addEventListener('pointerenter', () => {
-      tlRect = svg.getBoundingClientRect();
-      tlRectAt = performance.now();
-    }, { passive: true });
-
-    svg.addEventListener('pointermove', (ev) => {
-      const now = performance.now();
-      if (!tlRect || !tlRect.width || now - tlRectAt > 400) {
+    bindUnifiedHover(svg, {
+      onEnter: () => {
         tlRect = svg.getBoundingClientRect();
-        tlRectAt = now;
-      }
-      if (!tlRect.width) return;
-      const svgX = ((ev.clientX - tlRect.left) / tlRect.width) * W;
-      if (svgX < padL - 2 || svgX > W - padR + 2) {
-        if (hoveredStepIdx >= 0) {
-          hoveredStepIdx = -1;
-          tlHoverBand.classList.remove('is-visible');
-          hideGlobalTooltip();
+        tlRectAt = performance.now();
+      },
+      onMove: (ev) => {
+        const now = performance.now();
+        if (!tlRect || !tlRect.width || now - tlRectAt > 400) {
+          tlRect = svg.getBoundingClientRect();
+          tlRectAt = now;
         }
-        return;
-      }
-      const idx = Math.min(steps.length - 1, Math.max(0, Math.floor((svgX - padL) / stepW)));
-      if (idx === hoveredStepIdx && tipVisible && activeHoverAnchorEl === svg) {
-        moveGlobalTooltip(ev, false);
-        return;
-      }
-      hoveredStepIdx = idx;
-      tlHoverBand.setAttribute('x', (padL + idx * stepW).toFixed(1));
-      tlHoverBand.classList.add('is-visible');
-      const s = steps[idx];
-      const cachePct = toPctFromBucket(s);
-      showGlobalTooltip(
-        `第 ${s.idx ?? (idx + 1)} 步 (${s.time || ''})`,
-        s.modelDisplay || '',
-        [
-          { color: '#3b82f6', label: '上下文', value: formatTokensCompact(s.contextTokens), sensitive: true },
-          { color: '#14b8a6', label: '缓存命中', value: `${Math.max(0, Math.min(100, cachePct)).toFixed(1)}%` },
-          { color: '#a855f7', label: '输出', value: formatTokensCompact(s.outputTokens), sensitive: true },
-        ],
-        ev,
-        `tl:${idx}:${s.contextTokens || 0}`,
-        { anchorEl: svg }
-      );
-    }, { passive: true });
-
-    svg.addEventListener('pointerleave', () => {
-      tlRect = null;
-      hoveredStepIdx = -1;
-      tlHoverBand.classList.remove('is-visible');
-      hideGlobalTooltip();
-    }, { passive: true });
+        if (!tlRect.width) return;
+        const svgX = ((ev.clientX - tlRect.left) / tlRect.width) * W;
+        if (svgX < padL - 2 || svgX > W - padR + 2) {
+          if (hoveredStepIdx >= 0) {
+            hoveredStepIdx = -1;
+            tlHoverBand.classList.remove('is-visible');
+            hideGlobalTooltip();
+          }
+          return;
+        }
+        const idx = Math.min(steps.length - 1, Math.max(0, Math.floor((svgX - padL) / stepW)));
+        if (idx === hoveredStepIdx && tipVisible && activeHoverAnchorEl === svg) {
+          moveGlobalTooltip(ev, false);
+          return;
+        }
+        hoveredStepIdx = idx;
+        tlHoverBand.setAttribute('x', (padL + idx * stepW).toFixed(1));
+        tlHoverBand.classList.add('is-visible');
+        const s = steps[idx];
+        const cachePct = toPctFromBucket(s);
+        showGlobalTooltip(
+          `第 ${s.idx ?? (idx + 1)} 步 (${s.time || ''})`,
+          s.modelDisplay || '',
+          [
+            { color: '#3b82f6', label: '上下文', value: formatTokensCompact(s.contextTokens), sensitive: true },
+            { color: '#14b8a6', label: '缓存命中', value: `${Math.max(0, Math.min(100, cachePct)).toFixed(1)}%` },
+            { color: '#a855f7', label: '输出', value: formatTokensCompact(s.outputTokens), sensitive: true },
+          ],
+          ev,
+          `tl:${idx}:${s.contextTokens || 0}`,
+          { anchorEl: svg }
+        );
+      },
+      onLeave: () => {
+        tlRect = null;
+        hoveredStepIdx = -1;
+        tlHoverBand.classList.remove('is-visible');
+        hideGlobalTooltip();
+      },
+    });
 
     wrap.appendChild(svg);
 
@@ -12693,6 +13531,7 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     ['showSpeechBubble', '气泡提示'],
     ['showPill', '状态胶囊'],
     ['compactPill', '紧凑胶囊'],
+    ['pillAutoTightest', '⚡ 胶囊自动最紧'],
     ['roamEnabled', '桌面漫步'],
     ['edgePeekEnabled', '空闲自动躲边框探头'],
     ['restReminderEnabled', '久坐护眼智能顺延 (45m)'],
@@ -12763,6 +13602,7 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     showSpeechBubble: true,
     showPill: false,
     compactPill: false,
+    pillAutoTightest: false,
     roamEnabled: false,
     roamScope: 'fullscreen',
     edgePeekEnabled: true,
@@ -12989,9 +13829,9 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
       }
     }
 
-    // 2. Theme switcher
+    // 2. Theme switcher (scoped strictly to theme buttons so roam/focus segments keep their .active state!)
     const currentThemeMode = window.GemiPulseTheme?.getMode?.() || s.themeMode || 'system';
-    for (const btn of rootEl.querySelectorAll('.theme-switch-btn')) {
+    for (const btn of rootEl.querySelectorAll('.theme-switch-btn[data-theme-mode]')) {
       btn.classList.toggle('active', btn.dataset.themeMode === currentThemeMode);
     }
 
@@ -13034,6 +13874,14 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     for (const btn of rootEl.querySelectorAll('.roam-scope-btn')) {
       btn.classList.toggle('active', btn.dataset.roamScope === curRoamScope);
       btn.disabled = state.mcpSandbox;
+    }
+
+    // 6c. Focus timer segmented switcher
+    const activeFocusMin = Number(s.focusEndAtMs || 0) > Date.now() ? Number(s.focusMinutes || 0) : 0;
+    for (const btn of rootEl.querySelectorAll('.focus-timer-btn[data-focus-min]')) {
+      const mins = Number(btn.dataset.focusMin || 0);
+      btn.classList.toggle('active', mins > 0 && activeFocusMin === mins);
+      btn.disabled = state.mcpSandbox || (mins === 0 && activeFocusMin === 0);
     }
 
     // 7. Custom phrases textarea (NEVER overwrite while user is typing!)
@@ -13141,7 +13989,7 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
           queueSaveSettings({ themeMode: mode }, true);
         }
         state.settings.themeMode = mode;
-        for (const sibling of themeSeg.querySelectorAll('.theme-switch-btn')) {
+        for (const sibling of themeSeg.querySelectorAll('.theme-switch-btn[data-theme-mode]')) {
           sibling.classList.toggle('active', sibling.dataset.themeMode === mode);
         }
       });
@@ -13223,6 +14071,7 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     alertBox.append(alertHead, alertSliderRow);
 
     // Behavior toggles
+    const isWindowsHost = /win/i.test(String(navigator.userAgentData?.platform || navigator.platform || navigator.userAgent || ''));
     const toggles = h('div', 'studio-toggles');
     const toggleMap = {};
     for (const [key, label] of TOGGLE_ITEMS) {
@@ -13239,7 +14088,10 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
         queueSaveSettings({ [key]: chk.checked }, true);
       });
       toggleMap[key] = chk;
-      wrap.append(chk, h('span', '', label));
+      const displayLabel = key === 'desktopPetEnabled' && isWindowsHost
+        ? `${label} (Win11 独立浮窗即将上线)`
+        : label;
+      wrap.append(chk, h('span', '', displayLabel));
       toggles.appendChild(wrap);
     }
 
@@ -13275,9 +14127,10 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     const activeFocusMin = Number(state.settings.focusEndAtMs || 0) > nowMs ? Number(state.settings.focusMinutes || 0) : 0;
     for (const [mins, label] of [[25, '25m 番茄'], [45, '45m 深度'], [0, '取消']]) {
       const btn = Object.assign(
-        h('button', `theme-switch-btn${mins > 0 && activeFocusMin === mins ? ' active' : ''}`, label),
+        h('button', `theme-switch-btn focus-timer-btn${mins > 0 && activeFocusMin === mins ? ' active' : ''}`, label),
         { type: 'button', disabled: state.mcpSandbox || (mins === 0 && activeFocusMin === 0) }
       );
+      btn.dataset.focusMin = String(mins);
       btn.addEventListener('click', () => {
         const patch = mins > 0
           ? { focusMinutes: mins, focusEndAtMs: Date.now() + mins * 60_000 }
@@ -13581,13 +14434,14 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     stickyBar.appendChild(stickyMsg);
 
     rootEl.append(bar, renderGallerySection(), renderAchievementsSection(), renderControlsSection(), renderImporterSection(), stickyBar);
+    window.__agyInitLiquidGlassSegments?.(rootEl);
   }
 
   window.addEventListener('gemipulse:theme-changed', (ev) => {
     const mode = ev?.detail?.mode;
     if (mode && state.settings) state.settings.themeMode = mode;
     if (!rootEl) return;
-    for (const btn of rootEl.querySelectorAll('.theme-switch-btn')) {
+    for (const btn of rootEl.querySelectorAll('.theme-switch-btn[data-theme-mode]')) {
       btn.classList.toggle('active', btn.dataset.themeMode === mode);
     }
   });
@@ -14094,7 +14948,7 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
   };
 
   (async () => {
-    const info = { name: 'gemipulse', version: '3.4.0' };
+    const info = { name: 'gemipulse', version: '3.5.0' };
     try {
       let res;
       try {
@@ -14142,7 +14996,50 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
 (() => {
   'use strict';
 
-  const modalBridge = window.webkit?.messageHandlers?.modalBridge ?? null;
+  function resolveNativeBridge(channel) {
+    const webkitBridge = window.webkit?.messageHandlers?.[channel];
+    if (webkitBridge && typeof webkitBridge.postMessage === 'function') {
+      return webkitBridge;
+    }
+    const webview2 = window.chrome?.webview;
+    if (webview2 && typeof webview2.postMessage === 'function') {
+      return {
+        postMessage(payload) {
+          webview2.postMessage({ channel, ...(payload && typeof payload === 'object' ? payload : { payload }) });
+        },
+      };
+    }
+    return null;
+  }
+
+  const modalBridge = resolveNativeBridge('modalBridge');
+  const navPlatformRaw = String(navigator.userAgentData?.platform || navigator.platform || navigator.userAgent || '').toLowerCase();
+  const hostPlatformState = {
+    isMac: /mac|darwin/.test(navPlatformRaw),
+    isWindows: /win/.test(navPlatformRaw),
+    fileManagerLabel: /win/.test(navPlatformRaw) ? '文件资源管理器' : (/mac|darwin/.test(navPlatformRaw) ? 'Finder' : '文件管理器'),
+    shortcutMod: /mac|darwin/.test(navPlatformRaw) ? '⌘' : 'Ctrl+',
+  };
+  function syncPlatformFromServer(info) {
+    const plat = String(info?.platform || info?.capabilities?.platform || '').toLowerCase();
+    if (!plat) return;
+    hostPlatformState.isMac = plat === 'darwin';
+    hostPlatformState.isWindows = plat === 'win32';
+    hostPlatformState.fileManagerLabel = info?.capabilities?.fileManagerLabel
+      || (plat === 'darwin' ? 'Finder' : (plat === 'win32' ? '文件资源管理器' : '文件管理器'));
+    hostPlatformState.shortcutMod = info?.capabilities?.shortcutMod || (plat === 'darwin' ? '⌘' : 'Ctrl+');
+    applyPlatformShortcutLabels();
+  }
+  function applyPlatformShortcutLabels() {
+    const closeShortcut = `${hostPlatformState.shortcutMod}W`;
+    const backBtn = document.getElementById('backOverviewBtn');
+    const closeBtn = document.getElementById('closeBtn');
+    const closeKeyEl = document.getElementById('shortcutCloseKey');
+    if (backBtn) backBtn.setAttribute('data-gtip', `返回 (${closeShortcut})`);
+    if (closeBtn) closeBtn.setAttribute('data-gtip', `关闭面板 (${closeShortcut})`);
+    if (closeKeyEl) closeKeyEl.textContent = closeShortcut;
+  }
+  applyPlatformShortcutLabels();
   const isSidecarHost =
     document.documentElement.dataset.host === 'sidecar' || Boolean(window.sidecar);
   const isEmbeddedFrame = (() => {
@@ -14486,37 +15383,53 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     return parts.join('|');
   }
 
-  function formatModalAnchorAgeShortZh(pool) {
-    if (!pool || typeof pool !== 'object') return '';
-    let minAgeMs = Infinity;
-    for (const w of [pool.fiveHour, pool.weekly]) {
-      if (!w || w.waitingForFirstTurn) continue;
-      if (w.calibratedAt) {
-        const ts = Date.parse(w.calibratedAt);
-        if (Number.isFinite(ts)) {
-          minAgeMs = Math.min(minAgeMs, Math.max(0, Date.now() - ts));
-          continue;
-        }
-      }
-      if (w.hoursSinceAnchor != null && Number.isFinite(Number(w.hoursSinceAnchor))) {
-        minAgeMs = Math.min(minAgeMs, Math.max(0, Number(w.hoursSinceAnchor) * 3600_000));
-      }
-    }
-    if (!Number.isFinite(minAgeMs) && pool.trustMeta?.anchorAgeMs != null && Number.isFinite(Number(pool.trustMeta.anchorAgeMs))) {
-      minAgeMs = Math.max(0, Number(pool.trustMeta.anchorAgeMs));
-    }
-    if (!Number.isFinite(minAgeMs)) return '';
-    const mins = Math.round(minAgeMs / 60_000);
+  function formatDurationAgeShortZh(ageMs) {
+    if (!Number.isFinite(ageMs) || ageMs < 0) return '';
+    const mins = Math.round(ageMs / 60_000);
     if (mins < 1) return '刚刚';
     if (mins < 60) return `${mins}m前`;
-    const hrs = minAgeMs / 3600_000;
+    const hrs = ageMs / 3600_000;
     if (hrs < 24) return `${hrs.toFixed(1).replace(/\.0$/, '')}h前`;
     return `${Math.floor(hrs / 24)}d前`;
   }
 
+  function getWindowAnchorAgeMs(w) {
+    if (!w) return Infinity;
+    const rawCalAt = w.actualCalibratedAt || (!w.waitingForFirstTurn ? w.calibratedAt : null);
+    if (rawCalAt) {
+      const ts = Date.parse(rawCalAt);
+      if (Number.isFinite(ts)) {
+        return Math.max(0, Date.now() - ts);
+      }
+    }
+    if (!w.waitingForFirstTurn && w.hoursSinceAnchor != null && Number.isFinite(Number(w.hoursSinceAnchor))) {
+      return Math.max(0, Number(w.hoursSinceAnchor) * 3600_000);
+    }
+    return Infinity;
+  }
+
+  function formatModalAnchorAgeShortZh(pool) {
+    if (!pool || typeof pool !== 'object') return '';
+    let minAgeMs = Math.min(getWindowAnchorAgeMs(pool.fiveHour), getWindowAnchorAgeMs(pool.weekly));
+    if (!Number.isFinite(minAgeMs) && pool.trustMeta?.anchorAgeMs != null && Number.isFinite(Number(pool.trustMeta.anchorAgeMs))) {
+      minAgeMs = Math.max(0, Number(pool.trustMeta.anchorAgeMs));
+    }
+    if (!Number.isFinite(minAgeMs)) return '';
+    return formatDurationAgeShortZh(minAgeMs);
+  }
+
+  function formatAnchorSourceShortZh(rawSrc) {
+    const lower = String(rawSrc || '').trim().toLowerCase();
+    if (lower.includes('mgy')) return 'mgy';
+    if (lower.includes('swarm') || lower.includes('passive')) return 'Swarm';
+    if (lower.includes('ocr') || lower.includes('clipboard') || lower.includes('vision')) return 'OCR';
+    if (lower.includes('skill') || lower.includes('cli')) return 'CLI';
+    return '校准';
+  }
+
   function buildModalPoolPrecisionMeta(pool, data) {
     if (!pool || typeof pool !== 'object') {
-      return { isLearned: false, isManual: false, isPassiveSwarm: false, freshnessLabel: '', subtitleText: '', tooltip: '' };
+      return { isLearned: false, isManual: false, isPassiveSwarm: false, isMgyLive: false, freshnessLabel: '', subtitleText: '', tooltip: '' };
     }
     const isCalibrated = pool.sourceMode === 'calibrated';
     const fiveSrc = pool.fiveHour?.budgetSource || (pool.fiveHour?.customBudgetUsd ? 'manual' : 'preset');
@@ -14525,26 +15438,47 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     const isLearned = !isManual && (fiveSrc === 'learned' || weekSrc === 'learned');
     const learnedWin = fiveSrc === 'learned' ? pool.fiveHour : (weekSrc === 'learned' ? pool.weekly : null);
 
-    const rawSource = String(
+    const fiveRawSource = String(
       pool.fiveHour?.anchorSource ||
       pool.fiveHour?.calibrationSource ||
       pool.fiveHour?.source ||
+      ''
+    ).trim();
+    const weekRawSource = String(
       pool.weekly?.anchorSource ||
       pool.weekly?.calibrationSource ||
+      pool.weekly?.source ||
+      ''
+    ).trim();
+    const rawSource = String(
+      fiveRawSource ||
+      weekRawSource ||
       pool.anchorSource ||
       pool.calibrationSource ||
       data?.lastCalibrationSource ||
       ''
     ).trim();
     const lowerSource = rawSource.toLowerCase();
-    const isPassiveSwarm = isCalibrated && (lowerSource.includes('swarm') || lowerSource.includes('passive'));
-    const sourceLabel = isPassiveSwarm
-      ? 'Swarm 自动对齐'
-      : (lowerSource.includes('ocr') || lowerSource.includes('clipboard') || lowerSource.includes('vision')
-          ? 'OCR 自动对齐'
-          : (lowerSource.includes('skill') || lowerSource.includes('cli') ? 'CLI 同步' : '官方校准'));
+    const isMgyLive = isCalibrated && (lowerSource.includes('mgy') || pool.trustMeta?.mode === 'mgy_live_sync');
+    const isPassiveSwarm = isCalibrated && !isMgyLive && (lowerSource.includes('swarm') || lowerSource.includes('passive'));
+    const sourceLabel = isMgyLive
+      ? 'mgy 实时对齐'
+      : (isPassiveSwarm
+          ? 'Swarm 自动对齐'
+          : (lowerSource.includes('ocr') || lowerSource.includes('clipboard') || lowerSource.includes('vision')
+              ? 'OCR 自动对齐'
+              : (lowerSource.includes('skill') || lowerSource.includes('cli') ? 'CLI 同步' : '官方校准')));
+    const fiveAgeMs = isCalibrated ? getWindowAnchorAgeMs(pool.fiveHour) : Infinity;
+    const weekAgeMs = isCalibrated ? getWindowAnchorAgeMs(pool.weekly) : Infinity;
+    const showSplitFreshness =
+      isCalibrated &&
+      Number.isFinite(fiveAgeMs) &&
+      Number.isFinite(weekAgeMs) &&
+      (weekAgeMs - fiveAgeMs >= 2 * 3600_000 || (Boolean(pool.weekly?.stale) && !pool.fiveHour?.stale));
     const ageShort = isCalibrated ? formatModalAnchorAgeShortZh(pool) : '';
-    const freshnessLabel = ageShort ? `${ageShort}${sourceLabel}` : '';
+    const freshnessLabel = showSplitFreshness
+      ? `5h ${formatDurationAgeShortZh(fiveAgeMs)}${formatAnchorSourceShortZh(fiveRawSource || rawSource)} · 周 ${formatDurationAgeShortZh(weekAgeMs)}${formatAnchorSourceShortZh(weekRawSource || rawSource)}`
+      : (ageShort ? `${ageShort}${sourceLabel}` : '');
 
     const subParts = [];
     if (freshnessLabel) subParts.push(freshnessLabel);
@@ -14582,12 +15516,26 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
       tipParts.push('quota_v3 模型家族 + 0.5x 缓存读 + 推理档位加权（累计观测 >= 6% 自动启用 WLS 自学习）');
     }
     if (b5 > 0 || b7 > 0) {
-      tipParts.push(`有效预算：5h $${Math.round(b5)} / 周 $${Math.round(b7)}`);
+      const rawEq = Number(pool.carpool?.estimatedRawWeeklyBudgetUsd || 0);
+      tipParts.push(
+        rawEq > 0
+          ? `本周总容量约 ~$${Math.round(rawEq)}`
+          : `预算参考：5h $${Math.round(b5)} / 周 $${Math.round(b7)}`
+      );
+    }
+    const proj5 = Number(pool.fiveHour?.projectedTeammateDropPct || 0);
+    const proj7 = Number(pool.weekly?.projectedTeammateDropPct || 0);
+    if (proj5 > 0 || proj7 > 0) {
+      const pParts = [];
+      if (proj5 > 0) pParts.push(`5h -${proj5.toFixed(1)}%`);
+      if (proj7 > 0) pParts.push(`周 -${proj7.toFixed(1)}%`);
+      tipParts.push(`车友分时段推算：${pParts.join(' · ')}`);
     }
 
     return {
       isLearned,
       isManual,
+      isMgyLive,
       isPassiveSwarm,
       freshnessLabel,
       subtitleText: subParts.join(' · '),
@@ -14733,7 +15681,11 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     liveCtxPctBadge: document.getElementById('liveCtxPctBadge'),
     liveContextBarHost: document.getElementById('liveContextBarHost'),
     jumpCalibrateBtn: document.getElementById('jumpCalibrateBtn'),
+    quotaTrustSubtitle: document.getElementById('quotaTrustSubtitle'),
+    quotaCarpoolBadge: document.getElementById('quotaCarpoolBadge'),
+    copyCarpoolReportBtn: document.getElementById('copyCarpoolReportBtn'),
     quotaSwitchBanner: document.getElementById('quotaSwitchBanner'),
+    quotaAnomalyBanner: document.getElementById('quotaAnomalyBanner'),
     quickSwitchAccountBtn: document.getElementById('quickSwitchAccountBtn'),
     quickBannerCalBtn: document.getElementById('quickBannerCalBtn'),
     quotaPoolsHost: document.getElementById('quotaPoolsHost'),
@@ -14751,10 +15703,20 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     clientSourceSeg: document.getElementById('clientSourceSeg'),
     analyticsActiveChips: document.getElementById('analyticsActiveChips'),
     aKpiTokens: document.getElementById('aKpiTokens'),
+    aKpiTokensSub: document.getElementById('aKpiTokensSub'),
+    aKpiCostCell: document.getElementById('aKpiCostCell'),
     aKpiCost: document.getElementById('aKpiCost'),
+    aKpiCostSub: document.getElementById('aKpiCostSub'),
+    aKpiPlanRoiBar: document.getElementById('aKpiPlanRoiBar'),
+    aKpiPlanRoiText: document.getElementById('aKpiPlanRoiText'),
+    aKpiPlanRoiPill: document.getElementById('aKpiPlanRoiPill'),
     aKpiRoiCell: document.getElementById('aKpiRoiCell'),
     aKpiRoi: document.getElementById('aKpiRoi'),
     aKpiRoiSub: document.getElementById('aKpiRoiSub'),
+    cacheMissDiagCard: document.getElementById('cacheMissDiagCard'),
+    cacheMissDiagSub: document.getElementById('cacheMissDiagSub'),
+    cacheMissDiagBadge: document.getElementById('cacheMissDiagBadge'),
+    cacheMissDiagHost: document.getElementById('cacheMissDiagHost'),
     aKpiCalls: document.getElementById('aKpiCalls'),
     aKpiSessions: document.getElementById('aKpiSessions'),
     aKpiTtft: document.getElementById('aKpiTtft'),
@@ -14822,6 +15784,17 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     pasteApplyBtn: document.getElementById('pasteApplyBtn'),
     pasteCalStatus: document.getElementById('pasteCalStatus'),
     pastePreviewBox: document.getElementById('pastePreviewBox'),
+    carpoolSettingsCard: document.getElementById('carpoolSettingsCard'),
+    carpoolStatusBadge: document.getElementById('carpoolStatusBadge'),
+    carpoolEnabledToggle: document.getElementById('carpoolEnabledToggle'),
+    carpoolConfigBody: document.getElementById('carpoolConfigBody'),
+    carpoolSeatsSeg: document.getElementById('carpoolSeatsSeg'),
+    carpoolWarnPctInput: document.getElementById('carpoolWarnPctInput'),
+    carpoolSaveBtn: document.getElementById('carpoolSaveBtn'),
+    carpoolPoolsMiniHost: document.getElementById('carpoolPoolsMiniHost'),
+    carpoolSaveStatus: document.getElementById('carpoolSaveStatus'),
+    carpoolCopyReportBtn: document.getElementById('carpoolCopyReportBtn'),
+    carpoolResetCycleBtn: document.getElementById('carpoolResetCycleBtn'),
     manualCalDetails: document.getElementById('manualCalDetails'),
     modalCalDrawer: document.getElementById('modalCalDrawer'),
     mCalTierHint: document.getElementById('mCalTierHint'),
@@ -14906,11 +15879,24 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
   // STATE
   // =========================================================
   const urlParams = new URLSearchParams(window.location.search);
+  const initialTabParam = urlParams.get('tab') || '';
+  const initialViewParam = urlParams.get('view') || '';
+  const initialSubParam = urlParams.get('subview') || '';
+  const resolvedInitialTab = ['live', 'analytics', 'steps', 'settings'].includes(initialTabParam)
+    ? initialTabParam
+    : (initialViewParam === 'analytics' || initialSubParam === 'insights' || initialSubParam === 'analytics' || initialSubParam === 'models')
+      ? 'analytics'
+      : (initialViewParam === 'steps' || initialSubParam === 'steps')
+        ? 'steps'
+        : (['studio', 'calibration', 'appearance'].includes(initialSubParam) || initialViewParam === 'studio')
+          ? 'settings'
+          : 'live';
+  const resolvedInitialSettingsSub = ['studio', 'calibration', 'appearance'].includes(initialSubParam)
+    ? initialSubParam
+    : 'studio';
   const uiState = {
-    activeTab: ['live', 'analytics', 'steps', 'settings'].includes(urlParams.get('tab'))
-      ? urlParams.get('tab')
-      : (urlParams.get('subview') === 'studio' ? 'settings' : 'live'),
-    sessionDrillId: urlParams.get('view') === 'session' ? (urlParams.get('session') || '') : '',
+    activeTab: resolvedInitialTab,
+    sessionDrillId: initialViewParam === 'session' ? (urlParams.get('session') || '') : '',
     sessionPage: 1,
     sessionExpandedStepId: '',
     range: urlParams.get('range') || 'today',
@@ -14943,7 +15929,7 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     expandedStepId: '',
     loessMetric: 'ttftVsContext',
     loessHiddenModels: new Set(),
-    settingsSub: urlParams.get('subview') === 'studio' ? 'studio' : 'studio',
+    settingsSub: resolvedInitialSettingsSub,
     privacyBlur: false,
     uiScale: 1.0,
     tabScrollTop: { live: 0, analytics: 0, steps: 0, settings: 0 },
@@ -15313,6 +16299,14 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
         p.weekly?.remainingPct,
         p.weekly?.usedTokens,
         p.weekly?.resetAt,
+        p.carpool?.enabled ? 1 : 0,
+        p.carpool?.seats,
+        p.carpool?.warnThresholdPct,
+        p.carpool?.localSharePct,
+        p.carpool?.teammatesSharePct,
+        p.carpool?.accountUsedPct,
+        p.carpool?.alertLevel,
+        p.carpool?.weeklyBudgetUsd,
       ]);
       return JSON.stringify([
         lv.isActive,
@@ -15840,6 +16834,58 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     renderLiveAgentTree(live.activeTree || []);
   }
 
+  function buildCarpoolReportTextClient(data) {
+    const pools = getKnownPools(data || lastData);
+    const cp = data?.quota?.carpool || pools.find((p) => p?.carpool)?.carpool || null;
+    if (!cp || !cp.enabled) return '';
+    const tierRaw = String(data?.quota?.planTier || pools[0]?.planTier || 'ultra').toLowerCase();
+    const tierLabel = tierRaw === 'ultra5x' ? 'Ultra 5x' : tierRaw === 'pro' ? 'Pro' : 'Ultra 20x';
+    const seats = Number(cp.seats) || 3;
+    const warnPct = Number(cp.warnThresholdPct) || 33.3;
+    const lines = [`🚗 ${seats}人拼车周账单 (${tierLabel} · 个人上限 ${warnPct}%)`];
+    for (const p of pools) {
+      const c = p?.carpool;
+      if (!c) continue;
+      const name = (p.id === 'claudeGpt' || p.id === 'claude_gpt') ? 'Claude+GPT' : 'Gemini';
+      const localStr = `${Number(c.localSharePct ?? 0).toFixed(1)}%`;
+      const mateStr = c.teammatesSharePct != null ? `~${Number(c.teammatesSharePct).toFixed(1)}%` : '--';
+      const totStr = c.accountUsedPct != null ? `${Number(c.accountUsedPct).toFixed(1)}%` : '--';
+      const remStr = c.accountRemainingPct != null ? `剩余 ${Number(c.accountRemainingPct).toFixed(1)}%` : '待粘贴总余量';
+      const resetStr = p.weekly?.resetInText ? ` · ${p.weekly.resetInText}后重置` : '';
+      lines.push(`- ${name}：本机 ${localStr} / 车友 ${mateStr} / 账号总已用 ${totStr}（${remStr}${resetStr}）`);
+    }
+    return lines.join('\n');
+  }
+
+  async function copyCarpoolReport(statusEl = null) {
+    const text = buildCarpoolReportTextClient(lastData);
+    if (!text) {
+      showToast('请先开启拼车模式');
+      return;
+    }
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        ta.remove();
+      }
+      if (statusEl) {
+        statusEl.classList.remove('error');
+        statusEl.textContent = '已复制拼车账单 ✓';
+      }
+      showToast('已复制拼车周占比对账单');
+    } catch {
+      showToast('复制失败，请检查剪贴板权限');
+    }
+  }
+
   function renderQuotaPools(data) {
     const host = els.quotaPoolsHost;
     if (!host) return;
@@ -15847,6 +16893,44 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
 
     const pools = getKnownPools(data);
     const { account, needsCal } = syncModalAccountBadges(data);
+    const anyMgyLive = pools.some((p) => p?.trustMeta?.mode === 'mgy_live_sync');
+    if (els.quotaTrustSubtitle) {
+      els.quotaTrustSubtitle.textContent = anyMgyLive
+        ? 'Token/费用: 精确本地统计 · 额度条: mgy 实时对齐 ±0.1%'
+        : 'Token/费用: 精确本地统计 · 额度条: 本地估算 ±1~2%';
+    }
+    if (els.quotaAnomalyBanner) {
+      const anomalies = Array.isArray(data?.quota?.anomalies) ? data.quota.anomalies : [];
+      const bonusResets = Array.isArray(data?.quota?.bonusResets) ? data.quota.bonusResets : [];
+      const msgs = [
+        ...anomalies.map((a) => a.message).filter(Boolean),
+        ...bonusResets.map((b) => b.message).filter(Boolean),
+      ];
+      els.quotaAnomalyBanner.textContent = '';
+      if (msgs.length > 0) {
+        els.quotaAnomalyBanner.classList.remove('hidden');
+        els.quotaAnomalyBanner.classList.toggle('is-bonus', anomalies.length === 0 && bonusResets.length > 0);
+        for (const msg of msgs) {
+          const line = document.createElement('div');
+          line.textContent = msg;
+          els.quotaAnomalyBanner.appendChild(line);
+        }
+      } else {
+        els.quotaAnomalyBanner.classList.add('hidden');
+        els.quotaAnomalyBanner.classList.remove('is-bonus');
+      }
+    }
+    const carpoolMeta = data?.quota?.carpool || pools.find((p) => p?.carpool)?.carpool || null;
+    const isCarpoolOn = Boolean(carpoolMeta?.enabled);
+    if (els.quotaCarpoolBadge) {
+      els.quotaCarpoolBadge.classList.toggle('hidden', !isCarpoolOn);
+      if (isCarpoolOn) {
+        els.quotaCarpoolBadge.textContent = `🚗 ${carpoolMeta.seats || 3}人拼车 · 上限 ${carpoolMeta.warnThresholdPct ?? 33.3}%`;
+      }
+    }
+    if (els.copyCarpoolReportBtn) {
+      els.copyCarpoolReportBtn.classList.toggle('hidden', !isCarpoolOn);
+    }
 
     // Non-alarming Account-Switch / Reset Hint Banner
     const possibleSwitch = Boolean(
@@ -15906,7 +16990,7 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
       } else if (isCalibrated) {
         badge.textContent = pool.trustMeta?.isStale
           ? '已校准 · 需更新'
-          : (pMeta.isPassiveSwarm ? 'Swarm 对齐' : (pMeta.isLearned ? '已校准 · WLS' : '已校准'));
+          : (pMeta.isMgyLive ? 'mgy 实时对齐' : (pMeta.isPassiveSwarm ? 'Swarm 对齐' : (pMeta.isLearned ? '已校准 · WLS' : '已校准')));
       } else {
         const hasEstBar = (pool.fiveHour?.estimatedRemainingPct != null || pool.weekly?.estimatedRemainingPct != null);
         badge.textContent = hasEstBar ? '本地估算' : '本地实耗';
@@ -15945,7 +17029,8 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
         const hasPct = rawRem != null && Number.isFinite(Number(rawRem));
 
         if (hasPct) {
-          const stableRem = applyDisplayHysteresis(`${pool.id}:${item.key}`, Number(rawRem), 0.4) ?? Number(rawRem);
+          const isMgyWin = w.anchorSource === 'mgy_passive';
+          const stableRem = applyDisplayHysteresis(`${pool.id}:${item.key}`, Number(rawRem), isMgyWin ? 0.05 : 0.4) ?? Number(rawRem);
           const track = document.createElement('div');
           track.className = 'qwin-track';
           const fill = document.createElement('div');
@@ -15953,9 +17038,22 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
           fill.style.width = `${Math.max(0, Math.min(100, stableRem)).toFixed(1)}%`;
           track.appendChild(fill);
 
+          const pace = w.pace;
+          if (pace && Number.isFinite(Number(pace.expectedRemainingPct))) {
+            const cursor = document.createElement('span');
+            cursor.className = 'qwin-pace-cursor';
+            cursor.style.left = `${Math.max(1, Math.min(99, Number(pace.expectedRemainingPct))).toFixed(1)}%`;
+            const sign = pace.deltaPct >= 0 ? '+' : '';
+            setTip(
+              cursor,
+              `${pace.windowLabel || item.label}匀速参考：此刻应剩 ${Number(pace.expectedRemainingPct).toFixed(1)}%\n实际余 ${Number(pace.actualRemainingPct).toFixed(1)}%（${pace.label} ${sign}${Number(pace.deltaPct).toFixed(1)}%）`
+            );
+            track.appendChild(cursor);
+          }
+
           const pctEl = document.createElement('span');
           pctEl.className = `qwin-pct tabular${stableRem < 15 ? ' text-danger' : stableRem < 30 ? ' text-warn' : ''}`;
-          pctEl.textContent = `${isUsage ? '~' : ''}${Math.round(stableRem)}%`;
+          pctEl.textContent = `${isUsage ? '~' : ''}${isMgyWin ? stableRem.toFixed(1) : Math.round(stableRem)}%`;
 
           const resetEl = document.createElement('span');
           resetEl.className = 'qwin-reset tabular';
@@ -15971,15 +17069,17 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
 
         rowWrap.appendChild(topRow);
 
-        // Runway footer driven by window.runway.reliable (NEVER print ~0.0h when depleted!)
+        // Runway & Pace footer driven by window.runway.reliable (NEVER print ~0.0h when depleted!)
         const rw = w.runway;
+        const pace = w.pace;
         const isDepleted = hasPct && Number(rawRem) <= 0;
-        if (rw || isDepleted) {
+        if (rw || pace || isDepleted) {
           const foot = document.createElement('div');
           const burning = Boolean(rw?.reliable && Number(rw?.burnRatePpPerHour || 0) > 0);
           foot.className = `qwin-runway tabular${burning || isDepleted ? ' is-burning' : ''}`;
+          let baseTxt = '';
           if (isDepleted) {
-            foot.textContent = burning
+            baseTxt = burning
               ? `🔥 ${Number(rw.burnRatePpPerHour).toFixed(1)} pp/h · 已耗尽`
               : '已耗尽';
           } else if (burning) {
@@ -15987,16 +17087,129 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
             const eta = etaNum != null && Number.isFinite(etaNum)
               ? (etaNum <= 0 ? ' · 已耗尽' : ` · ⏱️ ~${etaNum.toFixed(1)}h`)
               : '';
-            foot.textContent = `🔥 ${Number(rw.burnRatePpPerHour).toFixed(1)} pp/h${eta}`;
+            baseTxt = `🔥 ${Number(rw.burnRatePpPerHour).toFixed(1)} pp/h${eta}`;
           } else {
-            foot.textContent = isUsage && hasPct
+            baseTxt = isUsage && hasPct
               ? `实耗 ${formatTokens(w.usedTokens || 0)} · ${formatUsd(w.usedCostUsd || 0)}`
               : 'Stable';
+          }
+          foot.appendChild(document.createTextNode(baseTxt));
+          if (pace && !isDepleted) {
+            const pTag = document.createElement('span');
+            pTag.className = `qwin-pace-tag${pace.status === 'fast' ? ' is-fast' : pace.status === 'ahead' ? ' is-ahead' : ''}`;
+            const sign = pace.deltaPct >= 0 ? '+' : '';
+            pTag.textContent = `· ${pace.label} ${sign}${Number(pace.deltaPct).toFixed(1)}%`;
+            foot.appendChild(pTag);
           }
           rowWrap.appendChild(foot);
         }
 
         card.appendChild(rowWrap);
+      }
+
+      // Carpool Weekly Share Stacked Bar Row (when carpool mode is enabled)
+      const cp = pool.carpool;
+      if (cp && cp.enabled) {
+        const cpBlock = document.createElement('div');
+        cpBlock.className = 'qcarpool-block';
+
+        const cpTop = document.createElement('div');
+        cpTop.className = 'qcarpool-head';
+
+        const cpLeft = document.createElement('span');
+        const alertCls = cp.alertLevel === 'danger' ? ' text-danger' : cp.alertLevel === 'warn' ? ' text-warn' : '';
+        cpLeft.className = `qcarpool-local tabular${alertCls}`;
+        cpLeft.textContent = `🚗 本机周占比 ${Number(cp.localSharePct ?? 0).toFixed(1)}% / ${Number(cp.warnThresholdPct ?? 33.3)}%`;
+
+        const cpRight = document.createElement('span');
+        cpRight.className = 'qcarpool-meta tabular';
+        if (cp.accountUsedPct != null) {
+          cpRight.textContent = `车友 ~${Number(cp.teammatesSharePct ?? 0).toFixed(1)}% · 总 ${Number(cp.accountUsedPct).toFixed(0)}%`;
+        } else {
+          cpRight.textContent = `个人余 ${Number(cp.personalRemainingPct ?? 0).toFixed(1)}% · 待粘贴总余量`;
+        }
+        cpTop.append(cpLeft, cpRight);
+
+        const cpTrack = document.createElement('div');
+        cpTrack.className = 'qcarpool-track';
+
+        const localW = Math.max(0, Math.min(100, Number(cp.localSharePct) || 0));
+        const acctRaw = cp.accountUsedPct != null ? Math.max(0, Math.min(100, Number(cp.accountUsedPct))) : localW;
+        const acctW = Math.max(localW, acctRaw);
+        const warnPos = Math.max(1, Math.min(99, Number(cp.warnThresholdPct) || 33.3));
+
+        const acctFill = document.createElement('div');
+        acctFill.className = 'qcarpool-fill-account';
+        acctFill.style.width = `${acctW.toFixed(1)}%`;
+
+        const localFill = document.createElement('div');
+        localFill.className = `qcarpool-fill-local${cp.alertLevel === 'danger' ? ' danger' : cp.alertLevel === 'warn' ? ' warn' : ''}`;
+        localFill.style.width = `${localW.toFixed(1)}%`;
+
+        const thresholdMark = document.createElement('div');
+        thresholdMark.className = 'qcarpool-threshold-mark';
+        thresholdMark.style.left = `${warnPos.toFixed(1)}%`;
+
+        cpTrack.append(acctFill, localFill, thresholdMark);
+
+        const formatShortCycleTs = (iso) => {
+          if (!iso) return '';
+          const d = new Date(iso);
+          if (!Number.isFinite(d.getTime())) return '';
+          const pad = (n) => String(n).padStart(2, '0');
+          return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+        };
+        const cycleStartStr = formatShortCycleTs(cp.cycleStartAt);
+        const cycleResetStr = formatShortCycleTs(cp.cycleResetAt);
+        const cycleRangeText =
+          cycleStartStr && cycleResetStr
+            ? `${cycleStartStr} ~ ${cycleResetStr}`
+            : cycleStartStr
+              ? `${cycleStartStr} 起`
+              : '';
+        const rawEqWeekly = Number(cp.estimatedRawWeeklyBudgetUsd || 0);
+        const costText = rawEqWeekly > 0
+          ? `${formatUsd(cp.localCycleRawCostUsd || 0)} / ~${formatUsd(rawEqWeekly)}`
+          : `${formatUsd(cp.localCycleRawCostUsd || 0)}`;
+        const inferredMateDrop = Number(pool.weekly?.inferredTeammateDropPct || 0);
+        const projected5hMateDrop = Number(pool.fiveHour?.projectedTeammateDropPct || 0);
+        const projected7dMateDrop = Number(pool.weekly?.projectedTeammateDropPct || 0);
+        const weekHoursOld = Number(pool.weekly?.hoursSinceAnchor || 0);
+        const tipRows = [
+          { color: '#10b981', label: '本机已用', value: `${Number(cp.localSharePct ?? 0).toFixed(1)}%（上限 ${Number(cp.warnThresholdPct ?? 33.3)}%）` },
+          ...(cp.accountUsedPct != null
+            ? [
+                { color: '#94a3b8', label: '车友已用', value: `~${Number(cp.teammatesSharePct ?? 0).toFixed(1)}%` },
+                { color: '#6366f1', label: '账号总计', value: `已用 ${Number(cp.accountUsedPct).toFixed(1)}% · 剩 ${Number(cp.accountRemainingPct ?? 0).toFixed(1)}%` },
+              ]
+            : [{ color: '#94a3b8', label: '车友已用', value: '粘贴总余量后估算' }]),
+          ...(inferredMateDrop > 0
+            ? [{ color: '#f97316', label: '5h联动车友', value: `已推算追加 +${inferredMateDrop.toFixed(1)}%（基于锚点后5h实测）` }]
+            : []),
+          ...(projected5hMateDrop > 0 || projected7dMateDrop > 0
+            ? [{
+                color: '#fb923c',
+                label: '车友时段推算',
+                value: `${[projected5hMateDrop > 0 ? `5h +${projected5hMateDrop.toFixed(1)}%` : '', projected7dMateDrop > 0 ? `周 +${projected7dMateDrop.toFixed(1)}%` : ''].filter(Boolean).join(' · ')}（近14天分时段模型）`,
+              }]
+            : []),
+          { color: '#f59e0b', label: '本周期花费', value: costText, sensitive: true },
+          { color: '#38bdf8', label: '本机用量', value: `${formatTokens(cp.localCycleTokens || 0)} · ${cp.localCycleTurns || 0} 轮`, sensitive: true },
+          ...(cycleRangeText ? [{ color: '#a855f7', label: '统计时段', value: cycleRangeText }] : []),
+          ...(pool.weekly?.stale && weekHoursOld > 0
+            ? [{ color: '#f59e0b', label: '周锚点提醒', value: `已 ${weekHoursOld.toFixed(1)}h 未校准，车友近期消耗待截屏对齐` }]
+            : []),
+          { color: '#64748b', label: '统计口径', value: `仅 ${isClaude ? 'Claude+GPT' : 'Gemini'} 池 · 按重置时刻截断` },
+        ];
+        setTip(cpBlock, {
+          key: `carpool:${pool.id}:${cp.localSharePct}:${cp.accountUsedPct}:${rawEqWeekly}:${cp.localCycleTurns}`,
+          title: `${isClaude ? 'Claude+GPT' : 'Gemini'} · ${cp.seats}人拼车`,
+          badge: pool.weekly?.resetInText ? `${pool.weekly.resetInText}后重置` : '',
+          rows: tipRows,
+        });
+
+        cpBlock.append(cpTop, cpTrack);
+        card.appendChild(cpBlock);
       }
 
       host.appendChild(card);
@@ -16328,12 +17541,12 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
         ],
       });
 
-      row.addEventListener('pointerenter', () => {
-        donutHost?.__setDonutHoverIdx?.(idx);
-      }, { passive: true });
-      row.addEventListener('pointerleave', () => {
-        donutHost?.__setDonutHoverIdx?.(-1);
-      }, { passive: true });
+      const onRowEnter = () => donutHost?.__setDonutHoverIdx?.(idx);
+      const onRowLeave = () => donutHost?.__setDonutHoverIdx?.(-1);
+      row.addEventListener('pointerenter', onRowEnter, { passive: true });
+      row.addEventListener('mouseenter', onRowEnter, { passive: true });
+      row.addEventListener('pointerleave', onRowLeave, { passive: true });
+      row.addEventListener('mouseleave', onRowLeave, { passive: true });
 
       row.append(left, pct);
       rowEls.push(row);
@@ -16678,6 +17891,12 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
         mdlTag.textContent = c.primaryModelDisplay;
         badges.appendChild(mdlTag);
       }
+      if (c.archived) {
+        const archTag = document.createElement('span');
+        archTag.className = 'ws-badge ws-badge--archived';
+        archTag.textContent = '已归档';
+        badges.appendChild(archTag);
+      }
 
       const barColor = pct >= 85 ? 'var(--rose)' : pct >= 60 ? 'var(--amber)' : '#14b8a6';
       const ctxRow = document.createElement('div');
@@ -16828,9 +18047,142 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     const ins = data?.insights || {};
     const timing = ins.timing || {};
 
-    // Row 1 Left: 3-Big / 3-Small KPI Card (range-scoped avgTtftSec!)
-    els.aKpiTokens.textContent = formatTokens(kpi.totalTokens || 0);
-    els.aKpiCost.textContent = formatUsd(kpi.estimatedCostUsd || 0);
+    // Row 1 Left: 3-Big / 3-Small KPI Card + Dedicated Monthly Plan ROI Footer Strip
+    const totalTokensNum = Number(kpi.totalTokens || 0);
+    const totalTurnsNum = Number(kpi.totalTurns || 0);
+    const rangeCostUsd = Number(kpi.estimatedCostUsd || 0);
+    const spanDays = (() => {
+      const s = data?.dateRange?.start;
+      const e = data?.dateRange?.end;
+      if (!s || !e) return 1;
+      const ms = Date.parse(`${e}T00:00:00Z`) - Date.parse(`${s}T00:00:00Z`);
+      return Number.isFinite(ms) && ms >= 0 ? Math.max(1, Math.round(ms / 86400_000) + 1) : 1;
+    })();
+    els.aKpiTokens.textContent = formatTokens(totalTokensNum);
+    if (els.aKpiTokensSub) {
+      els.aKpiTokensSub.textContent = totalTurnsNum > 0
+        ? `均 ${formatTokens(Math.round(totalTokensNum / totalTurnsNum))}/轮`
+        : '暂无调用';
+    }
+    els.aKpiCost.textContent = formatUsd(rangeCostUsd);
+    if (els.aKpiCostSub) {
+      if (spanDays > 1 && rangeCostUsd > 0) {
+        const dailyAvg = rangeCostUsd / spanDays;
+        els.aKpiCostSub.textContent = `日均 ${dailyAvg >= 1000 ? formatUsdCompactKpi(dailyAvg) : formatUsd(dailyAvg)}`;
+      } else if (totalTurnsNum > 0 && rangeCostUsd > 0) {
+        els.aKpiCostSub.textContent = `均 ${formatUsd(rangeCostUsd / totalTurnsNum)}/轮`;
+      } else {
+        els.aKpiCostSub.textContent = '';
+      }
+    }
+
+    const planRoi = data?.planRoi || null;
+    const showPlanRoi = Boolean(planRoi && planRoi.planMonthlyUsd > 0 && planRoi.thisMonthCostUsd > 0);
+    if (els.aKpiPlanRoiBar) {
+      els.aKpiPlanRoiBar.classList.toggle('hidden', !showPlanRoi);
+      if (showPlanRoi) {
+        const monthCostCompact = planRoi.thisMonthCostUsd >= 1000
+          ? formatUsdCompactKpi(planRoi.thisMonthCostUsd)
+          : formatUsd(planRoi.thisMonthCostUsd);
+        if (els.aKpiPlanRoiText) {
+          els.aKpiPlanRoiText.textContent = planRoi.carpoolEnabled
+            ? `本月已用 ${monthCostCompact} · ${planRoi.planLabel} ${planRoi.carpoolSeats}人拼车 ($${Number(planRoi.seatMonthlyUsd).toFixed(1)}/席)`
+            : `本月已用 ${monthCostCompact} · ${planRoi.planLabel} ($${Math.round(planRoi.planMonthlyUsd)}/月)`;
+        }
+        if (els.aKpiPlanRoiPill) {
+          const effMult = planRoi.carpoolEnabled ? planRoi.seatRoiMultiple : planRoi.roiMultiple;
+          els.aKpiPlanRoiPill.textContent = `${Number(effMult || 0).toFixed(1)}x 回本`;
+        }
+      }
+    }
+    if (planRoi && planRoi.planMonthlyUsd > 0) {
+      const tipRows = [];
+      if (Math.abs(rangeCostUsd - planRoi.thisMonthCostUsd) >= 0.5) {
+        tipRows.push({
+          color: '#3b82f6',
+          label: `当前区间 (${spanDays > 1 ? `${spanDays}天` : '今日'})`,
+          value: formatUsd(rangeCostUsd),
+          sensitive: true,
+        });
+      }
+      tipRows.push(
+        { color: '#8b5cf6', label: '本月 API 折算价值', value: formatUsd(planRoi.thisMonthCostUsd || 0), sensitive: true },
+        { color: '#64748b', label: `${planRoi.planLabel} 官方月费`, value: `${formatUsd(planRoi.planMonthlyUsd)} / 月` },
+        { color: '#10b981', label: '整号月回本', value: `${Number(planRoi.roiMultiple || 0).toFixed(1)}x` }
+      );
+      if (planRoi.carpoolEnabled) {
+        tipRows.push(
+          { color: '#f59e0b', label: `${planRoi.carpoolSeats}人拼车单席月费`, value: `${formatUsd(planRoi.seatMonthlyUsd)} / 月` },
+          { color: '#10b981', label: '单席月回本', value: `${Number(planRoi.seatRoiMultiple || 0).toFixed(1)}x` }
+        );
+      }
+      const roiTip = {
+        key: `planRoi:${planRoi.planTier}:${planRoi.thisMonthCostUsd}:${planRoi.carpoolSeats}:${rangeCostUsd.toFixed(1)}`,
+        title: '本月套餐回本拆解',
+        badge: planRoi.planLabel,
+        rows: tipRows,
+      };
+      if (els.aKpiCostCell) setTip(els.aKpiCostCell, roiTip);
+      if (els.aKpiPlanRoiBar) setTip(els.aKpiPlanRoiBar, roiTip);
+    }
+
+    // P2: Session-level Prompt Cache Miss Streak Diagnostics Card
+    if (els.cacheMissDiagHost) {
+      const diag = data?.cacheMissDiagnostics || roi?.missDiagnostics || null;
+      const totalEp = Number(diag?.totalEpisodes || 0);
+      const ongoing = Number(diag?.ongoingCount || 0);
+      const recovered = Number(diag?.selfRecoveredCount || 0);
+      const wasted = Number(diag?.totalWastedUsd || 0);
+      if (els.cacheMissDiagBadge) {
+        if (totalEp === 0) {
+          els.cacheMissDiagBadge.textContent = '✓ 无连续失命中';
+          els.cacheMissDiagBadge.className = 'cache-miss-pill is-ok tabular';
+        } else {
+          els.cacheMissDiagBadge.textContent = `${totalEp} 次事件 · 浪费 ${formatUsd(wasted)}`;
+          els.cacheMissDiagBadge.className = 'cache-miss-pill is-warn tabular';
+        }
+      }
+      if (els.cacheMissDiagSub) {
+        els.cacheMissDiagSub.textContent = totalEp > 0
+          ? `进行中 ${ongoing} · 已自恢复 ${recovered} · 估算额外冷输入浪费 ${formatUsd(wasted)}`
+          : '连续 2 轮及以上冷输入（热上下文后命中率 <35%）自动追踪';
+      }
+      els.cacheMissDiagHost.textContent = '';
+      const sessions = Array.isArray(diag?.worstSessions) ? diag.worstSessions : [];
+      if (sessions.length === 0) {
+        const ok = document.createElement('div');
+        ok.className = 'cache-miss-empty';
+        ok.textContent = '✅ 当前区间未检测到连续 Prompt Cache 失命中事件，前缀缓存工作健康。';
+        els.cacheMissDiagHost.appendChild(ok);
+      } else {
+        for (const ep of sessions) {
+          const row = document.createElement('div');
+          row.className = 'cache-miss-row';
+          const main = document.createElement('div');
+          main.className = 'cache-miss-main';
+          const title = document.createElement('div');
+          title.className = 'cache-miss-title gp-sensitive';
+          title.textContent = ep.title || ep.conversationId || '未命名会话';
+          const meta = document.createElement('div');
+          meta.className = 'cache-miss-meta tabular';
+          meta.textContent = `${ep.modelDisplay || ep.model} · 连续 ${ep.streakLen} 轮 · 均命中 ${Number(ep.avgHitPct || 0).toFixed(1)}% · 峰值冷输入 ${formatTokens(ep.peakMissInputTokens || 0)}`;
+          main.append(title, meta);
+
+          const right = document.createElement('div');
+          right.className = 'cache-miss-right tabular';
+          const waste = document.createElement('span');
+          waste.className = 'cache-miss-waste gp-sensitive';
+          waste.textContent = `-${formatUsd(ep.wastedUsd || 0)}`;
+          const st = document.createElement('span');
+          st.className = `cache-miss-status${ep.selfRecovered ? ' is-recovered' : ''}`;
+          st.textContent = ep.selfRecovered ? '已自恢复' : '进行中';
+          right.append(waste, st);
+
+          row.append(main, right);
+          els.cacheMissDiagHost.appendChild(row);
+        }
+      }
+    }
     const savedUsd = Number(roi.dollarsSavedUsd ?? kpi.cacheSavedUsd ?? 0);
     const savePct = clampPct(roi.savingsPct ?? 0);
     const hitPct = resolveRoiHitPct(roi, kpi);
@@ -16838,7 +18190,7 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     els.aKpiRoi.textContent = hasRangePrompt ? `${formatPct1(hitPct)}%` : '--';
     if (els.aKpiRoiSub) {
       els.aKpiRoiSub.textContent = hasRangePrompt
-        ? `省 ${formatUsdCompactKpi(savedUsd)} · 省费 ${formatPct1(savePct)}%`
+        ? `省 ${formatUsdCompactKpi(savedUsd)} · ${formatPct1(savePct)}%`
         : '暂无输入缓存';
     }
     setTip(els.aKpiRoiCell || els.aKpiRoi, {
@@ -16854,8 +18206,8 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
       ],
     });
 
-    els.aKpiCalls.textContent = String(Number(kpi.totalTurns || 0));
-    els.aKpiSessions.textContent = String(Number(kpi.sessionCount || 0));
+    els.aKpiCalls.textContent = Number(kpi.totalTurns || 0).toLocaleString('en-US');
+    els.aKpiSessions.textContent = Number(kpi.sessionCount || 0).toLocaleString('en-US');
     const rangeAvgTtft = Number(
       kpi.avgTtftSec ??
       timing.avgTtftSec ??
@@ -17818,14 +19170,15 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
       badge.textContent = parts.join(' · ');
       const b5 = Number(pool.fiveHour?.budgetUsd || 0);
       const b7 = Number(pool.weekly?.budgetUsd || 0);
+      const rawEqWls = Number(pool.carpool?.estimatedRawWeeklyBudgetUsd || 0);
       setTip(badge, {
-        key: `wls:${pool.id}:${b5.toFixed(1)}:${b7.toFixed(1)}:${samples}`,
-        title: 'quota_v3 贝叶斯 WLS 自学习预算',
+        key: `wls:${pool.id}:${b5.toFixed(1)}:${b7.toFixed(1)}:${rawEqWls}:${samples}`,
+        title: '自动学习额度估算',
         badge: pMeta.freshnessLabel || '',
         rows: [
-          ...(b5 > 0 || b7 > 0 ? [{ color: '#10b981', label: '当前有效预算', value: `5h $${Math.round(b5)} · 周 $${Math.round(b7)}`, sensitive: true }] : []),
-          ...(cumDp !== null ? [{ color: '#3b82f6', label: '累计观测降幅', value: `${cumDp.toFixed(1)}%` }] : []),
-          ...(rmse !== null ? [{ color: '#a855f7', label: '拟合残差 RMSE', value: `${rmse.toFixed(2)}%` }] : []),
+          ...(rawEqWls > 0 ? [{ color: '#10b981', label: '本周总容量约', value: `~$${Math.round(rawEqWls)}`, sensitive: true }] : []),
+          ...(cumDp !== null ? [{ color: '#3b82f6', label: '累计校准降幅', value: `${cumDp.toFixed(1)}%` }] : []),
+          ...(rmse !== null ? [{ color: '#a855f7', label: '估算平均误差', value: `±${rmse.toFixed(1)}%` }] : []),
         ],
       });
     } else {
@@ -17890,6 +19243,123 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
 
     const isStale = pool.sourceMode === 'calibrated' && Boolean(pool.fiveHour?.stale || pool.weekly?.stale);
     els.mCalStaleBadge?.classList.toggle('hidden', !isStale);
+    syncCarpoolSettingsUi(data || lastData, { fromAutoRefresh });
+  }
+
+  let carpoolResetConfirmArmed = false;
+  let carpoolResetConfirmTimer = null;
+
+  function syncCarpoolSettingsUi(data, { fromAutoRefresh = false } = {}) {
+    if (!els.carpoolSettingsCard) return;
+    const pools = getKnownPools(data || lastData);
+    const cp = data?.quota?.carpool || pools.find((p) => p?.carpool)?.carpool || { enabled: false, seats: 3, warnThresholdPct: 33.3 };
+    const enabled = Boolean(cp.enabled);
+    const seats = Number(cp.seats) || 3;
+    const warnPct = Number(cp.warnThresholdPct) || Number((100 / seats).toFixed(1));
+
+    if (els.carpoolEnabledToggle && !(fromAutoRefresh && document.activeElement === els.carpoolEnabledToggle)) {
+      els.carpoolEnabledToggle.checked = enabled;
+    }
+    if (els.carpoolStatusBadge) {
+      els.carpoolStatusBadge.textContent = enabled ? `${seats}人 · 上限 ${warnPct}%` : '已关闭';
+      els.carpoolStatusBadge.classList.toggle('is-on', enabled);
+    }
+    if (els.carpoolConfigBody) {
+      els.carpoolConfigBody.classList.toggle('hidden', !enabled);
+    }
+    if (els.carpoolSeatsSeg) {
+      for (const btn of els.carpoolSeatsSeg.querySelectorAll('.cal-tier-btn')) {
+        btn.classList.toggle('active', Number(btn.dataset.seats) === seats);
+      }
+      if (enabled && typeof window.__agyInitLiquidGlassSegments === 'function') {
+        window.__agyInitLiquidGlassSegments(els.carpoolSettingsCard);
+      }
+    }
+    if (els.carpoolWarnPctInput && !(fromAutoRefresh && document.activeElement === els.carpoolWarnPctInput)) {
+      els.carpoolWarnPctInput.value = String(warnPct);
+    }
+
+    if (els.carpoolPoolsMiniHost && enabled) {
+      if (fromAutoRefresh && document.activeElement && els.carpoolPoolsMiniHost.contains(document.activeElement)) {
+        return;
+      }
+      els.carpoolPoolsMiniHost.textContent = '';
+      for (const p of pools) {
+        const pc = p?.carpool;
+        if (!pc) continue;
+        const box = document.createElement('div');
+        box.className = 'carpool-mini-box';
+
+        const top = document.createElement('div');
+        top.className = 'carpool-mini-top';
+        const nm = document.createElement('strong');
+        nm.textContent = (p.id === 'claudeGpt' || p.id === 'claude_gpt') ? 'Claude+GPT' : 'Gemini';
+        const pct = document.createElement('span');
+        pct.className = `tabular${pc.alertLevel === 'danger' ? ' text-danger' : pc.alertLevel === 'warn' ? ' text-warn' : ''}`;
+        const matePart = pc.teammatesSharePct != null ? ` · 车友 ~${pc.teammatesSharePct}%` : '';
+        pct.textContent = `本机 ${pc.localSharePct}%${matePart}`;
+        top.append(nm, pct);
+
+        const sub = document.createElement('div');
+        sub.className = 'carpool-mini-sub tabular gp-sensitive';
+        const rawEqMini = Number(pc.estimatedRawWeeklyBudgetUsd || 0);
+        sub.textContent = rawEqMini > 0
+          ? `本周期约 ${formatUsd(pc.localCycleRawCostUsd || 0)} / ~${formatUsd(rawEqMini)}`
+          : `本周期约 ${formatUsd(pc.localCycleRawCostUsd || 0)}`;
+
+        const calRow = document.createElement('div');
+        calRow.className = 'carpool-mini-cal';
+        const inp = document.createElement('input');
+        inp.type = 'number';
+        inp.className = 'cal-input carpool-mini-input tabular';
+        inp.min = '0.5';
+        inp.max = '100';
+        inp.step = '0.1';
+        inp.placeholder = '已知本机占比%';
+        inp.setAttribute('aria-label', `${nm.textContent} 已知本机占比百分比`);
+
+        const applyBtn = document.createElement('button');
+        applyBtn.type = 'button';
+        applyBtn.className = 'btn-xs';
+        applyBtn.textContent = '反算锁定';
+        applyBtn.addEventListener('click', async () => {
+          const val = Number(inp.value);
+          if (!Number.isFinite(val) || val <= 0 || val > 100) {
+            showToast('请输入 0.5 ~ 100 之间的本机占比 %');
+            return;
+          }
+          applyBtn.disabled = true;
+          const ok = await submitCalibration(
+            { carpool: { calibrateLocalShare: { poolId: p.id, targetLocalPct: val } } },
+            els.carpoolSaveStatus,
+            `已按 ${val}% 反算锁定 ${nm.textContent} 周预算 ✓`
+          );
+          if (ok) inp.value = '';
+          applyBtn.disabled = false;
+        });
+
+        calRow.append(inp, applyBtn);
+        if (pc.budgetSource === 'manual') {
+          const unlockBtn = document.createElement('button');
+          unlockBtn.type = 'button';
+          unlockBtn.className = 'btn-xs';
+          unlockBtn.textContent = '解锁';
+          unlockBtn.addEventListener('click', async () => {
+            unlockBtn.disabled = true;
+            await submitCalibration(
+              { carpool: { unlockBudgetPoolId: p.id } },
+              els.carpoolSaveStatus,
+              `已恢复 ${nm.textContent} 抗污染自学习 ✓`
+            );
+            unlockBtn.disabled = false;
+          });
+          calRow.appendChild(unlockBtn);
+        }
+
+        box.append(top, sub, calRow);
+        els.carpoolPoolsMiniHost.appendChild(box);
+      }
+    }
   }
 
   async function submitCalibration(payload, statusEl, successMsg = '已应用校准 ✓') {
@@ -18001,10 +19471,11 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     summary.innerHTML = `<strong>${formatBytesMB(totalBytes)}</strong><span class="dsh-card-sub">${Number(stats.dirCount || 0)} 个会话目录</span>`;
     host.appendChild(summary);
 
+    const fmLabel = hostPlatformState.fileManagerLabel;
     if (stats.overThreshold || totalMB > 500) {
       const hint = document.createElement('div');
       hint.className = 'brain-hint-banner';
-      hint.textContent = `提示：Brain 占用已超 ${stats.thresholdMB || 500} MB，可通过下方「在 Finder 中显示」按需手动归档或清理。`;
+      hint.textContent = `提示：Brain 占用已超 ${stats.thresholdMB || 500} MB，可通过下方「在${fmLabel}中显示」按需手动归档或清理。`;
       host.appendChild(hint);
     }
 
@@ -18061,11 +19532,12 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
         sz.textContent = formatBytesMB(sessBytes);
         info.append(title, sz);
 
-        const revealPath = s.path || (stats.brainDir && s.id ? `${stats.brainDir}/${s.id}` : '');
+        const brainSep = String(stats.brainDir || '').includes('\\') ? '\\' : '/';
+        const revealPath = s.path || (stats.brainDir && s.id ? `${stats.brainDir}${brainSep}${s.id}` : '');
         const revealBtn = document.createElement('button');
         revealBtn.type = 'button';
         revealBtn.className = 'btn-xs';
-        revealBtn.textContent = '在 Finder 中显示';
+        revealBtn.textContent = `在${fmLabel}中显示`;
         revealBtn.disabled = !revealPath;
         revealBtn.addEventListener('click', async () => {
           if (!revealPath) return;
@@ -18078,10 +19550,10 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
             });
             const out = await res.json().catch(() => ({}));
             if (!res.ok || out?.ok === false) {
-              showToast(out?.error || '无法打开 Finder（沙盒或路径受限）', { isError: true });
+              showToast(out?.error || `无法打开${fmLabel}（沙盒或路径受限）`, { isError: true });
             }
           } catch {
-            showToast('无法调用 Finder 打开路径', { isError: true });
+            showToast(`无法调用${fmLabel}打开路径`, { isError: true });
           } finally {
             setTimeout(() => { revealBtn.disabled = false; }, 500);
           }
@@ -18125,15 +19597,24 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
   function renderDoctorCard(doc) {
     const host = els.doctorHost;
     if (!host || !doc) return;
+    syncPlatformFromServer(doc);
     host.textContent = '';
 
     const sq = doc.sqlite || {};
+    const platformName = doc.platform === 'win32'
+      ? 'Windows'
+      : (doc.platform === 'darwin' ? 'macOS' : (doc.platform || (hostPlatformState.isWindows ? 'Windows' : 'macOS')));
     const rows = [
-      ['版本', `v${doc.version || '3.4.0'}`],
+      ['版本', `v${doc.version || '3.5.0'} (${platformName})`],
       ['价格表版本', doc.pricingVersion || '--'],
       ['SQLite 只读状态', `正常 ${sq.openedNormal ?? 0} · 回退 ${sq.openedImmutableFallback ?? 0} · 失败 ${sq.failedDbs ?? 0}`],
       ['额度锚点状态', doc.quotaStale ? '已过期 (>12h)' : '正常'],
-      ['本地会话 / 轮次', `${doc.totalConversations ?? 0} 会话 · ${doc.totalTurns ?? 0} 轮`],
+      [
+        '本地会话 / 轮次',
+        doc.archivedConversations > 0
+          ? `${doc.totalConversations ?? 0} 会话 (含 ${doc.archivedConversations} 已归档) · ${doc.totalTurns ?? 0} 轮`
+          : `${doc.totalConversations ?? 0} 会话 · ${doc.totalTurns ?? 0} 轮`,
+      ],
       ['缓存基准日', doc.midnightCacheDate || sq.cacheDate || '--'],
       ['Antigravity 目录', doc.antigravityDir || '--', true],
       ['配置目录', doc.configDir || '--', true],
@@ -18504,7 +19985,7 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     const kpi = data?.kpi || {};
     const roi = data?.cacheRoi || {};
     const lines = [
-      `# GemiPulse v3.4.0 用量简报 (${data?.dateRange?.start || formatLocalYmd()} ~ ${data?.dateRange?.end || formatLocalYmd()})`,
+      `# GemiPulse v3.5.0 用量简报 (${data?.dateRange?.start || formatLocalYmd()} ~ ${data?.dateRange?.end || formatLocalYmd()})`,
       '',
       `- **总 Token**: ${formatTokens(kpi.totalTokens || 0)}`,
       `- **参考费用**: ${formatUsd(kpi.estimatedCostUsd || 0)}`,
@@ -18661,8 +20142,64 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
   // =========================================================
   // SSE / POLLING LIVE UPDATES
   // =========================================================
+  function startSidecarFocusListener() {
+    if (
+      !isSidecarHost ||
+      !isEmbeddedFrame ||
+      isStandaloneModalPopup ||
+      typeof window.sidecar?.ui?.toggleConversation !== 'function'
+    ) {
+      return;
+    }
+    let stopped = false;
+    let lastSeq = 0;
+    let lastHandledSeq = 0;
+    let lastHandledAt = 0;
+    window.addEventListener('beforeunload', () => {
+      stopped = true;
+    });
+    (async function pollLoop() {
+      while (!stopped) {
+        try {
+          const res = await apiFetch(`/api/focus-conversation/wait?after=${encodeURIComponent(String(lastSeq))}`, {
+            method: 'GET',
+            cache: 'no-store',
+            headers: { 'X-Sidecar-Background-Poll': '1' },
+          });
+          if (!res.ok) {
+            await new Promise((r) => setTimeout(r, 1500));
+            continue;
+          }
+          const data = await res.json();
+          if (data?.shutdown) {
+            await new Promise((r) => setTimeout(r, 1500));
+            continue;
+          }
+          const seq = Number(data?.seq) || 0;
+          if (seq > lastSeq || seq < lastSeq) {
+            lastSeq = seq;
+          }
+          const convId = typeof data?.conversationId === 'string' ? data.conversationId.trim() : '';
+          if (convId && seq > 0 && !(seq === lastHandledSeq && Date.now() - lastHandledAt < 400)) {
+            lastHandledSeq = seq;
+            lastHandledAt = Date.now();
+            try {
+              window.sidecar.ui.toggleConversation(convId);
+            } catch {
+              // ignore host UI error
+            }
+          }
+        } catch {
+          if (stopped) break;
+          await new Promise((r) => setTimeout(r, 1500));
+        }
+      }
+    })();
+  }
+
   function connectEvents() {
     if (isSidecarHost) {
+      startSidecarFocusListener();
       setInterval(() => {
         if (document.hidden || uiState.activeTab === 'settings') return;
         const el = document.activeElement;
@@ -19035,11 +20572,13 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
         return;
       }
       els.pasteUsageInput?.focus();
-      if (els.pasteCalStatus) els.pasteCalStatus.textContent = '剪贴板为空，请按 ⌘V 直接粘贴到输入框';
+      const pasteKey = `${hostPlatformState.shortcutMod}V`;
+      if (els.pasteCalStatus) els.pasteCalStatus.textContent = `剪贴板为空，请按 ${pasteKey} 直接粘贴到输入框`;
     } catch {
       els.pasteUsageInput?.focus();
-      if (els.pasteCalStatus) els.pasteCalStatus.textContent = '剪贴板权限受限，请按 ⌘V 手动粘贴';
-      showToast('请直接按 ⌘V 粘贴到输入框');
+      const pasteKey = `${hostPlatformState.shortcutMod}V`;
+      if (els.pasteCalStatus) els.pasteCalStatus.textContent = `剪贴板权限受限，请按 ${pasteKey} 手动粘贴`;
+      showToast(`请直接按 ${pasteKey} 粘贴到输入框`);
     }
   });
 
@@ -19060,6 +20599,78 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
     } else {
       els.pasteApplyBtn.disabled = false;
     }
+  });
+
+  // Carpool mode controls (Tab 1 copy button + Tab 4.2 carpool config card)
+  els.copyCarpoolReportBtn?.addEventListener('click', () => copyCarpoolReport());
+  els.carpoolCopyReportBtn?.addEventListener('click', () => copyCarpoolReport(els.carpoolSaveStatus));
+
+  els.carpoolEnabledToggle?.addEventListener('change', async () => {
+    const enabled = Boolean(els.carpoolEnabledToggle.checked);
+    await submitCalibration(
+      { carpool: { enabled } },
+      els.carpoolSaveStatus,
+      enabled ? '已开启拼车周占比模式 ✓' : '已关闭拼车模式 ✓'
+    );
+  });
+
+  if (els.carpoolSeatsSeg) {
+    for (const btn of els.carpoolSeatsSeg.querySelectorAll('.cal-tier-btn')) {
+      btn.addEventListener('click', async () => {
+        const seats = Number.parseInt(btn.dataset.seats || '3', 10);
+        if (!Number.isFinite(seats) || seats < 2 || seats > 10) return;
+        const defaultWarn = Number((100 / seats).toFixed(1));
+        if (els.carpoolWarnPctInput) els.carpoolWarnPctInput.value = String(defaultWarn);
+        await submitCalibration(
+          { carpool: { enabled: true, seats, warnThresholdPct: defaultWarn } },
+          els.carpoolSaveStatus,
+          `已切换为 ${seats}人拼车（个人上限 ${defaultWarn}%）✓`
+        );
+      });
+    }
+  }
+
+  els.carpoolSaveBtn?.addEventListener('click', async () => {
+    const warnVal = Number(els.carpoolWarnPctInput?.value);
+    if (!Number.isFinite(warnVal) || warnVal < 1 || warnVal > 100) {
+      if (els.carpoolSaveStatus) {
+        els.carpoolSaveStatus.classList.add('error');
+        els.carpoolSaveStatus.textContent = '个人周上限需在 1 ~ 100 之间';
+      }
+      return;
+    }
+    const activeSeatBtn = els.carpoolSeatsSeg?.querySelector('.cal-tier-btn.active');
+    const seats = Number.parseInt(activeSeatBtn?.dataset?.seats || '3', 10) || 3;
+    els.carpoolSaveBtn.disabled = true;
+    await submitCalibration(
+      { carpool: { enabled: Boolean(els.carpoolEnabledToggle?.checked ?? true), seats, warnThresholdPct: Number(warnVal.toFixed(1)) } },
+      els.carpoolSaveStatus,
+      `已保存拼车上限 ${Number(warnVal.toFixed(1))}% ✓`
+    );
+    els.carpoolSaveBtn.disabled = false;
+  });
+
+  els.carpoolResetCycleBtn?.addEventListener('click', async () => {
+    if (!carpoolResetConfirmArmed) {
+      carpoolResetConfirmArmed = true;
+      els.carpoolResetCycleBtn.textContent = '确认重置本周期?';
+      clearTimeout(carpoolResetConfirmTimer);
+      carpoolResetConfirmTimer = setTimeout(() => {
+        carpoolResetConfirmArmed = false;
+        if (els.carpoolResetCycleBtn) els.carpoolResetCycleBtn.textContent = '↻ 重置本周期';
+      }, 3500);
+      return;
+    }
+    clearTimeout(carpoolResetConfirmTimer);
+    carpoolResetConfirmArmed = false;
+    els.carpoolResetCycleBtn.textContent = '↻ 重置本周期';
+    els.carpoolResetCycleBtn.disabled = true;
+    await submitCalibration(
+      { carpool: { resetCycle: true } },
+      els.carpoolSaveStatus,
+      '已归档并重置本周期计数 ✓'
+    );
+    els.carpoolResetCycleBtn.disabled = false;
   });
 
   // Manual calibration form (PRESERVING dataset.origResetAt fix from v3.2.4!)
@@ -19182,9 +20793,12 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
 
   // Keyboard shortcuts (Shadow-DOM-safe isEditableKeyTarget)
   document.addEventListener('keydown', (ev) => {
-    const isCmdW = ev.metaKey && !ev.ctrlKey && !ev.altKey && !ev.shiftKey
+    const modPressed = hostPlatformState.isMac
+      ? (ev.metaKey && !ev.ctrlKey)
+      : (ev.ctrlKey && !ev.metaKey);
+    const isCloseShortcut = modPressed && !ev.altKey && !ev.shiftKey
       && (ev.key === 'w' || ev.key === 'W' || ev.code === 'KeyW');
-    if (isCmdW) {
+    if (isCloseShortcut) {
       if (uiState.sessionDrillId || isStandaloneModalPopup) {
         ev.preventDefault();
         ev.stopPropagation();
@@ -19241,7 +20855,7 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
       uiState.settingsSub = 'studio';
       renderTabVisibility();
       ensureStudioMounted();
-      if (!lastData) loadAnalytics();
+      if (!lastData) loadAnalytics({ force: true });
       return;
     }
     if (view === 'session' && eff) {
@@ -19254,20 +20868,187 @@ html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; over
       uiState.activeTab = 'steps';
       uiState.stepsSub = 'list';
       renderTabVisibility();
-      loadAnalytics();
+      loadAnalytics({ force: true });
       return;
     }
     uiState.sessionDrillId = '';
-    if (eff === 'models' || eff === 'analytics') uiState.activeTab = 'analytics';
-    else if (eff === 'steps') uiState.activeTab = 'steps';
+    if (view === 'analytics' || eff === 'models' || eff === 'analytics' || eff === 'insights') uiState.activeTab = 'analytics';
+    else if (view === 'steps' || eff === 'steps') uiState.activeTab = 'steps';
     else if (eff === 'calibration') { uiState.activeTab = 'settings'; uiState.settingsSub = 'calibration'; }
+    else if (eff === 'appearance') { uiState.activeTab = 'settings'; uiState.settingsSub = 'appearance'; ensureDiagnosticsLoaded(); }
     else uiState.activeTab = 'live';
     renderTabVisibility();
-    loadAnalytics();
+    loadAnalytics({ force: true });
   };
+
+  // =========================================================
+  // APPLE LIQUID GLASS SLIDING LENS (ZERO IDLE CPU / ZERO WEBGL)
+  // =========================================================
+  const LG_SEG_SELECTOR = '.main-tab-nav, .mini-seg, .seg-mini, .theme-switcher, .cal-tier-seg';
+  const lgTracked = new Map();
+  let lgResizeObserver = null;
+  let lgFontsBound = false;
+
+  function pruneDisconnectedLiquidGlassSegments() {
+    for (const [container, st] of lgTracked.entries()) {
+      if (!container.isConnected) {
+        if (st.rafId && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(st.rafId);
+        st.mo?.disconnect();
+        lgResizeObserver?.unobserve(container);
+        lgTracked.delete(container);
+      }
+    }
+  }
+
+  function syncLiquidGlassContainer(container, instant = false) {
+    const st = lgTracked.get(container);
+    if (!st || !container.isConnected) return;
+    try {
+      if (!st.lens.isConnected) {
+        container.appendChild(st.lens);
+      }
+      const activeBtn = container.querySelector(':scope > button.active');
+      if (!activeBtn || container.offsetWidth <= 0 || activeBtn.offsetWidth <= 0) {
+        st.wasHidden = true;
+        st.lastKey = '';
+        if (st.lens.classList.contains('is-ready')) {
+          st.lens.classList.remove('is-ready');
+        }
+        return;
+      }
+      const x = activeBtn.offsetLeft;
+      const y = activeBtn.offsetTop;
+      const w = activeBtn.offsetWidth;
+      const h = activeBtn.offsetHeight;
+      const key = `${x},${y},${w},${h}`;
+      const shouldInstant = instant || st.wasHidden || !st.initialized;
+      if (key === st.lastKey && st.initialized && !st.wasHidden && st.lens.classList.contains('is-ready')) {
+        return;
+      }
+      if (shouldInstant) {
+        if (!st.lens.classList.contains('is-instant')) st.lens.classList.add('is-instant');
+      } else if (st.lens.classList.contains('is-instant')) {
+        st.lens.classList.remove('is-instant');
+      }
+      st.lens.style.width = `${w}px`;
+      st.lens.style.height = `${h}px`;
+      st.lens.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+      if (!st.lens.classList.contains('is-ready')) {
+        st.lens.classList.add('is-ready');
+      }
+      if (shouldInstant) {
+        // Force style commit once so subsequent active switches animate smoothly
+        void st.lens.offsetWidth;
+        if (st.lens.classList.contains('is-instant')) st.lens.classList.remove('is-instant');
+      }
+      st.lastKey = key;
+      st.initialized = true;
+      st.wasHidden = false;
+    } finally {
+      st.mo?.takeRecords();
+    }
+  }
+
+  function scheduleLiquidGlassSync(container, instant = false) {
+    const st = lgTracked.get(container);
+    if (!st) return;
+    if (instant) st.pendingInstant = true;
+    if (st.rafId) return;
+    const run = () => {
+      st.rafId = 0;
+      const useInstant = st.pendingInstant;
+      st.pendingInstant = false;
+      syncLiquidGlassContainer(container, useInstant);
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      st.rafId = requestAnimationFrame(run);
+    } else {
+      st.rafId = setTimeout(run, 0);
+    }
+  }
+
+  function initLiquidGlassSegments(root = document) {
+    pruneDisconnectedLiquidGlassSegments();
+    const scope = root && typeof root.querySelectorAll === 'function' ? root : document;
+    const containers = Array.from(scope.querySelectorAll(LG_SEG_SELECTOR));
+    if (containers.length === 0) return;
+
+    if (!lgResizeObserver && typeof ResizeObserver === 'function') {
+      lgResizeObserver = new ResizeObserver((entries) => {
+        for (const entry of entries) {
+          scheduleLiquidGlassSync(entry.target, true);
+        }
+      });
+    }
+
+    for (const container of containers) {
+      if (lgTracked.has(container)) {
+        scheduleLiquidGlassSync(container, true);
+        continue;
+      }
+      const lens = document.createElement('span');
+      lens.className = 'lg-lens';
+      lens.setAttribute('aria-hidden', 'true');
+      container.classList.add('has-lg-lens');
+      container.appendChild(lens);
+
+      const st = {
+        lens,
+        initialized: false,
+        wasHidden: true,
+        lastKey: '',
+        rafId: 0,
+        pendingInstant: false,
+        mo: null,
+      };
+      lgTracked.set(container, st);
+      lgResizeObserver?.observe(container);
+
+      const mo = new MutationObserver((records) => {
+        let relevant = false;
+        for (const r of records) {
+          if (r.type === 'attributes') {
+            if (r.target !== lens && r.target.nodeName === 'BUTTON') {
+              relevant = true;
+              break;
+            }
+          } else if (r.type === 'childList') {
+            for (const n of r.addedNodes) {
+              if (n !== lens) { relevant = true; break; }
+            }
+            if (!relevant) {
+              for (const n of r.removedNodes) {
+                if (n !== lens) { relevant = true; break; }
+              }
+            }
+            if (relevant) break;
+          }
+        }
+        if (relevant) scheduleLiquidGlassSync(container, false);
+      });
+      st.mo = mo;
+      mo.observe(container, {
+        attributes: true,
+        attributeFilter: ['class'],
+        childList: true,
+        subtree: true,
+      });
+
+      syncLiquidGlassContainer(container, true);
+    }
+
+    if (!lgFontsBound && document.fonts && typeof document.fonts.ready?.then === 'function') {
+      lgFontsBound = true;
+      document.fonts.ready.then(() => {
+        for (const container of lgTracked.keys()) scheduleLiquidGlassSync(container, true);
+      });
+    }
+  }
+  window.__agyInitLiquidGlassSegments = initLiquidGlassSegments;
 
   // Boot
   setupHeaderDrag();
+  initLiquidGlassSegments();
   renderTabVisibility();
   if (uiState.activeTab === 'settings' && uiState.settingsSub === 'studio') ensureStudioMounted();
   syncSettingsFromServer();

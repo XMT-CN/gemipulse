@@ -2,9 +2,23 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
-import { DatabaseSync } from "node:sqlite";
+import { fileURLToPath } from "node:url";
 import { computeAchievements } from "./achievements.mjs";
 import { DEFAULT_CONFIG_DIR, ensureMigratedConfigDir } from "./config-dir.mjs";
+import {
+  isPathInsideDir,
+  isSameResolvedPath,
+  normalizePathKey,
+  openReadOnlySqlite,
+  writeFileAtomicSync,
+} from "./platform.mjs";
+import {
+  clearHistoryStoreMemoryCache,
+  computeConversationSourceSig,
+  loadArchivedConversationsForSnapshot,
+  seedHistoryFromParseCache,
+  upsertTelemetryHistoryBatch,
+} from "./history-store.mjs";
 import { getCachedWeatherState } from "./weather.mjs";
 import {
   clearConvDbCache,
@@ -39,17 +53,23 @@ import { loadPetSettings, savePetSettings } from "./pet-store.mjs";
 import {
   PRICING_DISCLAIMER,
   PRICING_VERSION,
+  computeMonthlyPlanRoi,
   estimateCallCost,
   estimateCallCostBundle,
+  loadDisplayPricingTable,
   loadPricingTable,
+  maybeRefreshDynamicPricingAsync,
 } from "./pricing.mjs";
 import {
   QUOTA_COST_BASIS,
   STALE_CALIBRATION_MS,
   computeQuotaPools,
   evaluatePoolAlert,
+  evaluateQuotaDropAnomaly,
   loadQuotaConfig,
   normalizePlanTier,
+  tryApplyMgyPassiveCalibration,
+  tryApplyPassiveClaude5hAnchor,
   tryApplyPassiveGemini5hAnchor,
 } from "./quota.mjs";
 
@@ -64,18 +84,21 @@ export {
 
 const MAX_TRANSCRIPT_CACHE_SIZE = 4096;
 const MAX_SNAPSHOT_MEMO_ENTRIES = 64;
-const DISK_PARSE_CACHE_VERSION = 4;
-const DISK_PARSE_CACHE_FILENAME = "telemetry_parse_cache_v4.json.gz";
+const DISK_PARSE_CACHE_VERSION = 6;
+const DISK_PARSE_CACHE_FILENAME = "telemetry_parse_cache_v6.json.gz";
 const transcriptCache = new Map();
 const diskHydratedTranscripts = new Map();
 const diskHydratedKeys = new Set();
 const diskLastFlushedRev = new Map();
 const diskFlushTimers = new Map();
+const historyFlushTimers = new Map();
+const pendingHistoryBatches = new Map();
 const summariesDbCache = new Map();
 const snapshotMemoCache = new Map();
 const dateFormatterCache = new Map();
 const timeFormatterCache = new Map();
 const poolAlertStateMap = new Map();
+const poolAnomalyStateMap = new Map();
 const LOCAL_TIME_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Shanghai";
 let transcriptCacheRevision = 1;
 let summariesCacheRevision = 1;
@@ -83,6 +106,7 @@ let snapshotSeq = 1;
 
 export function resetAlertState() {
   poolAlertStateMap.clear();
+  poolAnomalyStateMap.clear();
 }
 
 export function normalizeClientSource(rawSource) {
@@ -352,15 +376,13 @@ export function resolveDateRange(range = "today", options = {}) {
  */
 function isTempConfigDir(dirPath) {
   if (typeof dirPath !== "string" || !dirPath) return true;
-  const resolved = path.resolve(dirPath);
-  const tmpDir = path.resolve(os.tmpdir());
-  return resolved === tmpDir || resolved.startsWith(tmpDir + path.sep);
+  return isPathInsideDir(dirPath, os.tmpdir(), { strict: false });
 }
 
 function hydrateDiskParseCacheOnce(configDir, antigravityDir) {
   if (process.env.GEMIPULSE_DISABLE_DISK_CACHE === "1") return false;
   if (!configDir || !antigravityDir) return false;
-  const key = `${path.resolve(configDir)}|${path.resolve(antigravityDir)}`;
+  const key = `${normalizePathKey(configDir)}|${normalizePathKey(antigravityDir)}`;
   if (diskHydratedKeys.has(key)) return false;
   diskHydratedKeys.add(key);
 
@@ -373,7 +395,7 @@ function hydrateDiskParseCacheOnce(configDir, antigravityDir) {
     if (
       !parsed ||
       parsed.version !== DISK_PARSE_CACHE_VERSION ||
-      path.resolve(String(parsed.antigravityDir || "")) !== path.resolve(antigravityDir)
+      !isSameResolvedPath(String(parsed.antigravityDir || ""), antigravityDir)
     ) {
       return false;
     }
@@ -412,11 +434,10 @@ export function flushTelemetryParseCache(configDir = DEFAULT_CONFIG_DIR, antigra
   if (!configDir || !antigravityDir) return false;
   try {
     fs.mkdirSync(configDir, { recursive: true });
-    const brainPrefix = path.resolve(path.join(antigravityDir, "brain")) + path.sep;
+    const brainRoot = path.join(antigravityDir, "brain");
     const transcripts = {};
     for (const [filePath, rec] of transcriptCache.entries()) {
-      const resolved = path.resolve(filePath);
-      if (!resolved.startsWith(brainPrefix)) continue;
+      if (!isPathInsideDir(filePath, brainRoot, { strict: true })) continue;
       if (!rec || !rec.data) continue;
       transcripts[filePath] = {
         mtimeMs: rec.mtimeMs,
@@ -438,13 +459,13 @@ export function flushTelemetryParseCache(configDir = DEFAULT_CONFIG_DIR, antigra
     };
     const gz = zlib.gzipSync(Buffer.from(JSON.stringify(payload), "utf8"), { level: 1 });
     const targetPath = path.join(configDir, DISK_PARSE_CACHE_FILENAME);
-    const tmpPath = `${targetPath}.tmp.${process.pid}.${Date.now()}`;
-    fs.writeFileSync(tmpPath, gz);
-    fs.renameSync(tmpPath, targetPath);
+    writeFileAtomicSync(targetPath, gz);
     for (const staleName of [
       "telemetry_parse_cache_v1.json.gz",
       "telemetry_parse_cache_v2.json.gz",
       "telemetry_parse_cache_v3.json.gz",
+      "telemetry_parse_cache_v4.json.gz",
+      "telemetry_parse_cache_v5.json.gz",
     ]) {
       try {
         fs.unlinkSync(path.join(configDir, staleName));
@@ -452,7 +473,7 @@ export function flushTelemetryParseCache(configDir = DEFAULT_CONFIG_DIR, antigra
         // ignore ENOENT / unlink errors for legacy v1/v2/v3 cache
       }
     }
-    const revKey = `${path.resolve(configDir)}|${path.resolve(antigravityDir)}`;
+    const revKey = `${normalizePathKey(configDir)}|${normalizePathKey(antigravityDir)}`;
     diskLastFlushedRev.set(revKey, `${getConvDbRevision()}:${transcriptCacheRevision}`);
     return true;
   } catch {
@@ -463,7 +484,7 @@ export function flushTelemetryParseCache(configDir = DEFAULT_CONFIG_DIR, antigra
 function scheduleDiskParseCacheFlush(configDir, antigravityDir) {
   if (process.env.GEMIPULSE_DISABLE_DISK_CACHE === "1") return;
   if (!configDir || !antigravityDir || isTempConfigDir(configDir)) return;
-  const revKey = `${path.resolve(configDir)}|${path.resolve(antigravityDir)}`;
+  const revKey = `${normalizePathKey(configDir)}|${normalizePathKey(antigravityDir)}`;
   const curRev = `${getConvDbRevision()}:${transcriptCacheRevision}`;
   if (diskLastFlushedRev.get(revKey) === curRev) return;
   if (diskFlushTimers.has(revKey)) return;
@@ -475,6 +496,76 @@ function scheduleDiskParseCacheFlush(configDir, antigravityDir) {
   diskFlushTimers.set(revKey, timer);
 }
 
+function scheduleTelemetryHistoryFlush(configDir, antigravityDir, dirtyRecords) {
+  if (!configDir || !antigravityDir || !Array.isArray(dirtyRecords) || dirtyRecords.length === 0) {
+    return;
+  }
+  const resolvedConfigDir = path.resolve(configDir);
+  const resolvedAntigravityDir = path.resolve(antigravityDir);
+  const key = `${resolvedConfigDir}|${resolvedAntigravityDir}`;
+  let pending = pendingHistoryBatches.get(key);
+  if (!pending) {
+    pending = {
+      configDir: resolvedConfigDir,
+      antigravityDir: resolvedAntigravityDir,
+      recordsById: new Map(),
+    };
+    pendingHistoryBatches.set(key, pending);
+  }
+  for (const rec of dirtyRecords) {
+    if (rec?.conversationId) {
+      pending.recordsById.set(rec.conversationId, rec);
+    }
+  }
+  if (historyFlushTimers.has(key)) return;
+  const timer = setTimeout(() => {
+    historyFlushTimers.delete(key);
+    const batch = pendingHistoryBatches.get(key);
+    if (!batch) return;
+    pendingHistoryBatches.delete(key);
+    const records = [...batch.recordsById.values()];
+    if (records.length > 0) {
+      upsertTelemetryHistoryBatch(batch.configDir, batch.antigravityDir, records);
+    }
+  }, 600);
+  timer.unref?.();
+  historyFlushTimers.set(key, timer);
+}
+
+function flushPendingTelemetryHistory() {
+  for (const timer of historyFlushTimers.values()) clearTimeout(timer);
+  historyFlushTimers.clear();
+  const batches = [...pendingHistoryBatches.values()];
+  pendingHistoryBatches.clear();
+  let totalWritten = 0;
+  for (const batch of batches) {
+    const records = [...batch.recordsById.values()];
+    if (records.length > 0) {
+      const res = upsertTelemetryHistoryBatch(batch.configDir, batch.antigravityDir, records);
+      totalWritten += res.written || 0;
+    }
+  }
+  return totalWritten;
+}
+
+export function flushTelemetryHistory(
+  configDir = DEFAULT_CONFIG_DIR,
+  antigravityDir = DEFAULT_ANTIGRAVITY_DIR
+) {
+  const key = `${path.resolve(configDir)}|${path.resolve(antigravityDir)}`;
+  const timer = historyFlushTimers.get(key);
+  if (timer) {
+    clearTimeout(timer);
+    historyFlushTimers.delete(key);
+  }
+  const batch = pendingHistoryBatches.get(key);
+  if (!batch) return 0;
+  pendingHistoryBatches.delete(key);
+  const records = [...batch.recordsById.values()];
+  if (records.length === 0) return 0;
+  return upsertTelemetryHistoryBatch(batch.configDir, batch.antigravityDir, records).written || 0;
+}
+
 export function clearTelemetryCache() {
   transcriptCache.clear();
   diskHydratedTranscripts.clear();
@@ -482,17 +573,23 @@ export function clearTelemetryCache() {
   diskLastFlushedRev.clear();
   for (const timer of diskFlushTimers.values()) clearTimeout(timer);
   diskFlushTimers.clear();
+  for (const timer of historyFlushTimers.values()) clearTimeout(timer);
+  historyFlushTimers.clear();
+  pendingHistoryBatches.clear();
   summariesDbCache.clear();
   snapshotMemoCache.clear();
   transcriptCacheRevision += 1;
   summariesCacheRevision += 1;
   clearConvDbCache();
+  clearHistoryStoreMemoryCache();
 }
 
 /**
  * Fast incremental refresh: prune deleted files while preserving unchanged (size, mtimeMs) cache entries.
  */
 export function refreshTelemetryCache() {
+  flushPendingTelemetryHistory();
+
   let deletedTranscript = false;
   for (const filePath of [...transcriptCache.keys()]) {
     if (!statSafe(filePath)) {
@@ -537,13 +634,27 @@ function parseWorkspaceLabel(rawWorkspaceUris) {
     if (!Array.isArray(arr) || arr.length === 0) return "default-workspace";
     const first = String(arr[0] || "").trim();
     if (!first) return "default-workspace";
-    let clean = first.replace(/^file:\/\//i, "");
-    try {
-      clean = decodeURIComponent(clean);
-    } catch {
-      // keep raw path
+    let clean = first;
+    if (/^file:\/\//i.test(clean)) {
+      try {
+        clean = fileURLToPath(clean);
+      } catch {
+        clean = clean.replace(/^file:\/\//i, "");
+        try {
+          clean = decodeURIComponent(clean);
+        } catch {
+          // keep raw path
+        }
+      }
+    } else {
+      try {
+        clean = decodeURIComponent(clean);
+      } catch {
+        // keep raw path
+      }
     }
-    clean = clean.replace(/\/+$/, "");
+    clean = clean.replace(/\\/g, "/").replace(/^\/+([A-Za-z]:\/)/, "$1").replace(/\/+$/, "");
+    if (/^[A-Za-z]:$/.test(clean)) return clean;
     const base = path.posix.basename(clean);
     return base || "default-workspace";
   } catch {
@@ -649,7 +760,7 @@ export function readConversationSummaries(dbPath) {
 
   let db;
   try {
-    db = new DatabaseSync(dbPath, { readOnly: true });
+    ({ db } = openReadOnlySqlite(dbPath, { busyTimeoutMs: 3000 }));
     const data = querySummariesFromConnection(db);
     summariesDbCache.set(dbPath, { sig, data });
     summariesCacheRevision += 1;
@@ -699,13 +810,23 @@ const SHELL_NOISE = new Set([
   "{", "}", "(", ")", "[", "]", "[[", "]]", ":", ".",
 ]);
 
+function tokenizeShellSegment(seg) {
+  const tokens = [];
+  const re = /"([^"]+)"|'([^']+)'|(\S+)/g;
+  let m;
+  while ((m = re.exec(seg)) !== null) {
+    tokens.push(m[1] ?? m[2] ?? m[3]);
+  }
+  return tokens;
+}
+
 function extractCommandNamesFromLine(rawCmdLine) {
-  const clean = stripOuterQuotes(rawCmdLine);
+  const clean = typeof rawCmdLine === "string" ? rawCmdLine.trim() : "";
   if (!clean) return [];
   const out = [];
   const segments = clean.split(/\s*(?:&&|\|\||;|\|)\s*/);
   for (const seg of segments) {
-    const tokens = seg.trim().split(/\s+/).filter(Boolean);
+    const tokens = tokenizeShellSegment(seg.trim()).filter(Boolean);
     let idx = 0;
     while (idx < tokens.length) {
       const tok = stripOuterQuotes(tokens[idx]);
@@ -713,7 +834,7 @@ function extractCommandNamesFromLine(rawCmdLine) {
         idx++;
         continue;
       }
-      const cmd = path.posix.basename(tok);
+      const cmd = path.posix.basename(tok.replace(/\\/g, "/"));
       if (cmd && !SHELL_NOISE.has(cmd) && /^[A-Za-z0-9][A-Za-z0-9._+-]*$/.test(cmd)) {
         out.push(cmd);
       }
@@ -736,7 +857,7 @@ function extractToolDetails(toolCalls) {
 
     if (tc.name === "read_file" && tc.args && typeof tc.args === "object") {
       const filePath = stripOuterQuotes(String(tc.args.Path ?? tc.args.path ?? ""));
-      const skillMatch = filePath.match(/(?:^|\/)skills\/([^/]+)\/SKILL\.md$/i);
+      const skillMatch = filePath.match(/(?:^|[/\\])skills[/\\]([^/\\]+)[/\\]SKILL\.md$/i);
       if (skillMatch && skillMatch[1]) {
         skills.push(skillMatch[1]);
       }
@@ -750,7 +871,7 @@ function extractToolDetails(toolCalls) {
   return { tools, skills, commands };
 }
 
-function extractSwarmGemini5hQuotaFromText(rawText, fallbackCreatedAtMs) {
+function extractSwarm5hQuotasFromText(rawText, fallbackCreatedAtMs) {
   if (typeof rawText !== "string" || !rawText) return null;
   if (rawText.includes("Command output:") || rawText.includes("Command exited with code")) {
     return null;
@@ -778,7 +899,7 @@ function extractSwarmGemini5hQuotaFromText(rawText, fallbackCreatedAtMs) {
     return null;
   }
 
-  const validateGemini5h = (remRaw, resetRaw) => {
+  const validate5h = (remRaw, resetRaw) => {
     const remainingPct = Number(String(remRaw ?? "").replace(/%$/, "").trim());
     const resetMs = Date.parse(String(resetRaw || "").trim());
     if (!Number.isFinite(remainingPct) || remainingPct < 0 || remainingPct > 100) return null;
@@ -811,38 +932,80 @@ function extractSwarmGemini5hQuotaFromText(rawText, fallbackCreatedAtMs) {
     ) {
       return null;
     }
-    const preferred = parsed.quotas["gemini-4-carbon-high"];
-    if (preferred && typeof preferred === "object") {
-      return validateGemini5h(preferred.quota_remaining, preferred.quota_resets);
+    let gemini = null;
+    const preferredGem = parsed.quotas["gemini-4-carbon-high"];
+    if (preferredGem && typeof preferredGem === "object") {
+      gemini = validate5h(preferredGem.quota_remaining, preferredGem.quota_resets);
     }
-    for (const [modelId, q] of Object.entries(parsed.quotas)) {
-      if (!modelId.toLowerCase().startsWith("gemini-") || !q || typeof q !== "object") continue;
-      const hit = validateGemini5h(q.quota_remaining, q.quota_resets);
-      if (hit) return hit;
+    if (!gemini) {
+      for (const [modelId, q] of Object.entries(parsed.quotas)) {
+        if (!modelId.toLowerCase().startsWith("gemini-") || !q || typeof q !== "object") continue;
+        const hit = validate5h(q.quota_remaining, q.quota_resets);
+        if (hit) {
+          gemini = hit;
+          break;
+        }
+      }
     }
-    return null;
+    let claudeGpt = null;
+    const preferredClaude =
+      parsed.quotas["claude-opus-5-5-high"] || parsed.quotas["claude-sonnet-5-5-high"];
+    if (preferredClaude && typeof preferredClaude === "object") {
+      claudeGpt = validate5h(preferredClaude.quota_remaining, preferredClaude.quota_resets);
+    }
+    if (!claudeGpt) {
+      for (const [modelId, q] of Object.entries(parsed.quotas)) {
+        const lower = modelId.toLowerCase();
+        if ((!lower.startsWith("claude-") && !lower.startsWith("gpt-")) || !q || typeof q !== "object") {
+          continue;
+        }
+        const hit = validate5h(q.quota_remaining, q.quota_resets);
+        if (hit) {
+          claudeGpt = hit;
+          break;
+        }
+      }
+    }
+    if (!gemini && !claudeGpt) return null;
+    return { gemini, claudeGpt };
   } catch {
     // May be middle-truncated in transcript.jsonl; fall through to guarded regex below
   }
 
   // Fallback for middle-truncated swarm(models) JSON in transcript.jsonl
-  if (!rawText.includes("<truncated") || !rawText.includes('"quota_remaining"') || !rawText.includes("gemini-")) {
+  if (!rawText.includes("<truncated") || !rawText.includes('"quota_remaining"')) {
     return null;
   }
   const entryRe =
-    /"(gemini-[^"]+)":\s*\{\s*"quota_remaining"\s*:\s*"(\d+(?:\.\d+)?)%"\s*,\s*"quota_resets"\s*:\s*"([^"]+)"\s*\}/g;
-  let firstMatch = null;
+    /"((?:gemini|claude|gpt)-[^"]+)":\s*\{\s*"quota_remaining"\s*:\s*"(\d+(?:\.\d+)?)%"\s*,\s*"quota_resets"\s*:\s*"([^"]+)"\s*\}/gi;
+  let gemini = null;
+  let claudeGpt = null;
+  let firstGemMatch = null;
+  let firstClaudeMatch = null;
   let match;
   while ((match = entryRe.exec(rawText)) !== null) {
-    if (match[1].toLowerCase() === "gemini-4-carbon-high") {
-      return validateGemini5h(match[2], match[3]);
+    const mid = match[1].toLowerCase();
+    if (mid.startsWith("gemini-")) {
+      if (mid === "gemini-4-carbon-high") {
+        gemini = validate5h(match[2], match[3]);
+      } else if (!firstGemMatch) {
+        firstGemMatch = match;
+      }
+    } else if (mid.startsWith("claude-") || mid.startsWith("gpt-")) {
+      if (mid === "claude-opus-5-5-high" || mid === "claude-sonnet-5-5-high") {
+        claudeGpt = validate5h(match[2], match[3]);
+      } else if (!firstClaudeMatch) {
+        firstClaudeMatch = match;
+      }
     }
-    if (!firstMatch) firstMatch = match;
   }
-  return firstMatch ? validateGemini5h(firstMatch[2], firstMatch[3]) : null;
+  if (!gemini && firstGemMatch) gemini = validate5h(firstGemMatch[2], firstGemMatch[3]);
+  if (!claudeGpt && firstClaudeMatch) claudeGpt = validate5h(firstClaudeMatch[2], firstClaudeMatch[3]);
+  if (!gemini && !claudeGpt) return null;
+  return { gemini, claudeGpt };
 }
 
-function extractSwarmGemini5hQuotaFromEntry(obj, transcriptFilePath) {
+function extractSwarm5hQuotasFromEntry(obj, transcriptFilePath) {
   if (!obj || obj.type !== "GENERIC" || typeof obj.content !== "string" || !obj.content) return null;
   const content = obj.content;
   if (content.includes("Command output:") || content.includes("Command exited with code")) {
@@ -850,21 +1013,30 @@ function extractSwarmGemini5hQuotaFromEntry(obj, transcriptFilePath) {
   }
   const fallbackMs = typeof obj.created_at === "string" ? Date.parse(obj.created_at) : NaN;
 
-  if (content.includes('"quota_remaining"') && content.includes("gemini-")) {
-    const direct = extractSwarmGemini5hQuotaFromText(content, fallbackMs);
+  if (
+    content.includes('"quota_remaining"') &&
+    (content.includes("gemini-") || content.includes("claude-") || content.includes("gpt-"))
+  ) {
+    const direct = extractSwarm5hQuotasFromText(content, fallbackMs);
     if (direct) return direct;
   }
 
   const hasTruncatedFileRef =
-    content.includes(".system_generated/steps/") &&
+    (content.includes(".system_generated/steps/") || content.includes(".system_generated\\steps\\")) &&
     content.includes("output.txt") &&
     (content.includes('"models"') || content.includes('"display_names"') || content.includes('"quotas"'));
   if (!hasTruncatedFileRef) return null;
 
-  const refMatch = content.match(/file:\/\/([^\s"'<>]+\/\.system_generated\/steps\/\d+\/output\.txt)/);
+  const refMatch = content.match(/file:\/\/([^\s"'<>]+[/\\]\.system_generated[/\\]steps[/\\]\d+[/\\]output\.txt)/);
   if (!refMatch) return null;
 
-  const outPath = path.resolve(refMatch[1]);
+  let rawOutPath;
+  try {
+    rawOutPath = fileURLToPath(`file://${refMatch[1].replace(/\\/g, "/")}`);
+  } catch {
+    rawOutPath = refMatch[1].replace(/^\/+([A-Za-z]:[/\\])/, "$1");
+  }
+  const outPath = path.resolve(rawOutPath);
   const convRoot = path.dirname(path.dirname(path.dirname(path.resolve(transcriptFilePath))));
   let st;
   try {
@@ -882,13 +1054,13 @@ function extractSwarmGemini5hQuotaFromEntry(obj, transcriptFilePath) {
   } catch {
     return null;
   }
-  if (!realOutPath.startsWith(realConvRoot + path.sep)) return null;
-  const relPath = realOutPath.slice(realConvRoot.length + 1);
+  if (!isPathInsideDir(realOutPath, realConvRoot, { strict: true })) return null;
+  const relPath = path.relative(realConvRoot, realOutPath);
   if (!/^\.system_generated[/\\]steps[/\\]\d+[/\\]output\.txt$/.test(relPath)) return null;
 
   try {
     const outRaw = fs.readFileSync(realOutPath, "utf8");
-    return extractSwarmGemini5hQuotaFromText(outRaw, fallbackMs);
+    return extractSwarm5hQuotasFromText(outRaw, fallbackMs);
   } catch {
     return null;
   }
@@ -965,6 +1137,7 @@ export function parseTranscriptFile(filePath, timeZone = getDefaultTimeZone()) {
   let prevStepMs = 0;
   let lastTokPerSec = 0;
   let latestSwarmGemini5hQuota = null;
+  let latestSwarmClaude5hQuota = null;
   const turns = [];
 
   for (let i = 0; i < lines.length; i++) {
@@ -977,7 +1150,8 @@ export function parseTranscriptFile(filePath, timeZone = getDefaultTimeZone()) {
     const mayBeUserOrSystem = line.includes("USER_INPUT") || line.includes("SYSTEM_MESSAGE");
     const mayBeSwarmModels =
       line.includes("GENERIC") &&
-      ((line.includes("quota_remaining") && line.includes("gemini-")) ||
+      ((line.includes("quota_remaining") &&
+        (line.includes("gemini-") || line.includes("claude-") || line.includes("gpt-"))) ||
         (line.includes(".system_generated/steps/") &&
           line.includes("output.txt") &&
           (line.includes('\\"models\\"') ||
@@ -998,9 +1172,12 @@ export function parseTranscriptFile(filePath, timeZone = getDefaultTimeZone()) {
     }
 
     if (obj.type === "GENERIC") {
-      const qSnap = extractSwarmGemini5hQuotaFromEntry(obj, filePath);
-      if (qSnap && (!latestSwarmGemini5hQuota || qSnap.capturedAtMs >= latestSwarmGemini5hQuota.capturedAtMs)) {
-        latestSwarmGemini5hQuota = qSnap;
+      const qSnaps = extractSwarm5hQuotasFromEntry(obj, filePath);
+      if (qSnaps?.gemini && (!latestSwarmGemini5hQuota || qSnaps.gemini.capturedAtMs >= latestSwarmGemini5hQuota.capturedAtMs)) {
+        latestSwarmGemini5hQuota = qSnaps.gemini;
+      }
+      if (qSnaps?.claudeGpt && (!latestSwarmClaude5hQuota || qSnaps.claudeGpt.capturedAtMs >= latestSwarmClaude5hQuota.capturedAtMs)) {
+        latestSwarmClaude5hQuota = qSnaps.claudeGpt;
       }
     }
 
@@ -1145,6 +1322,7 @@ export function parseTranscriptFile(filePath, timeZone = getDefaultTimeZone()) {
     lastStep,
     lastTokPerSec,
     latestSwarmGemini5hQuota,
+    latestSwarmClaude5hQuota,
     turns,
   };
 
@@ -1238,8 +1416,18 @@ export function loadTelemetrySnapshot(options = {}) {
   if (options.useDiskCache !== false) {
     hydrateDiskParseCacheOnce(configDir, antigravityDir);
   }
+  const useHistoryArchive =
+    options.useHistoryArchive !== false &&
+    process.env.GEMIPULSE_DISABLE_HISTORY_ARCHIVE !== "1";
+  const shouldAutoPersistHistory =
+    useHistoryArchive &&
+    (options.persistHistory === true ||
+      (options.persistHistory !== false && !isTempConfigDir(configDir)));
+  if (shouldAutoPersistHistory) {
+    seedHistoryFromParseCache(configDir, antigravityDir);
+  }
   const timeZone = options.timeZone || getDefaultTimeZone();
-  const pricingTable = options.pricingTable || loadPricingTable(configDir);
+  const pricingTable = options.pricingTable || loadDisplayPricingTable(configDir);
 
   const summariesData = readConversationSummaries(dbPath);
   const { summaryById, parentMap } = summariesData;
@@ -1265,10 +1453,27 @@ export function loadTelemetrySnapshot(options = {}) {
     transcriptMap.set(convId, parsed);
   }
 
+  const liveConvIds = new Set([...dbEntriesMap.keys(), ...transcriptMap.keys()]);
+  const liveMissingDbIds = new Set();
+  for (const convId of transcriptMap.keys()) {
+    if (!dbEntriesMap.has(convId)) liveMissingDbIds.add(convId);
+  }
+  const historyState = useHistoryArchive
+    ? loadArchivedConversationsForSnapshot(configDir, antigravityDir, liveConvIds, liveMissingDbIds)
+    : null;
+  let archivedOnlyCount = 0;
+  if (historyState?.archivedMap) {
+    for (const cid of historyState.archivedMap.keys()) {
+      if (!liveConvIds.has(cid)) archivedOnlyCount += 1;
+    }
+  }
+  const historyRev = historyState?.rev || 0;
+
   const convDbRev = getConvDbRevision();
   const memoKey = `${antigravityDir}|${dbPath}|${brainDir}|${configDir}|${timeZone}`;
   const memoEntry = snapshotMemoCache.get(memoKey);
   if (
+    options.persistHistory !== true &&
     memoEntry &&
     memoEntry.summariesData === summariesData &&
     memoEntry.summariesRev === summariesCacheRevision &&
@@ -1276,7 +1481,10 @@ export function loadTelemetrySnapshot(options = {}) {
     memoEntry.dbCount === dbEntriesMap.size &&
     memoEntry.transcriptRev === transcriptCacheRevision &&
     memoEntry.transcriptCount === transcriptMap.size &&
-    memoEntry.pricingTable === pricingTable
+    memoEntry.pricingTable === pricingTable &&
+    memoEntry.useHistoryArchive === useHistoryArchive &&
+    memoEntry.historyRev === historyRev &&
+    memoEntry.archivedCount === archivedOnlyCount
   ) {
     return memoEntry.snapshot;
   }
@@ -1286,14 +1494,82 @@ export function loadTelemetrySnapshot(options = {}) {
     dbMetricsById.set(convId, dbEntry?.metrics || null);
   }
 
-  const allConvIds = new Set([...dbEntriesMap.keys(), ...transcriptMap.keys()]);
-  for (const convId of allConvIds) {
+  let effectiveSummaryById = summaryById;
+  let summaryCloned = false;
+  const setEffectiveSummary = (id, sumObj) => {
+    if (!sumObj) return;
+    if (!summaryCloned) {
+      effectiveSummaryById = new Map(summaryById);
+      summaryCloned = true;
+    }
+    effectiveSummaryById.set(id, sumObj);
+  };
+  let effectiveParentMap = parentMap;
+  let parentCloned = false;
+  const setEffectiveParent = (id, pid) => {
+    if (!pid) return;
+    if (!parentCloned) {
+      effectiveParentMap = new Map(parentMap);
+      parentCloned = true;
+    }
+    effectiveParentMap.set(id, pid);
+  };
+
+  const dirtyHistoryRecords = [];
+  for (const convId of liveConvIds) {
     const parsed = transcriptMap.get(convId) || null;
-    const dbEntry = dbEntriesMap.get(convId) || null;
+    const rawDbEntry = dbEntriesMap.get(convId) || null;
+    const archivedRec = historyState?.archivedMap?.get(convId) || null;
+    let dbEntry = rawDbEntry;
+    if (
+      (!dbEntry || !Array.isArray(dbEntry.calls) || dbEntry.calls.length === 0) &&
+      archivedRec?.dbEntry?.calls?.length > 0
+    ) {
+      dbEntry = archivedRec.dbEntry;
+      if (dbEntry.metrics) dbMetricsById.set(convId, dbEntry.metrics);
+    }
     const dbCalls = dbEntry?.calls || null;
     if (!parsed && (!dbCalls || dbCalls.length === 0)) continue;
+
+    const liveSummary = summaryById.get(convId) || null;
+    const liveParentEdge = parentMap.get(convId) || "";
+    if (archivedRec?.summary) {
+      if (!liveSummary) {
+        setEffectiveSummary(convId, archivedRec.summary);
+      }
+      if (archivedRec.summary.parentConversationId && !liveParentEdge) {
+        setEffectiveParent(convId, archivedRec.summary.parentConversationId);
+      }
+    }
+
+    if (shouldAutoPersistHistory) {
+      const incomingSig = computeConversationSourceSig(
+        rawDbEntry,
+        parsed,
+        liveSummary,
+        liveParentEdge
+      );
+      const archivedMeta = historyState?.metaById?.get(convId);
+      const isPartialDeletionShrink = Boolean(
+        archivedMeta &&
+          ((archivedMeta.hasDb === 1 && !rawDbEntry) ||
+            (archivedMeta.hasTranscript === 1 && !parsed))
+      );
+      if (!archivedMeta || (archivedMeta.sourceSig !== incomingSig && !isPartialDeletionShrink)) {
+        dirtyHistoryRecords.push({
+          conversationId: convId,
+          dbEntry: rawDbEntry,
+          transcript: parsed,
+          summary: liveSummary,
+          parentIdFromMap: liveParentEdge,
+          sourceSig: incomingSig,
+        });
+      }
+    }
+
     convMap.set(convId, {
       conversationId: convId,
+      isArchived: false,
       firstStepIsSystemMessage: parsed?.firstStepIsSystemMessage || false,
       firstUserPrompt: parsed?.firstUserPrompt || "",
       lastUserPrompt: parsed?.lastUserPrompt || "",
@@ -1313,6 +1589,64 @@ export function loadTelemetrySnapshot(options = {}) {
     });
   }
 
+  if (historyState?.archivedMap) {
+    for (const [convId, archivedRec] of historyState.archivedMap.entries()) {
+      if (convMap.has(convId)) continue;
+      const dbEntry = archivedRec?.dbEntry || null;
+      const tr = archivedRec?.transcript || null;
+      const dbCalls = Array.isArray(dbEntry?.calls) && dbEntry.calls.length > 0 ? dbEntry.calls : null;
+      const trTurns = Array.isArray(tr?.turns) ? tr.turns : [];
+      if (!dbCalls && trTurns.length === 0) continue;
+
+      if (archivedRec.summary) {
+        if (!effectiveSummaryById.has(convId)) {
+          setEffectiveSummary(convId, archivedRec.summary);
+        }
+        if (archivedRec.summary.parentConversationId && !effectiveParentMap.has(convId)) {
+          setEffectiveParent(convId, archivedRec.summary.parentConversationId);
+        }
+      }
+      if (dbEntry?.metrics) {
+        dbMetricsById.set(convId, dbEntry.metrics);
+      }
+
+      convMap.set(convId, {
+        conversationId: convId,
+        isArchived: true,
+        firstStepIsSystemMessage: Boolean(tr?.firstStepIsSystemMessage),
+        firstUserPrompt: tr?.firstUserPrompt || "",
+        lastUserPrompt: tr?.lastUserPrompt || "",
+        senderHint: tr?.senderHint || "",
+        lastStepMs: tr?.lastStepMs || 0,
+        lastStepEndMs: tr?.lastStepEndMs || tr?.lastStepMs || 0,
+        transcriptMtimeMs: tr?.mtimeMs || 0,
+        lastUserInputMs: tr?.lastUserInputMs || 0,
+        lastAskQuestionMs: 0,
+        lastRequestFeedbackMs: 0,
+        lastStep: null,
+        lastTokPerSec: tr?.lastTokPerSec || 0,
+        turns: trTurns,
+        dbCalls,
+        dbBirthtimeMs: dbEntry ? dbEntry.birthtimeMs : Number.MAX_SAFE_INTEGER,
+        dbMtimeMs: dbEntry ? dbEntry.mtimeMs : Number.MAX_SAFE_INTEGER,
+      });
+    }
+  }
+
+  let storedTotal = historyState?.storedTotal || 0;
+  if (shouldAutoPersistHistory && dirtyHistoryRecords.length > 0) {
+    if (options.persistHistory === true) {
+      const upsertRes = upsertTelemetryHistoryBatch(
+        configDir,
+        antigravityDir,
+        dirtyHistoryRecords
+      );
+      if (upsertRes.storedTotal > 0) storedTotal = upsertRes.storedTotal;
+    } else {
+      scheduleTelemetryHistoryFlush(configDir, antigravityDir, dirtyHistoryRecords);
+    }
+  }
+
   const orderedConvIds = [...convMap.keys()].sort((aId, bId) => {
     const a = convMap.get(aId);
     const b = convMap.get(bId);
@@ -1322,14 +1656,17 @@ export function loadTelemetrySnapshot(options = {}) {
   });
 
   const seenBlobHashes = new Set();
+  const seenCrossConvFingerprints = new Set();
   const allTurns = [];
   const conversations = new Map();
+  let archivedConversationsCount = 0;
 
   for (const convId of orderedConvIds) {
     const parsed = convMap.get(convId);
-    const summary = summaryById.get(convId);
+    const isArchived = Boolean(parsed.isArchived);
+    const summary = effectiveSummaryById.get(convId);
     const directParentId =
-      summary?.parentConversationId || parentMap.get(convId) || "";
+      summary?.parentConversationId || effectiveParentMap.get(convId) || "";
     const nestingDepth = summary?.nestingDepth ?? 0;
     const isSubagent =
       nestingDepth > 0 ||
@@ -1339,10 +1676,10 @@ export function loadTelemetrySnapshot(options = {}) {
     const rootConversationId = resolveRootConversation(
       convId,
       convMap,
-      summaryById,
-      parentMap
+      effectiveSummaryById,
+      effectiveParentMap
     );
-    const rootSummary = summaryById.get(rootConversationId);
+    const rootSummary = effectiveSummaryById.get(rootConversationId);
     const rootConv = convMap.get(rootConversationId);
 
     const rootTitle =
@@ -1367,23 +1704,53 @@ export function loadTelemetrySnapshot(options = {}) {
       const tTurns = parsed.turns || [];
       const N = dbCalls.length;
       const K = tTurns.length;
-      const alignedCount = Math.min(N, K);
-      const dbStartIdx = N - alignedCount;
+      // Align transcript PLANNER_RESPONSE turns only against non-checkpoint DB calls
+      // so /compact CHECKPOINT calls do not shift tool/skill/command metadata alignment.
+      let plannerTotal = 0;
+      for (let i = 0; i < N; i++) {
+        if (!dbCalls[i]?.isCheckpoint) plannerTotal += 1;
+      }
+      const alignedCount = Math.min(plannerTotal, K);
+      const dbPlannerStartIdx = plannerTotal - alignedCount;
       const tStartIdx = K - alignedCount;
 
       const convSeenHashes = new Set();
+      const convSeenFingerprints = new Set();
+      // Only activate secondary fingerprint dedup when this conversation is a confirmed Fork
+      // (already shares >=1 byte-identical gen_metadata blobHash with an earlier conversation).
+      const isConfirmedForkConv = dbCalls.some((c) => c.blobHash && seenBlobHashes.has(c.blobHash));
       fusedTurns = [];
+      let plannerOrdinal = 0;
       for (let i = 0; i < N; i++) {
         const c = dbCalls[i];
-        // Skip byte-identical gen_metadata rows cloned from an earlier conversation on Fork /btw.
-        if (c.blobHash && seenBlobHashes.has(c.blobHash)) {
+        const isCheckpoint = Boolean(c?.isCheckpoint);
+        const curPlannerIdx = isCheckpoint ? -1 : plannerOrdinal++;
+        const cacheCreationTokens = Math.max(0, Number(c.cacheCreationTokens) || 0);
+        const callFp =
+          c.timestampSource !== "fallback" &&
+          c.createdAtMs > 0 &&
+          ((Number(c.inputTokens) || 0) > 0 || cacheCreationTokens > 0 || (Number(c.outputTokens) || 0) > 0)
+            ? `${c.createdAtMs}|${c.model || ""}|${c.inputTokens || 0}|${cacheCreationTokens}|${c.cacheReadTokens || 0}|${c.outputTokens || 0}`
+            : "";
+        // Skip byte-identical gen_metadata rows (or exact-fingerprint rows inside a confirmed Fork)
+        // cloned from an earlier conversation on Fork /btw.
+        if (
+          (c.blobHash && seenBlobHashes.has(c.blobHash)) ||
+          (isConfirmedForkConv && callFp && seenCrossConvFingerprints.has(callFp))
+        ) {
           continue;
         }
         if (c.blobHash) {
           convSeenHashes.add(c.blobHash);
         }
+        if (callFp) {
+          convSeenFingerprints.add(callFp);
+        }
 
-        const tTurn = i >= dbStartIdx ? tTurns[tStartIdx + (i - dbStartIdx)] : null;
+        const tTurn =
+          !isCheckpoint && curPlannerIdx >= dbPlannerStartIdx
+            ? tTurns[tStartIdx + (curPlannerIdx - dbPlannerStartIdx)]
+            : null;
         const createdAtMs =
           c.timestampSource === "fallback" && tTurn && tTurn.createdAtMs > 0
             ? tTurn.createdAtMs
@@ -1395,11 +1762,12 @@ export function loadTelemetrySnapshot(options = {}) {
               ? tTurn.model
               : inferModelIdFromDisplayName(c.modelDisplayName) || "unknown";
         const effortTier = extractEffortTier(c.modelDisplayName, tTurn?.model, model);
-        const denom = c.inputTokens + c.cacheReadTokens;
+        const denom = c.inputTokens + cacheCreationTokens + c.cacheReadTokens;
         const cost = estimateCallCostBundle(
           {
             model,
             inputTokens: c.inputTokens,
+            cacheCreationTokens,
             outputTokens: c.outputTokens,
             cacheReadTokens: c.cacheReadTokens,
           },
@@ -1415,6 +1783,7 @@ export function loadTelemetrySnapshot(options = {}) {
           model,
           effortTier,
           inputTokens: c.inputTokens,
+          cacheCreationTokens,
           cacheReadTokens: c.cacheReadTokens,
           outputTokens: c.outputTokens,
           thinkingTokens: c.thinkingTokens,
@@ -1439,12 +1808,16 @@ export function loadTelemetrySnapshot(options = {}) {
           turnDurationSec: tTurn?.turnDurationSec || 0,
           contextUsed: Number(c.contextUsed) > 0 ? Number(c.contextUsed) : 0,
           contextLimit: Number(c.contextLimit) > 0 ? Number(c.contextLimit) : null,
+          isCheckpoint,
           source: "sqlite",
         });
       }
 
       for (const h of convSeenHashes) {
         seenBlobHashes.add(h);
+      }
+      for (const fp of convSeenFingerprints) {
+        seenCrossConvFingerprints.add(fp);
       }
 
       if (tStartIdx > 0 && fusedTurns.length > 0) {
@@ -1488,22 +1861,24 @@ export function loadTelemetrySnapshot(options = {}) {
       lastMessage: parsed.lastUserPrompt || summary?.preview || parsed.firstUserPrompt || "",
       stepCount: summary?.stepCount || fusedTurns.length,
       isSubagent,
+      isArchived,
       parentConversationId: directParentId,
       firstUserPrompt: parsed.firstUserPrompt || "",
-      status: summary?.status || "",
-      killed: summary?.killed || false,
+      status: isArchived ? "" : summary?.status || "",
+      killed: isArchived ? false : summary?.killed || false,
       agentName: summary?.agentName || "",
       lastModifiedMs: Math.max(summary?.lastModifiedMs || 0, parsed.lastStepMs || 0, lastDbCallMs),
       lastStepMs: parsed.lastStepMs || lastDbCallMs || summary?.lastModifiedMs || 0,
       lastStepEndMs: parsed.lastStepEndMs || parsed.lastStepMs || lastDbCallMs || summary?.lastModifiedMs || 0,
       transcriptMtimeMs: parsed.transcriptMtimeMs || 0,
       lastUserInputMs: parsed.lastUserInputMs || 0,
-      lastAskQuestionMs: parsed.lastAskQuestionMs || 0,
-      lastRequestFeedbackMs: parsed.lastRequestFeedbackMs || 0,
-      lastStep: parsed.lastStep,
+      lastAskQuestionMs: isArchived ? 0 : parsed.lastAskQuestionMs || 0,
+      lastRequestFeedbackMs: isArchived ? 0 : parsed.lastRequestFeedbackMs || 0,
+      lastStep: isArchived ? null : parsed.lastStep,
       lastTokPerSec: parsed.lastTokPerSec,
       turns: fusedTurns,
     };
+    if (isArchived) archivedConversationsCount += 1;
     conversations.set(convId, convRecord);
 
     for (const turn of fusedTurns) {
@@ -1516,6 +1891,7 @@ export function loadTelemetrySnapshot(options = {}) {
         clientSource,
         clientSourceRaw,
         isSubagent,
+        isArchived,
         agentName: summary?.agentName || "",
         parentConversationId: directParentId,
         firstUserPrompt: parsed.firstUserPrompt || "",
@@ -1524,10 +1900,15 @@ export function loadTelemetrySnapshot(options = {}) {
   }
 
   let latestSwarmGemini5hQuota = null;
+  let latestSwarmClaude5hQuota = null;
   for (const [convId, parsed] of transcriptMap.entries()) {
     const q = parsed?.latestSwarmGemini5hQuota;
     if (q && (!latestSwarmGemini5hQuota || q.capturedAtMs > latestSwarmGemini5hQuota.capturedAtMs)) {
       latestSwarmGemini5hQuota = { ...q, convId };
+    }
+    const qc = parsed?.latestSwarmClaude5hQuota;
+    if (qc && (!latestSwarmClaude5hQuota || qc.capturedAtMs > latestSwarmClaude5hQuota.capturedAtMs)) {
+      latestSwarmClaude5hQuota = { ...qc, convId };
     }
   }
 
@@ -1538,8 +1919,18 @@ export function loadTelemetrySnapshot(options = {}) {
     pricingTable,
     conversations,
     allTurns,
-    summaryById,
+    summaryById: effectiveSummaryById,
     latestSwarmGemini5hQuota,
+    latestSwarmClaude5hQuota,
+    archivedConversationsCount,
+    liveConversationsCount: Math.max(0, conversations.size - archivedConversationsCount),
+    historyArchiveMeta: historyState
+      ? {
+          enabled: historyState.enabled,
+          dbPath: historyState.dbPath,
+          storedTotal,
+        }
+      : { enabled: false, dbPath: null, storedTotal: 0 },
     _rev: snapshotSeq++,
     _dbMetricsById: dbMetricsById,
     _hasCompleteDbMetricsIndex: true,
@@ -1558,6 +1949,9 @@ export function loadTelemetrySnapshot(options = {}) {
     transcriptRev: transcriptCacheRevision,
     transcriptCount: transcriptMap.size,
     pricingTable,
+    useHistoryArchive,
+    historyRev,
+    archivedCount: archivedOnlyCount,
     snapshot,
   });
 
@@ -1708,20 +2102,31 @@ function buildAgentSplit(turns) {
 function resolveEffectivePoolsWithPassiveSync(pools, snapshot, configDir, nowMs, options = {}) {
   const list = Array.isArray(pools) ? pools : [];
   const passiveAnchor = snapshot?.latestSwarmGemini5hQuota || null;
+  const passiveClaudeAnchor = snapshot?.latestSwarmClaude5hQuota || null;
   const appStoragePath = options?.appStoragePath ?? snapshot?.appStoragePath;
   const accountKey = options?.accountKey;
   const detectAccount = options?.detectAccount;
-  if (
-    passiveAnchor &&
-    configDir &&
-    Array.isArray(snapshot?.allTurns) &&
-    tryApplyPassiveGemini5hAnchor(configDir, passiveAnchor, snapshot.allTurns, {
-      nowMs,
-      ...(appStoragePath !== undefined ? { appStoragePath } : {}),
-      ...(accountKey !== undefined ? { accountKey } : {}),
-      ...(detectAccount !== undefined ? { detectAccount } : {}),
-    })
-  ) {
+  const passiveOpts = {
+    nowMs,
+    ...(appStoragePath !== undefined ? { appStoragePath } : {}),
+    ...(accountKey !== undefined ? { accountKey } : {}),
+    ...(detectAccount !== undefined ? { detectAccount } : {}),
+    ...(options?.mgyCalibrationPath !== undefined ? { mgyCalibrationPath: options.mgyCalibrationPath } : {}),
+    ...(options?.mgySync !== undefined ? { mgySync: options.mgySync } : {}),
+  };
+  let updated = false;
+  if (configDir && Array.isArray(snapshot?.allTurns)) {
+    if (tryApplyMgyPassiveCalibration(configDir, snapshot.allTurns, passiveOpts)) {
+      updated = true;
+    }
+    if (passiveAnchor && tryApplyPassiveGemini5hAnchor(configDir, passiveAnchor, snapshot.allTurns, passiveOpts)) {
+      updated = true;
+    }
+    if (passiveClaudeAnchor && tryApplyPassiveClaude5hAnchor(configDir, passiveClaudeAnchor, snapshot.allTurns, passiveOpts)) {
+      updated = true;
+    }
+  }
+  if (updated) {
     return computeQuotaPools(snapshot.allTurns, {
       configDir,
       nowMs,
@@ -1734,22 +2139,68 @@ function resolveEffectivePoolsWithPassiveSync(pools, snapshot, configDir, nowMs,
   return list;
 }
 
+/**
+ * Pick the tightest quota pool (lowest remaining percentage across 5h and 7d windows).
+ */
+export function resolveTightestQuotaPool(pools = []) {
+  let best = null;
+  for (const p of Array.isArray(pools) ? pools : []) {
+    if (!p?.id) continue;
+    const isCalOrSnap = p.sourceMode === "calibrated" || p.sourceMode === "snapshot";
+    const r5 = isCalOrSnap
+      ? (p.fiveHour?.remainingPct ?? p.fiveHour?.estimatedRemainingPct)
+      : (p.fiveHour?.estimatedRemainingPct ?? p.fiveHour?.remainingPct);
+    const r7 = isCalOrSnap
+      ? (p.weekly?.remainingPct ?? p.weekly?.estimatedRemainingPct)
+      : (p.weekly?.estimatedRemainingPct ?? p.weekly?.remainingPct);
+    const candidates = [];
+    if (r5 !== null && r5 !== undefined && Number.isFinite(Number(r5))) {
+      candidates.push({ window: "5h", remainingPct: Number(r5) });
+    }
+    if (r7 !== null && r7 !== undefined && Number.isFinite(Number(r7))) {
+      candidates.push({ window: "7d", remainingPct: Number(r7) });
+    }
+    if (candidates.length === 0) continue;
+    candidates.sort((a, b) => a.remainingPct - b.remainingPct);
+    const tightest = candidates[0];
+    if (!best || tightest.remainingPct < best.remainingPct) {
+      best = {
+        pool: p,
+        poolId: p.id,
+        window: tightest.window,
+        remainingPct: tightest.remainingPct,
+      };
+    }
+  }
+  return best;
+}
+
 function buildQuotaSummaryObject(pools, opts = {}) {
   let list = Array.isArray(pools) ? pools : [];
   const appStoragePath = opts?.appStoragePath;
   const accountKey = opts?.accountKey;
   const detectAccount = opts?.detectAccount;
-  if (
-    opts?.passiveGemini5hAnchor &&
-    opts?.configDir &&
-    Array.isArray(opts?.allTurns) &&
-    tryApplyPassiveGemini5hAnchor(opts.configDir, opts.passiveGemini5hAnchor, opts.allTurns, {
-      nowMs: opts.nowMs,
-      ...(appStoragePath !== undefined ? { appStoragePath } : {}),
-      ...(accountKey !== undefined ? { accountKey } : {}),
-      ...(detectAccount !== undefined ? { detectAccount } : {}),
-    })
-  ) {
+  const passiveOpts = {
+    nowMs: opts?.nowMs,
+    ...(appStoragePath !== undefined ? { appStoragePath } : {}),
+    ...(accountKey !== undefined ? { accountKey } : {}),
+    ...(detectAccount !== undefined ? { detectAccount } : {}),
+    ...(opts?.mgyCalibrationPath !== undefined ? { mgyCalibrationPath: opts.mgyCalibrationPath } : {}),
+    ...(opts?.mgySync !== undefined ? { mgySync: opts.mgySync } : {}),
+  };
+  let updated = false;
+  if (opts?.configDir && Array.isArray(opts?.allTurns)) {
+    if (tryApplyMgyPassiveCalibration(opts.configDir, opts.allTurns, passiveOpts)) {
+      updated = true;
+    }
+    if (opts?.passiveGemini5hAnchor && tryApplyPassiveGemini5hAnchor(opts.configDir, opts.passiveGemini5hAnchor, opts.allTurns, passiveOpts)) {
+      updated = true;
+    }
+    if (opts?.passiveClaude5hAnchor && tryApplyPassiveClaude5hAnchor(opts.configDir, opts.passiveClaude5hAnchor, opts.allTurns, passiveOpts)) {
+      updated = true;
+    }
+  }
+  if (updated) {
     list = computeQuotaPools(opts.allTurns, {
       configDir: opts.configDir,
       nowMs: opts.nowMs,
@@ -1763,12 +2214,24 @@ function buildQuotaSummaryObject(pools, opts = {}) {
   const claude = list.find((p) => p.id === "claudeGpt") || null;
   const costBasis = list.costBasis || gemini?.costBasis || claude?.costBasis || QUOTA_COST_BASIS;
   const account = list.account || gemini?.account || claude?.account || null;
+  const carpool = list.carpool || (gemini?.carpool ? {
+    enabled: Boolean(gemini.carpool.enabled),
+    seats: gemini.carpool.seats,
+    warnThresholdPct: gemini.carpool.warnThresholdPct,
+  } : null);
   const driftSync = list.driftSync || gemini?.driftSync || claude?.driftSync || null;
+  const tightest = resolveTightestQuotaPool(list);
+  const anomalies = Array.isArray(opts?.anomalies) ? opts.anomalies : [];
+  const bonusResets = Array.isArray(opts?.bonusResets) ? opts.bonusResets : [];
   return {
     costBasis,
     planTier: gemini?.planTier || claude?.planTier || "ultra",
     account,
+    ...(carpool ? { carpool } : {}),
     ...(driftSync ? { driftSync } : {}),
+    ...(tightest ? { tightest: { poolId: tightest.poolId, window: tightest.window, remainingPct: tightest.remainingPct } } : {}),
+    ...(anomalies.length > 0 ? { anomalies } : {}),
+    ...(bonusResets.length > 0 ? { bonusResets } : {}),
     pools: {
       gemini,
       claude,
@@ -2495,11 +2958,13 @@ function buildSessionCards(turns, snapshot, nowMs, sortMode = "recent", searchQu
         lastActiveTime: t.timeStr,
         modelTokens: new Map(),
         hasRootTurn: false,
+        hasLiveTurn: false,
         convTokens: new Map(),
       };
       byRoot.set(t.rootConversationId, agg);
     }
     agg.turns += 1;
+    if (!t.isArchived) agg.hasLiveTurn = true;
     if (t.isSubagent) agg.subagentTurns += 1;
     else agg.mainTurns += 1;
     if (t.conversationId === t.rootConversationId) agg.hasRootTurn = true;
@@ -2583,6 +3048,7 @@ function buildSessionCards(turns, snapshot, nowMs, sortMode = "recent", searchQu
       lastMessage: s.lastMessage,
       primaryModel: primaryInfo.id,
       primaryModelDisplay: primaryInfo.displayName,
+      archived: !s.hasLiveTurn && s.turns > 0,
     };
 
     if (qLower) {
@@ -2657,6 +3123,179 @@ function buildCacheRoi(turns, pricingTable) {
     dollarsSavedUsd: Number(dollarsSavedUsd.toFixed(4)),
     savingsPct,
     cacheHitRatioPct,
+  };
+}
+
+/**
+ * Session-level Prompt Cache Miss Streak diagnostics (inspired by Multigravity cache_miss_shadow).
+ * Detects consecutive cold/low-hit turns (>=2 in a row after warm context) per session,
+ * quantifies wasted uncached input cost, and tracks self-recovery vs ongoing streaks.
+ */
+export function buildCacheMissDiagnostics(turns = [], options = {}) {
+  const minPromptTokens = Number.isFinite(Number(options.minPromptTokens))
+    ? Number(options.minPromptTokens)
+    : 20_000;
+  const warmContextTokens = Number.isFinite(Number(options.warmContextTokens))
+    ? Number(options.warmContextTokens)
+    : 10_000;
+  const missHitRateThreshold = Number.isFinite(Number(options.missHitRateThreshold))
+    ? Number(options.missHitRateThreshold)
+    : 0.35;
+  const minStreakLen = Number.isFinite(Number(options.minStreakLen))
+    ? Number(options.minStreakLen)
+    : 2;
+  const maxSessions = Number.isFinite(Number(options.maxSessions))
+    ? Number(options.maxSessions)
+    : 6;
+  const pricingTable = options.pricingTable || null;
+  const conversations = options.conversations instanceof Map ? options.conversations : null;
+
+  const bySession = new Map();
+  for (const t of Array.isArray(turns) ? turns : []) {
+    if (!t || typeof t !== "object") continue;
+    const sid = t.rootConversationId || t.conversationId;
+    if (!sid) continue;
+    let arr = bySession.get(sid);
+    if (!arr) {
+      arr = [];
+      bySession.set(sid, arr);
+    }
+    arr.push(t);
+  }
+
+  const episodes = [];
+  const modelAgg = new Map();
+
+  for (const [sid, sessTurns] of bySession.entries()) {
+    sessTurns.sort((a, b) => (a.createdAtMs || 0) - (b.createdAtMs || 0));
+    let hadWarmPrior = false;
+    let curEp = null;
+
+    const closeEpisode = (selfRecovered) => {
+      if (!curEp) return;
+      if (curEp.streakLen >= minStreakLen) {
+        curEp.selfRecovered = Boolean(selfRecovered);
+        curEp.ongoing = !selfRecovered;
+        curEp.wastedUsd = Number(curEp.wastedUsd.toFixed(4));
+        curEp.avgHitPct =
+          curEp.streakLen > 0 ? Number(((curEp.hitRateSum / curEp.streakLen) * 100).toFixed(1)) : 0;
+        delete curEp.hitRateSum;
+        episodes.push(curEp);
+      }
+      curEp = null;
+    };
+
+    for (const t of sessTurns) {
+      const inp = Math.max(0, Number(t.inputTokens) || 0);
+      const cr = Math.max(0, Number(t.cacheReadTokens) || 0);
+      const promptTokens = inp + cr;
+      if (promptTokens <= 0) continue;
+
+      const hitRate = cr / promptTokens;
+      const modelId = t.model || "unknown";
+      const mInfo = resolveModelInfo(modelId);
+      const mKey = mInfo.id;
+      if (!modelAgg.has(mKey)) {
+        modelAgg.set(mKey, {
+          model: mKey,
+          modelDisplay: mInfo.displayName,
+          eligibleTurns: 0,
+          missTurns: 0,
+          episodes: 0,
+          wastedUsd: 0,
+        });
+      }
+      const mStat = modelAgg.get(mKey);
+
+      const isEligible = hadWarmPrior && promptTokens >= minPromptTokens;
+      if (isEligible) {
+        mStat.eligibleTurns += 1;
+        if (hitRate < missHitRateThreshold) {
+          mStat.missTurns += 1;
+          let wastedTurnUsd = 0;
+          if (pricingTable && inp > 0) {
+            const fullInput = estimateCallCost({ model: modelId, inputTokens: inp, outputTokens: 0, cacheReadTokens: 0 }, pricingTable);
+            const cachedInput = estimateCallCost({ model: modelId, inputTokens: 0, outputTokens: 0, cacheReadTokens: inp }, pricingTable);
+            wastedTurnUsd = Math.max(0, (fullInput.costUsd || 0) - (cachedInput.costUsd || 0));
+          } else {
+            wastedTurnUsd = Math.max(0, Number(t.costUsd || 0) * 0.65);
+          }
+          if (!curEp) {
+            const convMeta = conversations?.get(sid) || null;
+            curEp = {
+              conversationId: sid,
+              title: convMeta?.rootTitle || convMeta?.title || t.rootTitle || t.title || sid.slice(0, 8),
+              workspace: convMeta?.workspace || t.workspace || "default-workspace",
+              model: mKey,
+              modelDisplay: mInfo.displayName,
+              streakLen: 0,
+              wastedUsd: 0,
+              wastedInputTokens: 0,
+              peakMissInputTokens: 0,
+              hitRateSum: 0,
+              startedAtMs: t.createdAtMs || 0,
+              lastMissAtMs: t.createdAtMs || 0,
+              lastMissAt: t.createdAtMs ? new Date(t.createdAtMs).toISOString() : null,
+            };
+          }
+          curEp.streakLen += 1;
+          curEp.wastedUsd += wastedTurnUsd;
+          curEp.wastedInputTokens += inp;
+          if (inp > curEp.peakMissInputTokens) curEp.peakMissInputTokens = inp;
+          curEp.hitRateSum += hitRate;
+          curEp.model = mKey;
+          curEp.modelDisplay = mInfo.displayName;
+          curEp.lastMissAtMs = t.createdAtMs || curEp.lastMissAtMs;
+          curEp.lastMissAt = curEp.lastMissAtMs ? new Date(curEp.lastMissAtMs).toISOString() : null;
+        } else if (curEp) {
+          closeEpisode(true);
+        }
+      } else if (curEp && promptTokens >= warmContextTokens && hitRate >= 0.6) {
+        closeEpisode(true);
+      }
+
+      if (promptTokens >= warmContextTokens) {
+        hadWarmPrior = true;
+      }
+    }
+    if (curEp) {
+      closeEpisode(false);
+    }
+  }
+
+  for (const ep of episodes) {
+    const mStat = modelAgg.get(ep.model);
+    if (mStat) {
+      mStat.episodes += 1;
+      mStat.wastedUsd += ep.wastedUsd;
+    }
+  }
+
+  episodes.sort((a, b) => {
+    if (a.ongoing !== b.ongoing) return a.ongoing ? -1 : 1;
+    return b.wastedUsd - a.wastedUsd || b.streakLen - a.streakLen || b.lastMissAtMs - a.lastMissAtMs;
+  });
+
+  const totalWastedUsd = Number(episodes.reduce((s, e) => s + (e.wastedUsd || 0), 0).toFixed(4));
+  const ongoingCount = episodes.filter((e) => e.ongoing).length;
+  const selfRecoveredCount = episodes.filter((e) => e.selfRecovered).length;
+
+  const byModel = [...modelAgg.values()]
+    .filter((m) => m.episodes > 0 || m.missTurns > 0)
+    .map((m) => ({
+      ...m,
+      missRatePct: m.eligibleTurns > 0 ? Number(((m.missTurns / m.eligibleTurns) * 100).toFixed(1)) : 0,
+      wastedUsd: Number(m.wastedUsd.toFixed(4)),
+    }))
+    .sort((a, b) => b.wastedUsd - a.wastedUsd || b.missTurns - a.missTurns);
+
+  return {
+    totalEpisodes: episodes.length,
+    ongoingCount,
+    selfRecoveredCount,
+    totalWastedUsd,
+    worstSessions: episodes.slice(0, maxSessions),
+    byModel: byModel.slice(0, 6),
   };
 }
 
@@ -3271,7 +3910,10 @@ function buildStepDetails(turns, limit = 500, snapshot = null, explicitDbMetrics
 }
 
 function buildActiveTree(snapshot, activeConv, nowMs) {
-  const convMap = snapshot.conversations;
+  const convMap = new Map();
+  for (const [cid, conv] of snapshot.conversations.entries()) {
+    if (!conv?.isArchived) convMap.set(cid, conv);
+  }
   const childrenMap = new Map();
 
   for (const conv of convMap.values()) {
@@ -3393,7 +4035,7 @@ function buildActiveTree(snapshot, activeConv, nowMs) {
 }
 
 function buildLiveTelemetry(snapshot, nowMs, antigravityDir) {
-  const convList = [...snapshot.conversations.values()];
+  const convList = [...snapshot.conversations.values()].filter((c) => !c.isArchived);
   const runningConvs = convList
     .filter((c) => c.status === "CASCADE_RUN_STATUS_RUNNING" && !c.killed)
     .sort((a, b) => b.lastModifiedMs - a.lastModifiedMs);
@@ -3647,12 +4289,20 @@ export function buildDoctorInfo(snapshot, pools = [], options = {}) {
   }
 
   return {
-    version: "3.4.0",
+    version: "3.5.0",
     pricingVersion: PRICING_VERSION,
     sqlite,
     quotaAnchorAgeMs,
     quotaStale,
     totalConversations: snapshot?.conversations?.size || 0,
+    liveConversations: snapshot?.liveConversationsCount ?? (snapshot?.conversations?.size || 0),
+    archivedConversations: snapshot?.archivedConversationsCount || 0,
+    historyArchive: {
+      enabled: Boolean(snapshot?.historyArchiveMeta?.enabled),
+      dbPath: snapshot?.historyArchiveMeta?.dbPath || null,
+      archivedCount: snapshot?.archivedConversationsCount || 0,
+      storedTotal: snapshot?.historyArchiveMeta?.storedTotal || 0,
+    },
     totalTurns: snapshot?.allTurns?.length || 0,
     configDir,
     antigravityDir,
@@ -3672,13 +4322,22 @@ export function computeAnalytics(query = {}, options = {}) {
     ...(options.appStoragePath !== undefined ? { appStoragePath: options.appStoragePath } : {}),
     ...(options.accountKey !== undefined ? { accountKey: options.accountKey } : {}),
     ...(options.detectAccount !== undefined ? { detectAccount: options.detectAccount } : {}),
+    ...(options.mgyCalibrationPath !== undefined ? { mgyCalibrationPath: options.mgyCalibrationPath } : {}),
+    ...(options.mgySync !== undefined ? { mgySync: options.mgySync } : {}),
   };
+  maybeRefreshDynamicPricingAsync(configDir, { noNetwork: Boolean(options.noNetwork) });
   const pools = resolveEffectivePoolsWithPassiveSync(options.pools, snapshot, configDir, nowMs, passiveForwardOpts);
+  const anomKey = `${configDir}:anomalies`;
+  const anomEval = evaluateQuotaDropAnomaly(pools, poolAnomalyStateMap.get(anomKey) || {}, { nowMs });
+  poolAnomalyStateMap.set(anomKey, anomEval.nextState);
   const quota = buildQuotaSummaryObject(pools, {
     passiveGemini5hAnchor: snapshot?.latestSwarmGemini5hQuota || null,
+    passiveClaude5hAnchor: snapshot?.latestSwarmClaude5hQuota || null,
     configDir,
     allTurns: snapshot?.allTurns,
     nowMs,
+    anomalies: anomEval.anomalies,
+    bonusResets: anomEval.bonusResets,
     ...passiveForwardOpts,
   });
   const antigravityDir = snapshot.antigravityDir || options.antigravityDir || DEFAULT_ANTIGRAVITY_DIR;
@@ -3719,7 +4378,7 @@ export function computeAnalytics(query = {}, options = {}) {
   const tabScope = ["live", "analytics", "steps", "loess", "settings"].includes(rawTabScope)
     ? rawTabScope
     : null;
-  const pricingTable = snapshot.pricingTable || loadPricingTable(snapshot.configDir || DEFAULT_CONFIG_DIR);
+  const pricingTable = snapshot.pricingTable || loadDisplayPricingTable(snapshot.configDir || DEFAULT_CONFIG_DIR);
   const liveBucket = Math.floor(nowMs / 2000);
   const liveBase = getSnapshotMemo(snapshot, `live:${antigravityDir}:${liveBucket}`, () =>
     buildLiveTelemetry(snapshot, nowMs, antigravityDir)
@@ -3826,6 +4485,10 @@ export function computeAnalytics(query = {}, options = {}) {
       quota,
       session: {
         conversationId: requestedSession,
+        archived: Boolean(
+          rootConv?.isArchived ||
+            (sessionTurnsAll.length > 0 && sessionTurnsAll.every((t) => t.isArchived))
+        ),
         title: rootConv?.rootTitle || sessionTurnsAll[0]?.conversationTitle || requestedSession.slice(0, 8),
         workspace: rootConv?.workspace || sessionTurnsAll[0]?.workspace || "default-workspace",
         primaryModelDisplay: latestInfo.displayName,
@@ -3937,10 +4600,14 @@ export function computeAnalytics(query = {}, options = {}) {
         }
 
         const start30d = addCalendarDays(todayStr, -29);
+        const thisMonthPrefix = todayStr.slice(0, 7);
         let todayCostUsd = 0;
         let last30dCostUsd = 0;
         let last30dTokens = 0;
         let last30dTurns = 0;
+        let thisMonthCostUsd = 0;
+        let thisMonthTokens = 0;
+        let thisMonthTurns = 0;
         const todayTurns = [];
         for (const t of monthlyHistoryTurns) {
           if (t.localDate === todayStr) {
@@ -3951,6 +4618,11 @@ export function computeAnalytics(query = {}, options = {}) {
             last30dCostUsd += t.costUsd || 0;
             last30dTokens += t.totalTokens || 0;
             last30dTurns += 1;
+          }
+          if (typeof t.localDate === "string" && t.localDate.startsWith(thisMonthPrefix)) {
+            thisMonthCostUsd += t.costUsd || 0;
+            thisMonthTokens += t.totalTokens || 0;
+            thisMonthTurns += 1;
           }
         }
         const todayHasPromptTokens = todayTurns.some(
@@ -3964,6 +4636,9 @@ export function computeAnalytics(query = {}, options = {}) {
           last30dCostUsd,
           last30dTokens,
           last30dTurns,
+          thisMonthCostUsd: Number(thisMonthCostUsd.toFixed(4)),
+          thisMonthTokens,
+          thisMonthTurns,
           monthlyModelSeries: buildMonthlyModelSeries(monthlyHistoryTurns, nowMs, timeZone),
           daily7d: buildDaily7d(monthlyHistoryTurns, todayStr),
           heatmap8w: buildHeatmap8w(monthlyHistoryTurns, todayStr),
@@ -3978,6 +4653,9 @@ export function computeAnalytics(query = {}, options = {}) {
         last30dCostUsd,
         last30dTokens,
         last30dTurns,
+        thisMonthCostUsd,
+        thisMonthTokens,
+        thisMonthTurns,
         monthlyModelSeries,
         daily7d,
         heatmap8w,
@@ -3990,6 +4668,9 @@ export function computeAnalytics(query = {}, options = {}) {
         last30dCostUsd,
         last30dTokens,
         last30dTurns,
+        thisMonthCostUsd,
+        thisMonthTokens,
+        thisMonthTurns,
       };
 
       const byModel = new Map();
@@ -4056,12 +4737,18 @@ export function computeAnalytics(query = {}, options = {}) {
         () => buildSessionCards(baseTurns, snapshot, nowMs, sortMode, searchQuery)
       );
 
+      const cacheRoi = buildCacheRoi(baseTurns, pricingTable);
+      const cacheMissDiagnostics = buildCacheMissDiagnostics(baseTurns, {
+        pricingTable,
+        conversations: snapshot?.conversations,
+      });
       return {
         kpi,
         topTools,
         models,
         sessions,
-        cacheRoi: buildCacheRoi(baseTurns, pricingTable),
+        cacheRoi: { ...cacheRoi, missDiagnostics: cacheMissDiagnostics },
+        cacheMissDiagnostics,
         todayHasPromptTokens,
         todayCacheRoi,
         clientSources,
@@ -4101,6 +4788,12 @@ export function computeAnalytics(query = {}, options = {}) {
       };
     });
 
+    const planRoi = computeMonthlyPlanRoi({
+      thisMonthCostUsd: ovCore.kpi.thisMonthCostUsd,
+      planTier: quota.planTier,
+      carpoolEnabled: Boolean(quota.carpool?.enabled),
+      carpoolSeats: quota.carpool?.seats || 1,
+    });
     return {
       view: "overview",
       _tabScope: tabScope || "all",
@@ -4112,12 +4805,14 @@ export function computeAnalytics(query = {}, options = {}) {
       account: quota.account,
       pools,
       quota,
+      planRoi,
       kpi: ovCore.kpi,
       topTools: ovCore.topTools,
       activeToolFilter: toolFilter,
       models: ovCore.models,
       sessions: ovCore.sessions,
       cacheRoi: ovCore.cacheRoi,
+      cacheMissDiagnostics: ovCore.cacheMissDiagnostics,
       todayHasPromptTokens: ovCore.todayHasPromptTokens,
       todayCacheRoi: ovCore.todayCacheRoi,
       live,
@@ -4240,6 +4935,7 @@ function detectConversationHitl(conv, nowMs) {
   const isRunning = conv.status === "CASCADE_RUN_STATUS_RUNNING";
   const lastUserMs = conv.lastUserInputMs || 0;
   const tools = Array.isArray(lastStep?.tools) ? lastStep.tools : [];
+  const workspaceName = conv.workspace || "default-workspace";
 
   // 1. Blocking ask_question waiting for user selection (P1-1: ANY subsequent step clears it, including GENERIC answer)
   const askMs = conv.lastAskQuestionMs || (lastStep?.hasAskQuestion || tools.includes("ask_question") ? stepMs : 0);
@@ -4255,6 +4951,7 @@ function detectConversationHitl(conv, nowMs) {
         label: "待拍板",
         conversationId: conv.conversationId,
         title: conv.rootTitle || conv.title || "Antigravity",
+        workspaceName,
         waitSec: Math.max(0, Math.round((nowMs - askMs) / 1000)),
       };
     }
@@ -4277,40 +4974,9 @@ function detectConversationHitl(conv, nowMs) {
       label: "待批阅",
       conversationId: conv.conversationId,
       title: conv.rootTitle || conv.title || "Antigravity",
+      workspaceName,
       waitSec: Math.max(0, Math.round((nowMs - reviewMs) / 1000)),
     };
-  }
-
-  // 3. Soft tool-approval hint (P1-2: anchored to transcript flush mtime & >=20s threshold; badge only, never overrides mood or fires alerts)
-  if (
-    isRunning &&
-    lastStep?.type === "PLANNER_RESPONSE" &&
-    tools.length > 0 &&
-    ageMs <= 10 * 60_000
-  ) {
-    const pendingTool = tools[tools.length - 1];
-    const isApprovalGatedTool =
-      pendingTool === "run_command" ||
-      pendingTool === "call_mcp_tool" ||
-      pendingTool.startsWith("mcp_");
-    const flushRefMs = Math.max(
-      stepMs,
-      conv.transcriptMtimeMs > 0 && conv.transcriptMtimeMs <= nowMs ? conv.transcriptMtimeMs : 0
-    );
-    const flushAgeMs = flushRefMs > 0 ? Math.max(0, nowMs - flushRefMs) : ageMs;
-    const minWaitMs = isApprovalGatedTool ? 20_000 : 45_000;
-    if (flushAgeMs >= minWaitMs) {
-      return {
-        active: true,
-        isSoft: true,
-        reason: "tool_approval",
-        label: pendingTool === "run_command" ? "待批命令" : "待确认",
-        tool: pendingTool,
-        conversationId: conv.conversationId,
-        title: conv.rootTitle || conv.title || "Antigravity",
-        waitSec: Math.max(0, Math.round(flushAgeMs / 1000)),
-      };
-    }
   }
 
   return null;
@@ -4343,10 +5009,13 @@ export function computePetState(snapshot, rawPools = [], options = {}) {
     ...(options.appStoragePath !== undefined ? { appStoragePath: options.appStoragePath } : {}),
     ...(options.accountKey !== undefined ? { accountKey: options.accountKey } : {}),
     ...(options.detectAccount !== undefined ? { detectAccount: options.detectAccount } : {}),
+    ...(options.mgyCalibrationPath !== undefined ? { mgyCalibrationPath: options.mgyCalibrationPath } : {}),
+    ...(options.mgySync !== undefined ? { mgySync: options.mgySync } : {}),
   };
+  maybeRefreshDynamicPricingAsync(configDir, { noNetwork: Boolean(options.noNetwork) });
   const pools = resolveEffectivePoolsWithPassiveSync(rawPools, snapshot, configDir, nowMs, passiveForwardOpts);
   const petSettings = options.petSettings || loadPetSettings(configDir);
-  const convList = [...snapshot.conversations.values()];
+  const convList = [...snapshot.conversations.values()].filter((c) => !c.isArchived);
 
   const runningConvs = convList
     .filter((c) => c.status === "CASCADE_RUN_STATUS_RUNNING" && !c.killed)
@@ -4406,6 +5075,7 @@ export function computePetState(snapshot, rawPools = [], options = {}) {
   // Detect tool burst (>= 3 tool calls within last 30s)
   let recentToolCalls30s = 0;
   for (const t of snapshot.allTurns) {
+    if (t.isArchived) continue;
     if (t.createdAtMs > 0 && nowMs - t.createdAtMs >= 0 && nowMs - t.createdAtMs <= 30_000) {
       recentToolCalls30s += Array.isArray(t.tools) ? t.tools.length : 0;
     }
@@ -4451,7 +5121,9 @@ export function computePetState(snapshot, rawPools = [], options = {}) {
   const modelInfo = resolveModelInfo(activeModel);
   const activePoolId = modelInfo.poolId === "claudeGpt" ? "claudeGpt" : "gemini";
 
+  const tightestPoolChoice = petSettings.pillAutoTightest ? resolveTightestQuotaPool(pools) : null;
   const pillPool =
+    tightestPoolChoice?.pool ||
     pools.find((p) => p.id === activePoolId) ||
     pools[0] || {
       id: activePoolId,
@@ -4505,13 +5177,20 @@ export function computePetState(snapshot, rawPools = [], options = {}) {
       }
     }
   }
+  const anomStateKey = `${configDir}:anomalies`;
+  const anomEval = evaluateQuotaDropAnomaly(pools, poolAnomalyStateMap.get(anomStateKey) || {}, { nowMs });
+  poolAnomalyStateMap.set(anomStateKey, anomEval.nextState);
   const alerts = {
     enabled: petSettings.alertEnabled !== false,
     thresholdUsedPct: petSettings.alertUsedThresholdPct ?? 80,
-    active: anyAlertActive,
-    triggered: anyAlertTriggered,
+    active: anyAlertActive || anomEval.anomalies.length > 0,
+    triggered: anyAlertTriggered || anomEval.triggeredAnomalies.length > 0 || anomEval.triggeredBonusResets.length > 0,
     pools: alertPools,
     items: alertItems,
+    anomalies: anomEval.anomalies,
+    triggeredAnomalies: anomEval.triggeredAnomalies,
+    bonusResets: anomEval.bonusResets,
+    triggeredBonusResets: anomEval.triggeredBonusResets,
   };
   const isHighBurn = baseHighBurn || anyAlertActive;
 
@@ -4520,27 +5199,32 @@ export function computePetState(snapshot, rawPools = [], options = {}) {
   let statusText = "待命中";
   let isRunningActive = false;
 
-  // F01: Scan root conversations for blocking HITL (ask_question / plan_review / stalled tool approval)
+  // F01: Scan root conversations for hard blocking HITL (ask_question / plan_review)
   const rootConvsSorted = convList
     .filter((c) => !c.isSubagent)
     .sort((a, b) => Math.max(b.lastStepMs || 0, b.lastModifiedMs || 0) - Math.max(a.lastStepMs || 0, a.lastModifiedMs || 0));
-  let hitl = { active: false, isSoft: false, reason: null, label: "", conversationId: null, title: "", waitSec: 0 };
-  let firstSoftHitl = null;
-  for (const rc of rootConvsSorted.slice(0, 5)) {
+  let hitl = {
+    active: false,
+    isSoft: false,
+    reason: null,
+    label: "",
+    conversationId: null,
+    title: "",
+    workspaceName: "",
+    waitSec: 0,
+  };
+  for (const rc of rootConvsSorted) {
+    const rcSortMs = Math.max(rc.lastStepMs || 0, rc.lastModifiedMs || 0);
+    if (rcSortMs <= 0 || nowMs - rcSortMs > 15 * 60_000) break;
     const found = detectConversationHitl(rc, nowMs);
-    if (!found) continue;
-    if (!found.isSoft) {
+    if (found) {
       hitl = found;
       break;
     }
-    if (!firstSoftHitl) firstSoftHitl = found;
-  }
-  if (!hitl.active && firstSoftHitl) {
-    hitl = firstSoftHitl;
   }
 
   let activeStepEndAgeMs = Number.POSITIVE_INFINITY;
-  let completion = null;
+  let errorHaltedCompletion = null;
   if (activeConv) {
     const lastStep = activeConv.lastStep;
     const stepTime = activeConv.lastStepMs || activeConv.lastModifiedMs || 0;
@@ -4564,7 +5248,7 @@ export function computePetState(snapshot, rawPools = [], options = {}) {
         activeTool = lastStep.tools[lastStep.tools.length - 1];
       }
       statusText = `星群协同中 (${activeSubagents} 子代理)`;
-    } else if (hitl.active && !hitl.isSoft && (!isRunningActive || hitl.reason === "question")) {
+    } else if (hitl.active && (!isRunningActive || hitl.reason === "question")) {
       mood = "waiting_user";
       activeTool = hitl.tool || null;
       statusText = `等待人工确认 (${hitl.label})`;
@@ -4600,26 +5284,113 @@ export function computePetState(snapshot, rawPools = [], options = {}) {
       statusText = "小憩休眠中 Zzz";
     }
 
-    // F02: Long-task completion / error split event for background peek & optional chime
-    if (mood === "done" || mood === "error_halted") {
-      const outcome = mood === "error_halted" ? "error_halted" : "done_success";
+    if (mood === "error_halted" && !activeConv.isSubagent) {
       const runBaseMs = activeConv.lastUserInputMs || activeConv.turns?.[0]?.createdAtMs || 0;
       const rawDurSec =
         runBaseMs > 0 && stepTime >= runBaseMs
           ? Math.min(3600, Math.round((stepTime - runBaseMs) / 1000))
           : 0;
-      completion = {
-        eventId: `${activeConv.conversationId}:${stepTime}:${outcome}`,
-        outcome,
+      errorHaltedCompletion = {
+        active: false,
+        eventId: `${activeConv.conversationId}:${stepTime}:error_halted`,
+        completionKey: `${activeConv.conversationId}:${stepTime}`,
+        outcome: "error_halted",
         durationSec: rawDurSec,
-        isLongTask: rawDurSec >= 30 || outcome === "error_halted",
-        title: activeConv.rootTitle || activeConv.title || "Antigravity",
+        isLongTask: true,
         conversationId: activeConv.conversationId,
+        title: activeConv.rootTitle || activeConv.title || "Antigravity",
+        workspaceName: activeConv.workspace || "default-workspace",
+        label: "",
+        completedAtMs: stepTime,
+        ageSec: Math.max(0, Math.round(ageMs / 1000)),
       };
     }
   } else if (anyAlertActive) {
     mood = "high_burn";
     statusText = "额度余量低于告警线，注意消耗节奏";
+  }
+
+  // F02 + Session Completion Header Hint: scan all recent root conversations (not subagents)
+  let bestCompletedRoot = null;
+  for (const rc of rootConvsSorted) {
+    const rcSortMs = Math.max(rc.lastStepMs || 0, rc.lastModifiedMs || 0);
+    if (rcSortMs <= 0 || nowMs - rcSortMs > 10 * 60_000) break;
+    if (rc.killed || rc.lastStep?.isErrorStatus) continue;
+    if (/CANCEL/i.test(rc.lastStep?.status || "")) continue;
+    const isExplicitIdleOrDone =
+      rc.status === "CASCADE_RUN_STATUS_IDLE" ||
+      rc.status === "CASCADE_RUN_STATUS_DONE" ||
+      rc.status === "CASCADE_RUN_STATUS_COMPLETED";
+    if (!isExplicitIdleOrDone) continue;
+    if (hitl.active && hitl.conversationId === rc.conversationId) continue;
+    if (detectConversationHitl(rc, nowMs)?.active) continue;
+
+    const hasRealWork = rc.lastStep
+      ? rc.lastStep.type !== "USER_INPUT" &&
+        rc.lastStep.type !== "SYSTEM_MESSAGE" &&
+        ((rc.turns?.length || 0) > 0 ||
+          Boolean(rc.lastStep.hasContent) ||
+          (rc.lastStep.tools?.length || 0) > 0 ||
+          rc.stepCount > 0)
+      : (rc.turns?.length || 0) > 0;
+    if (!hasRealWork) continue;
+
+    const completedAtMs = rc.lastStepEndMs || rc.lastStepMs || rc.lastModifiedMs || 0;
+    if (completedAtMs <= 0 || completedAtMs > nowMs + 5_000) continue;
+    const rcAgeMs = Math.max(0, nowMs - completedAtMs);
+    const isExplicitDoneStatus =
+      rc.status === "CASCADE_RUN_STATUS_DONE" || rc.status === "CASCADE_RUN_STATUS_COMPLETED";
+    const isFreshCompletion =
+      rcAgeMs < 45_000 ||
+      (rcAgeMs <= 90_000 && (Boolean(rc.lastStep?.hasContent) || isExplicitDoneStatus));
+    if (!isFreshCompletion) continue;
+
+    if (!bestCompletedRoot || completedAtMs > bestCompletedRoot.completedAtMs) {
+      bestCompletedRoot = { conv: rc, completedAtMs, ageMs: rcAgeMs };
+    }
+  }
+
+  let completion = {
+    active: false,
+    eventId: null,
+    completionKey: "",
+    outcome: null,
+    durationSec: 0,
+    isLongTask: false,
+    conversationId: null,
+    title: "",
+    workspaceName: "",
+    label: "",
+    completedAtMs: 0,
+    ageSec: 0,
+  };
+  if (
+    bestCompletedRoot &&
+    (!errorHaltedCompletion || bestCompletedRoot.completedAtMs >= errorHaltedCompletion.completedAtMs)
+  ) {
+    const rc = bestCompletedRoot.conv;
+    const runBaseMs = rc.lastUserInputMs || rc.turns?.[0]?.createdAtMs || 0;
+    const rawDurSec =
+      runBaseMs > 0 && bestCompletedRoot.completedAtMs >= runBaseMs
+        ? Math.min(3600, Math.round((bestCompletedRoot.completedAtMs - runBaseMs) / 1000))
+        : 0;
+    const stableKeyMs = rc.lastStepMs || bestCompletedRoot.completedAtMs;
+    completion = {
+      active: true,
+      eventId: `${rc.conversationId}:${stableKeyMs}:done_success`,
+      completionKey: `${rc.conversationId}:${stableKeyMs}`,
+      outcome: "done_success",
+      durationSec: rawDurSec,
+      isLongTask: rawDurSec >= 30,
+      conversationId: rc.conversationId,
+      title: rc.rootTitle || rc.title || "Antigravity",
+      workspaceName: rc.workspace || "default-workspace",
+      label: "已完成",
+      completedAtMs: bestCompletedRoot.completedAtMs,
+      ageSec: Math.max(0, Math.round(bestCompletedRoot.ageMs / 1000)),
+    };
+  } else if (errorHaltedCompletion) {
+    completion = errorHaltedCompletion;
   }
 
   // F07: TTFT stall detection vs model historical P90 TTFT (P1-3: uses completedAtMs/mtime so long tools aren't counted as TTFT wait)
@@ -4634,6 +5405,9 @@ export function computePetState(snapshot, rawPools = [], options = {}) {
     waitSec: thinkingWaitSec,
     p90Sec: Number(p90TtftSec.toFixed(1)),
     thresholdSec: ttftThresholdSec,
+    conversationId: activeConv ? activeConv.rootConversationId || activeConv.conversationId : null,
+    title: activeConv?.rootTitle || activeConv?.title || "",
+    workspaceName: activeConv?.workspace || "",
   };
 
   // F12: Smart deferred rest (45m stretch) + 20-20-20 eye-care rhythm (20m look-away)
@@ -4737,8 +5511,10 @@ export function computePetState(snapshot, rawPools = [], options = {}) {
       : snapshot.allTurns;
   const todayStr = formatLocalDate(nowMs, timeZone);
   const start30d = addCalendarDays(todayStr, -29);
+  const thisMonthPrefix = todayStr.slice(0, 7);
   const todayStats = { totalTokens: 0, turns: 0, costUsd: 0, cacheSavedUsd: 0 };
   const last30dStats = { totalTokens: 0, turns: 0, costUsd: 0 };
+  let petThisMonthCostUsd = 0;
   let todayInput = 0;
   let todayCacheRead = 0;
   let allInput = 0;
@@ -4759,6 +5535,9 @@ export function computePetState(snapshot, rawPools = [], options = {}) {
       last30dStats.totalTokens += t.totalTokens || 0;
       last30dStats.turns += 1;
       last30dStats.costUsd += t.costUsd || 0;
+    }
+    if (typeof t.localDate === "string" && t.localDate.startsWith(thisMonthPrefix)) {
+      petThisMonthCostUsd += t.costUsd || 0;
     }
   }
   todayStats.cacheSavedUsd = Number(todayStats.cacheSavedUsd.toFixed(4));
@@ -4836,7 +5615,7 @@ export function computePetState(snapshot, rawPools = [], options = {}) {
       return {
         conversationId: c.conversationId,
         title: c.rootTitle || c.title || "Antigravity",
-        workspaceName: c.workspace || "default",
+        workspaceName: c.workspace || "default-workspace",
         status: runStatus,
         hitlLabel: cHitl?.label || "",
         contextPct: cCtxPct,
@@ -4870,10 +5649,19 @@ export function computePetState(snapshot, rawPools = [], options = {}) {
 
   const quota = buildQuotaSummaryObject(pools, {
     passiveGemini5hAnchor: snapshot?.latestSwarmGemini5hQuota || null,
+    passiveClaude5hAnchor: snapshot?.latestSwarmClaude5hQuota || null,
     configDir,
     allTurns: snapshot?.allTurns,
     nowMs,
+    anomalies: anomEval.anomalies,
+    bonusResets: anomEval.bonusResets,
     ...passiveForwardOpts,
+  });
+  const planRoi = computeMonthlyPlanRoi({
+    thisMonthCostUsd: petThisMonthCostUsd,
+    planTier: quota.planTier,
+    carpoolEnabled: Boolean(quota.carpool?.enabled),
+    carpoolSeats: quota.carpool?.seats || 1,
   });
 
   return {
@@ -4923,7 +5711,10 @@ export function computePetState(snapshot, rawPools = [], options = {}) {
     achievements,
     weather,
     pill: {
+      poolId: pillPool.id || activePoolId,
       poolLabel: pillPoolMeta.pillLabel || "Gemini",
+      autoTightest: Boolean(petSettings.pillAutoTightest),
+      tightestWindow: tightestPoolChoice?.window || null,
       sourceMode: pillSourceMode,
       fiveHourRemainingPct,
       weeklyRemainingPct,
@@ -4960,6 +5751,7 @@ export function computePetState(snapshot, rawPools = [], options = {}) {
     },
     today: todayStats,
     last30d: last30dStats,
+    planRoi,
     activeModel: {
       id: activeModel,
       displayName: modelInfo.displayName,
@@ -5312,13 +6104,9 @@ export function importSettingsBackup(payload = {}, options = {}) {
     };
     fs.mkdirSync(configDir, { recursive: true });
     const quotaPath = path.join(configDir, "quota_config.json");
-    const tmpPath = `${quotaPath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    fs.writeFileSync(tmpPath, `${JSON.stringify(candidate, null, 2)}\n`, "utf8");
-    fs.renameSync(tmpPath, quotaPath);
+    writeFileAtomicSync(quotaPath, `${JSON.stringify(candidate, null, 2)}\n`, { encoding: "utf8" });
     quotaConfig = loadQuotaConfig(configDir);
-    const tmpNorm = `${quotaPath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    fs.writeFileSync(tmpNorm, `${JSON.stringify(quotaConfig, null, 2)}\n`, "utf8");
-    fs.renameSync(tmpNorm, quotaPath);
+    writeFileAtomicSync(quotaPath, `${JSON.stringify(quotaConfig, null, 2)}\n`, { encoding: "utf8" });
   }
 
   return {

@@ -1,11 +1,15 @@
-import { execFile } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { scanBrainStorage, validateBrainRevealPath } from "./brain-stats.mjs";
 import { computeAchievements } from "./achievements.mjs";
 import { ingestDroppedItems } from "./dropzone.mjs";
+import {
+  getPlatformCapabilities,
+  isSameResolvedPath,
+  revealPathInFileManager,
+} from "./platform.mjs";
 import {
   DEFAULT_CONFIG_DIR,
   calibrateQuota,
@@ -127,6 +131,7 @@ function normalizeStateForSignature(state) {
         ...state.pet,
         continuousActiveMinutes: Math.floor(Number(state.pet.continuousActiveMinutes) || 0),
         hitl: state.pet.hitl ? { ...state.pet.hitl, waitSec: 0 } : state.pet.hitl,
+        completion: state.pet.completion ? { ...state.pet.completion, ageSec: 0 } : state.pet.completion,
         ttftStall: state.pet.ttftStall
           ? {
               ...state.pet.ttftStall,
@@ -226,6 +231,24 @@ export function createAppServer(options = {}) {
 
   const startedAtMs = Date.now();
   const sseClients = new Set();
+  let focusSeq = 0;
+  let lastFocusEvent = null;
+  let lastFocusListenerSeenAtMs = 0;
+  const focusWaiters = new Set();
+
+  function resolveAllFocusWaiters(payload) {
+    const waiters = [...focusWaiters];
+    focusWaiters.clear();
+    for (const w of waiters) {
+      clearTimeout(w.timer);
+      try {
+        w.resolve(payload);
+      } catch {
+        // ignore
+      }
+    }
+    return waiters.length;
+  }
   let sharedPollTimer = null;
   let sharedHeartbeatTimer = null;
   let boundPort = 0;
@@ -332,6 +355,7 @@ export function createAppServer(options = {}) {
         pools,
         timeZone,
         nowMs,
+        antigravityDir,
       }
     );
   }
@@ -788,15 +812,8 @@ export function createAppServer(options = {}) {
           return;
         }
         try {
-          if (process.platform === "darwin") {
-            await new Promise((resolve, reject) => {
-              execFile("open", ["-R", check.resolvedPath], (err) => {
-                if (err) reject(err);
-                else resolve();
-              });
-            });
-          }
-          sendJson(req, res, 200, { ok: true, path: check.resolvedPath });
+          const revealRes = await revealPathInFileManager(check.resolvedPath);
+          sendJson(req, res, 200, { ok: true, path: check.resolvedPath, fileManager: revealRes.fileManager });
         } catch (err) {
           sendJson(req, res, 500, { ok: false, error: err?.message || "Failed to reveal path" });
         }
@@ -820,9 +837,13 @@ export function createAppServer(options = {}) {
           antigravityDir,
           configDir,
         });
+        const binDir = path.resolve(__dirname, "..", "plugin", "bin");
+        const capabilities = getPlatformCapabilities(binDir);
         sendJson(req, res, 200, {
           ok: true,
           ...doctor,
+          platform: capabilities.platform,
+          capabilities,
           port: boundPort,
           uptimeMs: Math.max(0, Date.now() - startedAtMs),
         });
@@ -934,7 +955,7 @@ export function createAppServer(options = {}) {
       if (method === "GET" && pathname === "/api/settings/backup") {
         sendJson(req, res, 200, {
           ok: true,
-          version: "3.4.0",
+          version: "3.5.0",
           exportedAt: new Date(getNowMs()).toISOString(),
           quotaConfig: loadQuotaConfig(
             configDir,
@@ -964,6 +985,89 @@ export function createAppServer(options = {}) {
           sendJson(req, res, 200, { ok: true, ...restored, state: nextState });
         } catch (err) {
           sendJson(req, res, err?.statusCode || 400, { ok: false, error: err?.message || "Settings import failed" });
+        }
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/focus-conversation") {
+        let body;
+        try {
+          body = await readJsonBody(req);
+        } catch (err) {
+          sendJson(req, res, 400, { ok: false, error: err.message });
+          return;
+        }
+        const conversationId = String(body?.conversationId || "").trim();
+        if (!conversationId) {
+          sendJson(req, res, 400, { ok: false, error: "Missing conversationId" });
+          return;
+        }
+        const nowMs = Date.now();
+        focusSeq += 1;
+        lastFocusEvent = {
+          seq: focusSeq,
+          conversationId,
+          title: String(body?.title || "").trim(),
+          workspaceName: String(body?.workspaceName || "").trim(),
+          atMs: nowMs,
+          delivered: false,
+        };
+        const wokenCount = resolveAllFocusWaiters({ ok: true, ...lastFocusEvent });
+        if (wokenCount > 0) {
+          lastFocusEvent.delivered = true;
+          lastFocusListenerSeenAtMs = nowMs;
+        }
+        const listenerBetweenPolls =
+          lastFocusListenerSeenAtMs > 0 && nowMs - lastFocusListenerSeenAtMs < 1500;
+        sendJson(req, res, 200, {
+          ok: true,
+          seq: focusSeq,
+          deliveredToSidecarUi: wokenCount > 0 || listenerBetweenPolls,
+          activeListeners: wokenCount,
+          deferredReplayWindowSec: 30,
+        });
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/focus-conversation/wait") {
+        const nowMs = Date.now();
+        const after = Math.max(0, Number(url.searchParams.get("after")) || 0);
+        const canReplayDeferred =
+          lastFocusEvent &&
+          nowMs - lastFocusEvent.atMs < 30_000 &&
+          lastFocusEvent.seq > after &&
+          (after > 0 || !lastFocusEvent.delivered);
+        if (canReplayDeferred) {
+          lastFocusEvent.delivered = true;
+          lastFocusListenerSeenAtMs = nowMs;
+          sendJson(req, res, 200, { ok: true, ...lastFocusEvent });
+          return;
+        }
+        const timeoutMs = Math.max(100, Math.min(20_000, Number(url.searchParams.get("timeoutMs")) || 12_000));
+        const payload = await new Promise((resolve) => {
+          const waiter = { resolve, timer: null };
+          const onClose = () => {
+            if (res.writableEnded) return;
+            if (!focusWaiters.has(waiter)) return;
+            focusWaiters.delete(waiter);
+            clearTimeout(waiter.timer);
+            if (focusWaiters.size === 0) {
+              lastFocusListenerSeenAtMs = 0;
+            }
+            resolve(null);
+          };
+          res.once("close", onClose);
+          waiter.timer = setTimeout(() => {
+            res.off?.("close", onClose);
+            focusWaiters.delete(waiter);
+            lastFocusListenerSeenAtMs = Date.now();
+            resolve({ ok: true, seq: focusSeq, timeout: true });
+          }, timeoutMs);
+          waiter.timer.unref?.();
+          focusWaiters.add(waiter);
+        });
+        if (payload && !res.writableEnded) {
+          sendJson(req, res, 200, payload);
         }
         return;
       }
@@ -1005,6 +1109,7 @@ export function createAppServer(options = {}) {
       }
     }
     stopSharedSseTimersIfIdle();
+    resolveAllFocusWaiters({ ok: true, seq: focusSeq, shutdown: true });
   }
 
   server.on("close", cleanupAllSse);
@@ -1073,7 +1178,8 @@ function isExecutedDirectly() {
   if (!process.argv[1]) return false;
   try {
     const entryReal = fs.realpathSync(process.argv[1]);
-    return import.meta.url === pathToFileURL(entryReal).href;
+    const selfReal = fs.realpathSync(fileURLToPath(import.meta.url));
+    return isSameResolvedPath(selfReal, entryReal);
   } catch {
     return false;
   }

@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { VALID_PROP_IDS } from "./achievements.mjs";
 import { DEFAULT_CONFIG_DIR, ensureMigratedConfigDir } from "./config-dir.mjs";
+import { isPathInsideDir, writeFileAtomicSync } from "./platform.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -52,6 +53,7 @@ export const DEFAULT_PET_SETTINGS = Object.freeze({
   showSpeechBubble: true,
   showPill: false,
   compactPill: false,
+  pillAutoTightest: false,
   roamEnabled: false,
   roamScope: "fullscreen",
   edgePeekEnabled: true,
@@ -93,13 +95,13 @@ function resolveInsideDir(baseDir, relPath, { allowNested = false } = {}) {
   }
   const resolvedBase = path.resolve(baseDir);
   const resolvedTarget = path.resolve(resolvedBase, normalizedRel);
-  if (resolvedTarget !== resolvedBase && !resolvedTarget.startsWith(`${resolvedBase}${path.sep}`)) {
+  if (!isPathInsideDir(resolvedTarget, resolvedBase, { strict: false })) {
     throw makeHttpError(403, "Path traversal rejected");
   }
   if (fs.existsSync(resolvedTarget) && fs.existsSync(resolvedBase)) {
     const realBase = fs.realpathSync(resolvedBase);
     const realTarget = fs.realpathSync(resolvedTarget);
-    if (realTarget !== realBase && !realTarget.startsWith(`${realBase}${path.sep}`)) {
+    if (!isPathInsideDir(realTarget, realBase, { strict: false })) {
       throw makeHttpError(403, "Symlink traversal rejected");
     }
   }
@@ -411,6 +413,10 @@ function normalizeSettings(raw, configDir = DEFAULT_CONFIG_DIR) {
     showPill: typeof s.showPill === "boolean" ? s.showPill : DEFAULT_PET_SETTINGS.showPill,
     compactPill:
       typeof s.compactPill === "boolean" ? s.compactPill : DEFAULT_PET_SETTINGS.compactPill,
+    pillAutoTightest:
+      typeof s.pillAutoTightest === "boolean"
+        ? s.pillAutoTightest
+        : DEFAULT_PET_SETTINGS.pillAutoTightest,
     roamEnabled:
       typeof s.roamEnabled === "boolean" ? s.roamEnabled : DEFAULT_PET_SETTINGS.roamEnabled,
     roamScope,
@@ -475,11 +481,7 @@ export function loadPetSettings(configDir = DEFAULT_CONFIG_DIR) {
 }
 
 function writeTextFileAtomic(targetPath, content) {
-  const dir = path.dirname(targetPath);
-  fs.mkdirSync(dir, { recursive: true });
-  const tmpPath = `${targetPath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  fs.writeFileSync(tmpPath, content, "utf8");
-  fs.renameSync(tmpPath, targetPath);
+  writeFileAtomicSync(targetPath, content, { encoding: "utf8" });
 }
 
 /**

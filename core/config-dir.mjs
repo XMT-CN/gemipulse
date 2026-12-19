@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { isSameResolvedPath } from "./platform.mjs";
 
 export const DEFAULT_CONFIG_DIR = path.join(os.homedir(), ".gemini", "config", "gemipulse");
 export const LEGACY_CONFIG_DIR = path.join(os.homedir(), ".gemini", "config", "agy-pet-monitor");
@@ -21,7 +22,7 @@ export function ensureMigratedConfigDir(configDir = DEFAULT_CONFIG_DIR, options 
     const targetDir = options.targetDir || DEFAULT_CONFIG_DIR;
     const legacyDir = options.legacyDir || LEGACY_CONFIG_DIR;
 
-    if (!configDir || path.resolve(configDir) !== path.resolve(targetDir)) {
+    if (!configDir || !isSameResolvedPath(configDir, targetDir)) {
       return false;
     }
     if (fs.existsSync(targetDir) || !fs.existsSync(legacyDir)) {

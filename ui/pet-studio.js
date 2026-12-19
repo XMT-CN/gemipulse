@@ -29,6 +29,7 @@
     ['showSpeechBubble', '气泡提示'],
     ['showPill', '状态胶囊'],
     ['compactPill', '紧凑胶囊'],
+    ['pillAutoTightest', '⚡ 胶囊自动最紧'],
     ['roamEnabled', '桌面漫步'],
     ['edgePeekEnabled', '空闲自动躲边框探头'],
     ['restReminderEnabled', '久坐护眼智能顺延 (45m)'],
@@ -99,6 +100,7 @@
     showSpeechBubble: true,
     showPill: false,
     compactPill: false,
+    pillAutoTightest: false,
     roamEnabled: false,
     roamScope: 'fullscreen',
     edgePeekEnabled: true,
@@ -325,9 +327,9 @@
       }
     }
 
-    // 2. Theme switcher
+    // 2. Theme switcher (scoped strictly to theme buttons so roam/focus segments keep their .active state!)
     const currentThemeMode = window.GemiPulseTheme?.getMode?.() || s.themeMode || 'system';
-    for (const btn of rootEl.querySelectorAll('.theme-switch-btn')) {
+    for (const btn of rootEl.querySelectorAll('.theme-switch-btn[data-theme-mode]')) {
       btn.classList.toggle('active', btn.dataset.themeMode === currentThemeMode);
     }
 
@@ -370,6 +372,14 @@
     for (const btn of rootEl.querySelectorAll('.roam-scope-btn')) {
       btn.classList.toggle('active', btn.dataset.roamScope === curRoamScope);
       btn.disabled = state.mcpSandbox;
+    }
+
+    // 6c. Focus timer segmented switcher
+    const activeFocusMin = Number(s.focusEndAtMs || 0) > Date.now() ? Number(s.focusMinutes || 0) : 0;
+    for (const btn of rootEl.querySelectorAll('.focus-timer-btn[data-focus-min]')) {
+      const mins = Number(btn.dataset.focusMin || 0);
+      btn.classList.toggle('active', mins > 0 && activeFocusMin === mins);
+      btn.disabled = state.mcpSandbox || (mins === 0 && activeFocusMin === 0);
     }
 
     // 7. Custom phrases textarea (NEVER overwrite while user is typing!)
@@ -477,7 +487,7 @@
           queueSaveSettings({ themeMode: mode }, true);
         }
         state.settings.themeMode = mode;
-        for (const sibling of themeSeg.querySelectorAll('.theme-switch-btn')) {
+        for (const sibling of themeSeg.querySelectorAll('.theme-switch-btn[data-theme-mode]')) {
           sibling.classList.toggle('active', sibling.dataset.themeMode === mode);
         }
       });
@@ -559,6 +569,7 @@
     alertBox.append(alertHead, alertSliderRow);
 
     // Behavior toggles
+    const isWindowsHost = /win/i.test(String(navigator.userAgentData?.platform || navigator.platform || navigator.userAgent || ''));
     const toggles = h('div', 'studio-toggles');
     const toggleMap = {};
     for (const [key, label] of TOGGLE_ITEMS) {
@@ -575,7 +586,10 @@
         queueSaveSettings({ [key]: chk.checked }, true);
       });
       toggleMap[key] = chk;
-      wrap.append(chk, h('span', '', label));
+      const displayLabel = key === 'desktopPetEnabled' && isWindowsHost
+        ? `${label} (Win11 独立浮窗即将上线)`
+        : label;
+      wrap.append(chk, h('span', '', displayLabel));
       toggles.appendChild(wrap);
     }
 
@@ -611,9 +625,10 @@
     const activeFocusMin = Number(state.settings.focusEndAtMs || 0) > nowMs ? Number(state.settings.focusMinutes || 0) : 0;
     for (const [mins, label] of [[25, '25m 番茄'], [45, '45m 深度'], [0, '取消']]) {
       const btn = Object.assign(
-        h('button', `theme-switch-btn${mins > 0 && activeFocusMin === mins ? ' active' : ''}`, label),
+        h('button', `theme-switch-btn focus-timer-btn${mins > 0 && activeFocusMin === mins ? ' active' : ''}`, label),
         { type: 'button', disabled: state.mcpSandbox || (mins === 0 && activeFocusMin === 0) }
       );
+      btn.dataset.focusMin = String(mins);
       btn.addEventListener('click', () => {
         const patch = mins > 0
           ? { focusMinutes: mins, focusEndAtMs: Date.now() + mins * 60_000 }
@@ -917,13 +932,14 @@
     stickyBar.appendChild(stickyMsg);
 
     rootEl.append(bar, renderGallerySection(), renderAchievementsSection(), renderControlsSection(), renderImporterSection(), stickyBar);
+    window.__agyInitLiquidGlassSegments?.(rootEl);
   }
 
   window.addEventListener('gemipulse:theme-changed', (ev) => {
     const mode = ev?.detail?.mode;
     if (mode && state.settings) state.settings.themeMode = mode;
     if (!rootEl) return;
-    for (const btn of rootEl.querySelectorAll('.theme-switch-btn')) {
+    for (const btn of rootEl.querySelectorAll('.theme-switch-btn[data-theme-mode]')) {
       btn.classList.toggle('active', btn.dataset.themeMode === mode);
     }
   });

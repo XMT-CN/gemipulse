@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import Darwin
 import Foundation
 import ImageIO
@@ -283,7 +284,7 @@ final class AlwaysHoverWKWebView: WKWebView {
         dispatchWindowPointHover(winPt, phase: phase, force: force)
     }
 
-    private func dispatchWindowPointHover(_ winPt: NSPoint, phase: String, force: Bool = false) {
+    func dispatchWindowPointHover(_ winPt: NSPoint, phase: String, force: Bool = false) {
         guard bounds.width > 1, bounds.height > 1 else { return }
         let now = ProcessInfo.processInfo.systemUptime
         if phase == "move" && !force && (now - lastInactiveDispatchUptime) < (1.0 / 90.0) {
@@ -307,7 +308,6 @@ final class AlwaysHoverWKWebView: WKWebView {
 
     override func mouseEntered(with event: NSEvent) {
         if isOurAlwaysTrackingEvent(event) {
-            guard needsInactiveSyntheticHover else { return }
             inactiveCursorInside = true
             dispatchWindowPointHover(event.locationInWindow, phase: "move", force: true)
             return
@@ -317,7 +317,6 @@ final class AlwaysHoverWKWebView: WKWebView {
 
     override func mouseMoved(with event: NSEvent) {
         super.mouseMoved(with: event)
-        guard needsInactiveSyntheticHover else { return }
         inactiveCursorInside = true
         dispatchWindowPointHover(event.locationInWindow, phase: "move")
     }
@@ -409,6 +408,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private var lastCursorEvalTime: TimeInterval = 0
     private var cursorWasNearPet = false
     private var cursorWasInsidePet = false
+    private var cursorWasInsideModal = false
 
     // Pet Settings & Smooth Velocity-Coupled Roam state
     private var petScale: CGFloat = 1.0
@@ -432,6 +432,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private var focusEndAtMs: Double = 0
     private var pendingSecretClipboardChangeCount: Int = -1
     private var pendingRedactedClipboardText: String?
+    private var isInternalClipboardSwapActive = false
+    private var focusNavigationGeneration: UInt64 = 0
+    private let focusNavigationQueue = DispatchQueue(label: "dev.gemipulse.focus-nav", qos: .userInitiated)
     private var backgroundCelebrateRevertTimer: Timer?
     private var roamTimer: Timer?
     private var roamResumeTimer: Timer?
@@ -691,17 +694,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                     }
                     return
                 }
+                self.updateModalHoverFromGlobalCursor(NSEvent.mouseLocation)
                 self.handleDesktopPointerMoved()
             }
         }
         localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] event in
             guard let self else { return event }
             if let win = event.window, win === self.modalWindow {
+                if event.type == .mouseMoved && self.isModalLoaded {
+                    self.cursorWasInsideModal = true
+                    self.modalWebView?.dispatchWindowPointHover(event.locationInWindow, phase: "move")
+                }
                 if self.cursorWasInsidePet || self.cursorWasNearPet {
                     self.handleDesktopPointerMoved()
                 }
                 return event
             }
+            self.updateModalHoverFromGlobalCursor(NSEvent.mouseLocation)
             self.handleDesktopPointerMoved()
             return event
         }
@@ -864,6 +873,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             if !shouldIgnore && isPetLoaded && (!NSApp.isActive || !panel.isKeyWindow) {
                 petWebView?.dispatchScreenHover(screenPoint: mouseLoc, phase: "move", force: true)
             }
+        }
+    }
+
+    private func updateModalHoverFromGlobalCursor(_ mouse: NSPoint) {
+        guard let win = modalWindow, win.isVisible, isModalLoaded else {
+            cursorWasInsideModal = false
+            return
+        }
+        let inside = win.frame.contains(mouse)
+        if inside {
+            cursorWasInsideModal = true
+            modalWebView?.dispatchScreenHover(screenPoint: mouse, phase: "move")
+        } else if cursorWasInsideModal {
+            cursorWasInsideModal = false
+            modalWebView?.dispatchScreenHover(screenPoint: mouse, phase: "leave", force: true)
         }
     }
 
@@ -1245,6 +1269,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private func pollClipboardForQuotaSync() {
         // P1-10: Never read pasteboard unless user explicitly opted into auto-sync or clipboard secret guard!
         guard (clipboardAutoSyncEnabled || clipboardGuardEnabled),
+              !isInternalClipboardSwapActive,
               !isTerminating,
               !isScreenSleeping,
               !clipboardOcrInFlight,
@@ -1838,7 +1863,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         modalWebView.allowsMagnification = false
         modalWebView.navigationDelegate = self
 
-        modalWindow.contentView = modalWebView
+        // Keep modalWebView as top sibling above native macOS 26 NSGlassEffectView (or NSVisualEffectView fallback)
+        // so NSGlassEffectView's internal _NSCoreHostingView never sits over WKWebView or disrupts mouseMoved/hover.
+        let rootContainer = NSView(frame: NSRect(origin: .zero, size: initialFrame.size))
+        rootContainer.autoresizingMask = [.width, .height]
+        rootContainer.wantsLayer = true
+        rootContainer.layer?.cornerRadius = 14
+        rootContainer.layer?.masksToBounds = true
+
+        if #available(macOS 26.0, *) {
+            let glassView = NSGlassEffectView(frame: rootContainer.bounds)
+            glassView.autoresizingMask = [.width, .height]
+            glassView.cornerRadius = 14
+            glassView.style = .regular
+            rootContainer.addSubview(glassView)
+        } else {
+            let effectView = NSVisualEffectView(frame: rootContainer.bounds)
+            effectView.autoresizingMask = [.width, .height]
+            effectView.material = .hudWindow
+            effectView.blendingMode = .behindWindow
+            effectView.state = .active
+            rootContainer.addSubview(effectView)
+        }
+
+        modalWebView.frame = rootContainer.bounds
+        rootContainer.addSubview(modalWebView)
+        modalWindow.contentView = rootContainer
     }
 
     // MARK: - Drag-and-Throw Gravity Physics + Edge Perching
@@ -2415,6 +2465,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         } else if webView === modalWebView {
             isModalLoaded = true
             modalWindow.invalidateShadow()
+            if modalWindow.isVisible {
+                modalWindow.makeFirstResponder(modalWebView)
+            }
             if let pending = pendingModalTarget {
                 pendingModalTarget = nil
                 applyModalViewJS(view: pending.view, model: pending.model, subview: pending.subview)
@@ -2676,7 +2729,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             handleReadClipboard(in: petWebView, payload: payload)
 
         case "activateAntigravityApp":
-            activateAntigravityHostApp()
+            let rawConvId = (payload["conversationId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawTitle = (payload["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawWorkspace = (payload["workspaceName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawCompletionKey = (payload["completionKey"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let sidecarDelivered = (payload["sidecarDelivered"] as? Bool) ?? false
+            activateAntigravityHostApp(
+                conversationId: (rawConvId?.isEmpty == false) ? rawConvId : nil,
+                title: (rawTitle?.isEmpty == false) ? rawTitle : nil,
+                workspaceName: (rawWorkspace?.isEmpty == false) ? rawWorkspace : nil,
+                sidecarDelivered: sidecarDelivered,
+                completionKey: (rawCompletionKey?.isEmpty == false) ? rawCompletionKey : nil
+            )
 
         case "redactClipboardSecrets":
             handleRedactClipboardSecrets()
@@ -3917,19 +3981,802 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         return front.activationPolicy == .regular && front.localizedName == "Antigravity"
     }
 
-    private func activateAntigravityHostApp() {
+    nonisolated private static func normalizeWindowMatchText(_ text: String?) -> String {
+        guard let text else { return "" }
+        return text
+            .lowercased()
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+    }
+
+    nonisolated private static func sanitizeSearchQuery(_ text: String?) -> String {
+        guard let text else { return "" }
+        let collapsed = text
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        if collapsed.count <= 80 {
+            return collapsed
+        }
+        return String(collapsed.prefix(80))
+    }
+
+    nonisolated private static func windowTitleMatchesTarget(_ normWin: String, usableTitle: String) -> Bool {
+        guard !normWin.isEmpty, !usableTitle.isEmpty else { return false }
+        if normWin.contains(usableTitle) {
+            return true
+        }
+        if usableTitle.count > 10 {
+            let prefix10 = String(usableTitle.prefix(10))
+            if normWin.contains(prefix10) {
+                return true
+            }
+        }
+        // Handle narrow/truncated window titles like "bpsp清洁..." or "project display visibilit..."
+        var head = normWin
+        if let dashRange = head.range(of: " - ") {
+            head = String(head[..<dashRange.lowerBound])
+        }
+        while head.hasSuffix(".") || head.hasSuffix("…") {
+            head.removeLast()
+        }
+        head = head.trimmingCharacters(in: .whitespacesAndNewlines)
+        if head.count >= 4 && usableTitle.hasPrefix(head) {
+            return true
+        }
+        return false
+    }
+
+    nonisolated private static func axAttr(_ element: AXUIElement, _ attr: String) -> AnyObject? {
+        var value: CFTypeRef?
+        return AXUIElementCopyAttributeValue(element, attr as CFString, &value) == .success ? value : nil
+    }
+
+    nonisolated private static func axString(_ element: AXUIElement, _ attr: String) -> String {
+        (axAttr(element, attr) as? String) ?? ""
+    }
+
+    nonisolated private static func axBool(_ element: AXUIElement, _ attr: String) -> Bool? {
+        if let num = axAttr(element, attr) as? NSNumber {
+            return num.boolValue
+        }
+        return nil
+    }
+
+    nonisolated private static func axChildren(_ element: AXUIElement) -> [AXUIElement] {
+        (axAttr(element, kAXChildrenAttribute as String) as? [AXUIElement]) ?? []
+    }
+
+    nonisolated private static func axActions(_ element: AXUIElement) -> [String] {
+        var names: CFArray?
+        guard AXUIElementCopyActionNames(element, &names) == .success,
+              let list = names as? [String] else {
+            return []
+        }
+        return list
+    }
+
+    nonisolated private static func axUrlString(_ element: AXUIElement) -> String {
+        guard let raw = axAttr(element, kAXURLAttribute as String) else { return "" }
+        if let u = raw as? URL { return u.absoluteString }
+        if let u = raw as? NSURL { return u.absoluteString ?? "" }
+        if let s = raw as? String { return s }
+        return ""
+    }
+
+    nonisolated private static func extractConversationIdFromUrl(_ rawUrl: String) -> String? {
+        guard !rawUrl.isEmpty, let markerRange = rawUrl.range(of: "/c/") else {
+            return nil
+        }
+        let tail = rawUrl[markerRange.upperBound...]
+        let endIdx = tail.firstIndex(where: { $0 == "?" || $0 == "#" || $0 == "/" }) ?? tail.endIndex
+        let rawId = String(tail[..<endIdx]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let decoded = (rawId.removingPercentEncoding ?? rawId).lowercased()
+        return decoded.count >= 4 ? decoded : nil
+    }
+
+    nonisolated private static func urlMatchesConversationId(_ rawUrl: String, targetId: String) -> Bool {
+        guard !targetId.isEmpty, let extracted = extractConversationIdFromUrl(rawUrl) else {
+            return false
+        }
+        return extracted == targetId.lowercased()
+    }
+
+    nonisolated private static func isHostWebAreaUrl(_ url: String) -> Bool {
+        let lower = url.lowercased()
+        return lower.hasPrefix("http://127.0.0.1:") ||
+            lower.hasPrefix("http://localhost:") ||
+            lower.hasPrefix("https://") ||
+            lower.hasPrefix("plugin:")
+    }
+
+    nonisolated private static func collectAntigravityWindows(appEl: AXUIElement) -> [AXUIElement] {
+        var result: [AXUIElement] = []
+        if let wins = axAttr(appEl, kAXWindowsAttribute as String) as? [AXUIElement] {
+            result.append(contentsOf: wins)
+        }
+        for fallbackAttr in [kAXMainWindowAttribute as String, kAXFocusedWindowAttribute as String] {
+            if let candRaw = axAttr(appEl, fallbackAttr) {
+                let cand = candRaw as! AXUIElement
+                if !result.contains(where: { CFEqual($0, cand) }) {
+                    result.append(cand)
+                }
+            }
+        }
+        return result
+    }
+
+    // BFS shallowest-first so nested Sidecar / MCP / Browser iframes never shadow the top-level Antigravity host AXWebArea.
+    nonisolated private static func findPrimaryWebArea(_ win: AXUIElement) -> (element: AXUIElement, url: String, title: String)? {
+        var queue: [(AXUIElement, Int)] = [(win, 0)]
+        var idx = 0
+        var visited = 0
+        while idx < queue.count && visited < 400 {
+            let (cur, depth) = queue[idx]
+            idx += 1
+            visited += 1
+            let role = axString(cur, kAXRoleAttribute as String)
+            if role == "AXWebArea" {
+                let url = axUrlString(cur)
+                if isHostWebAreaUrl(url) {
+                    let title = axString(cur, kAXTitleAttribute as String)
+                    return (cur, url, title)
+                }
+                continue
+            }
+            if depth < 18 {
+                for child in axChildren(cur) {
+                    queue.append((child, depth + 1))
+                }
+            }
+        }
+        return nil
+    }
+
+    nonisolated private static func findSidebarGroup(in root: AXUIElement) -> AXUIElement? {
+        var visited = 0
+        func rec(_ el: AXUIElement, depth: Int) -> AXUIElement? {
+            if depth > 30 || visited > 2500 { return nil }
+            visited += 1
+            let role = axString(el, kAXRoleAttribute as String)
+            if role == "AXGroup" && axString(el, kAXDescriptionAttribute as String) == "Sidebar" {
+                return el
+            }
+            for child in axChildren(el) {
+                if let found = rec(child, depth: depth + 1) {
+                    return found
+                }
+            }
+            return nil
+        }
+        return rec(root, depth: 0)
+    }
+
+    nonisolated private static func findConversationLink(in root: AXUIElement, targetConvId: String) -> AXUIElement? {
+        guard !targetConvId.isEmpty else { return nil }
+        var visited = 0
+        func rec(_ el: AXUIElement, depth: Int) -> AXUIElement? {
+            if depth > 42 || visited > 5000 { return nil }
+            visited += 1
+            let role = axString(el, kAXRoleAttribute as String)
+            if role == "AXLink" {
+                let url = axUrlString(el)
+                if urlMatchesConversationId(url, targetId: targetConvId) {
+                    return el
+                }
+                return nil
+            }
+            for child in axChildren(el) {
+                if let found = rec(child, depth: depth + 1) {
+                    return found
+                }
+            }
+            return nil
+        }
+        if let sidebar = findSidebarGroup(in: root), let hit = rec(sidebar, depth: 0) {
+            return hit
+        }
+        visited = 0
+        return rec(root, depth: 0)
+    }
+
+    nonisolated private static func findButton(
+        in root: AXUIElement,
+        maxDepth: Int = 36,
+        predicate: (AXUIElement, String, String) -> Bool
+    ) -> AXUIElement? {
+        var visited = 0
+        func rec(_ el: AXUIElement, depth: Int) -> AXUIElement? {
+            if depth > maxDepth || visited > 4500 { return nil }
+            visited += 1
+            if axString(el, kAXRoleAttribute as String) == "AXButton" {
+                let title = axString(el, kAXTitleAttribute as String)
+                let desc = axString(el, kAXDescriptionAttribute as String)
+                if predicate(el, title, desc) {
+                    return el
+                }
+            }
+            for child in axChildren(el) {
+                if let found = rec(child, depth: depth + 1) {
+                    return found
+                }
+            }
+            return nil
+        }
+        return rec(root, depth: 0)
+    }
+
+    nonisolated private static func findConversationSearchInput(in win: AXUIElement) -> AXUIElement? {
+        var visited = 0
+        func rec(_ el: AXUIElement, depth: Int) -> AXUIElement? {
+            if depth > 38 || visited > 4500 { return nil }
+            visited += 1
+            let role = axString(el, kAXRoleAttribute as String)
+            if role == "AXComboBox" || role == "AXTextField" || role == "AXSearchField" {
+                let ph = axString(el, kAXPlaceholderValueAttribute as String).lowercased()
+                let desc = axString(el, kAXDescriptionAttribute as String).lowercased()
+                if ph.contains("search") || ph.contains("conversation") || desc.contains("search conversation") {
+                    return el
+                }
+            }
+            for child in axChildren(el) {
+                if let found = rec(child, depth: depth + 1) {
+                    return found
+                }
+            }
+            return nil
+        }
+        return rec(win, depth: 0)
+    }
+
+    nonisolated private static func subtreeHasUnarchiveButton(_ root: AXUIElement) -> Bool {
+        func rec(_ el: AXUIElement, depth: Int) -> Bool {
+            if depth > 6 { return false }
+            if axString(el, kAXRoleAttribute as String) == "AXButton" {
+                let d = axString(el, kAXDescriptionAttribute as String).lowercased()
+                let t = axString(el, kAXTitleAttribute as String).lowercased()
+                if d == "unarchive" || t == "unarchive" {
+                    return true
+                }
+            }
+            for child in axChildren(el) {
+                if rec(child, depth: depth + 1) { return true }
+            }
+            return false
+        }
+        return rec(root, depth: 0)
+    }
+
+    nonisolated private static func collectSearchDialogRows(from searchInput: AXUIElement) -> [AXUIElement] {
+        var dialogRoot: AXUIElement = searchInput
+        var cur: AXUIElement = searchInput
+        for _ in 0..<5 {
+            guard let parentRaw = axAttr(cur, kAXParentAttribute as String) else { break }
+            let parent = parentRaw as! AXUIElement
+            cur = parent
+            dialogRoot = parent
+            if axString(parent, kAXSubroleAttribute as String) == "AXApplicationDialog" {
+                break
+            }
+        }
+
+        // Locate AXList inside AXApplicationDialog
+        func findList(_ el: AXUIElement, depth: Int) -> AXUIElement? {
+            if depth > 8 { return nil }
+            if axString(el, kAXRoleAttribute as String) == "AXList" {
+                return el
+            }
+            for child in axChildren(el) {
+                if let hit = findList(child, depth: depth + 1) {
+                    return hit
+                }
+            }
+            return nil
+        }
+
+        guard let listEl = findList(dialogRoot, depth: 0) else { return [] }
+        var rows: [AXUIElement] = []
+        for groupOrRow in axChildren(listEl) {
+            let role = axString(groupOrRow, kAXRoleAttribute as String)
+            if role == "AXGroup" && !axActions(groupOrRow).contains(kAXPressAction as String) {
+                for row in axChildren(groupOrRow) where axActions(row).contains(kAXPressAction as String) {
+                    rows.append(row)
+                }
+            } else if axActions(groupOrRow).contains(kAXPressAction as String) {
+                rows.append(groupOrRow)
+            }
+        }
+        return rows
+    }
+
+    nonisolated private static func postKeyToPid(_ pid: pid_t, keyCode: CGKeyCode, flags: CGEventFlags = []) {
+        guard let down = CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: true),
+              let up = CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: false) else {
+            return
+        }
+        down.flags = flags
+        up.flags = flags
+        down.postToPid(pid)
+        usleep(22_000)
+        up.postToPid(pid)
+    }
+
+    nonisolated private static func raiseAndFocusWindow(_ win: AXUIElement, appEl: AXUIElement) {
+        _ = AXUIElementSetAttributeValue(win, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+        _ = AXUIElementSetAttributeValue(win, kAXMainAttribute as CFString, kCFBooleanTrue)
+        _ = AXUIElementPerformAction(win, kAXRaiseAction as CFString)
+        _ = AXUIElementSetAttributeValue(appEl, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+    }
+
+    private func notifyPetFocusFeedback(
+        matched: Bool,
+        reason: String,
+        conversationId: String?,
+        title: String?,
+        workspaceName: String?,
+        completionKey: String? = nil
+    ) {
+        guard isPetLoaded else { return }
+        let payload: [String: Any] = [
+            "matched": matched,
+            "reason": reason,
+            "conversationId": conversationId ?? "",
+            "title": title ?? "",
+            "workspaceName": workspaceName ?? "",
+            "completionKey": completionKey ?? "",
+        ]
+        guard let jsonData = try? JSONSerialization.data(withJSONObject: payload),
+              let jsonStr = String(data: jsonData, encoding: .utf8) else {
+            return
+        }
+        let script = "window.__gemipulseFocusFeedback?.(\(jsonStr))"
+        DispatchQueue.main.async { [weak self] in
+            self?.petWebView.evaluateJavaScript(script, completionHandler: nil)
+        }
+    }
+
+    private func navigateConversationViaAX(
+        targetPid: pid_t,
+        generation: UInt64,
+        targetConvId: String,
+        searchQuery: String,
+        usableTitle: String,
+        usableWorkspace: String,
+        conversationId: String?,
+        title: String?,
+        workspaceName: String?,
+        completionKey: String?
+    ) {
+        focusNavigationQueue.async { [weak self] in
+            guard let self else { return }
+
+            func isGenerationValid() -> Bool {
+                var valid = false
+                DispatchQueue.main.sync {
+                    valid = !self.isTerminating && self.focusNavigationGeneration == generation
+                }
+                return valid
+            }
+
+            func emitFeedback(matched: Bool, reason: String) {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, !self.isTerminating, self.focusNavigationGeneration == generation else { return }
+                    self.notifyPetFocusFeedback(
+                        matched: matched,
+                        reason: reason,
+                        conversationId: conversationId,
+                        title: title,
+                        workspaceName: workspaceName,
+                        completionKey: completionKey
+                    )
+                }
+            }
+
+            guard AXIsProcessTrusted() else {
+                emitFeedback(matched: false, reason: "no_ax_permission")
+                return
+            }
+
+            let appEl = AXUIElementCreateApplication(targetPid)
+            AXUIElementSetMessagingTimeout(appEl, 1.2)
+            // Unlock Electron/Chromium DOM accessibility tree (AXWebArea + Sidebar AXLink URLs + Search modal).
+            let manualErr = AXUIElementSetAttributeValue(appEl, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+            if manualErr == .apiDisabled {
+                emitFeedback(matched: false, reason: "no_ax_permission")
+                return
+            }
+            _ = AXUIElementSetAttributeValue(appEl, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+
+            // Wait up to ~920ms across cross-Space switch or fresh cold-reboot Chromium AX tree initialization.
+            var windows: [AXUIElement] = []
+            var webInfos: [(win: AXUIElement, normWinTitle: String, webArea: AXUIElement, webUrl: String)] = []
+            for _ in 0..<23 {
+                if !isGenerationValid() { return }
+                _ = AXUIElementSetAttributeValue(appEl, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+                windows = Self.collectAntigravityWindows(appEl: appEl)
+                webInfos.removeAll(keepingCapacity: true)
+                for win in windows {
+                    let normWin = Self.normalizeWindowMatchText(Self.axString(win, kAXTitleAttribute as String))
+                    if let wa = Self.findPrimaryWebArea(win) {
+                        webInfos.append((win, normWin, wa.element, wa.url))
+                    }
+                }
+                if !webInfos.isEmpty {
+                    break
+                }
+                usleep(40_000)
+            }
+
+            guard !windows.isEmpty else {
+                emitFeedback(matched: false, reason: "sidebar_or_no_window")
+                return
+            }
+
+            // Tier 1: Check if exact conversationId (or title when conversationId is absent) is ALREADY active in an open window.
+            // Never short-circuit on title alone when targetConvId is known (prevents duplicate-title false positives).
+            if !targetConvId.isEmpty {
+                if let exactHit = webInfos.first(where: { Self.urlMatchesConversationId($0.webUrl, targetId: targetConvId) }) {
+                    Self.raiseAndFocusWindow(exactHit.win, appEl: appEl)
+                    emitFeedback(matched: true, reason: "already_active")
+                    return
+                }
+            } else if !usableTitle.isEmpty {
+                if let titleHit = webInfos.first(where: { Self.windowTitleMatchesTarget($0.normWinTitle, usableTitle: usableTitle) }) {
+                    Self.raiseAndFocusWindow(titleHit.win, appEl: appEl)
+                    emitFeedback(matched: true, reason: "title")
+                    return
+                }
+                for win in windows {
+                    let normWin = Self.normalizeWindowMatchText(Self.axString(win, kAXTitleAttribute as String))
+                    if Self.windowTitleMatchesTarget(normWin, usableTitle: usableTitle) {
+                        Self.raiseAndFocusWindow(win, appEl: appEl)
+                        emitFeedback(matched: true, reason: "title")
+                        return
+                    }
+                }
+            }
+
+            // Choose best target window (prefer matching workspace in multi-window setups).
+            let targetWin: AXUIElement = {
+                if !usableWorkspace.isEmpty {
+                    if let wsHit = webInfos.first(where: { $0.normWinTitle.contains(usableWorkspace) }) {
+                        return wsHit.win
+                    }
+                    if let wsWin = windows.first(where: {
+                        Self.normalizeWindowMatchText(Self.axString($0, kAXTitleAttribute as String)).contains(usableWorkspace)
+                    }) {
+                        return wsWin
+                    }
+                }
+                return webInfos.first?.win ?? windows[0]
+            }()
+            Self.raiseAndFocusWindow(targetWin, appEl: appEl)
+
+            let beforeUrl = Self.findPrimaryWebArea(targetWin)?.url ?? ""
+            let beforeWinTitle = Self.normalizeWindowMatchText(Self.axString(targetWin, kAXTitleAttribute as String))
+
+            // Tier 2: Direct Left-Sidebar AXLink (/c/<conversationId>) AXPress.
+            // Zero keyboard events, zero clipboard usage, zero right-hand Aux Pane expansion, exact UUID accuracy.
+            if !targetConvId.isEmpty {
+                var didExpandSidebar = false
+                var expandedProjectTitle: String?
+
+                let restoreSidebarState = {
+                    if let projTitle = expandedProjectTitle {
+                        let scope = Self.findSidebarGroup(in: targetWin) ?? targetWin
+                        if let projBtn = Self.findButton(in: scope, maxDepth: 36, predicate: { el, t, _ in
+                            t == projTitle && Self.axBool(el, kAXExpandedAttribute as String) == true
+                        }) {
+                            _ = AXUIElementPerformAction(projBtn, kAXPressAction as CFString)
+                        }
+                        expandedProjectTitle = nil
+                    }
+                    if didExpandSidebar {
+                        if let sbBtn = Self.findButton(in: targetWin, maxDepth: 36, predicate: { el, _, d in
+                            d == "Toggle Sidebar" && Self.axBool(el, kAXExpandedAttribute as String) == true
+                        }) {
+                            _ = AXUIElementPerformAction(sbBtn, kAXPressAction as CFString)
+                        }
+                        didExpandSidebar = false
+                    }
+                }
+
+                var matchedLink = Self.findConversationLink(in: targetWin, targetConvId: targetConvId)
+
+                if matchedLink == nil {
+                    // 2a. If Left Sidebar is collapsed, temporarily open it.
+                    if let toggleBtn = Self.findButton(in: targetWin, maxDepth: 36, predicate: { _, _, d in d == "Toggle Sidebar" }),
+                       Self.axBool(toggleBtn, kAXExpandedAttribute as String) == false {
+                        _ = AXUIElementPerformAction(toggleBtn, kAXPressAction as CFString)
+                        didExpandSidebar = true
+                        usleep(95_000)
+                        matchedLink = Self.findConversationLink(in: targetWin, targetConvId: targetConvId)
+                    }
+                }
+
+                if matchedLink == nil && !usableWorkspace.isEmpty {
+                    // 2b. If target conversation's Project group is collapsed in Sidebar, temporarily expand it.
+                    let reservedTitles: Set<String> = ["pinned", "projects", "automations", "settings"]
+                    let sidebarScope = Self.findSidebarGroup(in: targetWin) ?? targetWin
+                    let collapsedProjBtn = Self.findButton(in: sidebarScope, maxDepth: 36) { el, t, _ in
+                        let normT = Self.normalizeWindowMatchText(t)
+                        guard !normT.isEmpty, !reservedTitles.contains(normT) else { return false }
+                        guard Self.axBool(el, kAXExpandedAttribute as String) == false else { return false }
+                        return normT == usableWorkspace || normT.contains(usableWorkspace) || usableWorkspace.contains(normT)
+                    }
+                    if let projBtn = collapsedProjBtn {
+                        let rawProjTitle = Self.axString(projBtn, kAXTitleAttribute as String)
+                        if AXUIElementPerformAction(projBtn, kAXPressAction as CFString) == .success {
+                            expandedProjectTitle = rawProjTitle
+                            usleep(95_000)
+                            matchedLink = Self.findConversationLink(in: targetWin, targetConvId: targetConvId)
+                        }
+                    }
+                }
+
+                if let link = matchedLink {
+                    let pressErr = AXUIElementPerformAction(link, kAXPressAction as CFString)
+                    usleep(55_000)
+                    restoreSidebarState()
+                    if pressErr == .success {
+                        for _ in 0..<14 {
+                            if !isGenerationValid() { return }
+                            if let wa = Self.findPrimaryWebArea(targetWin),
+                               Self.urlMatchesConversationId(wa.url, targetId: targetConvId) {
+                                Self.raiseAndFocusWindow(targetWin, appEl: appEl)
+                                emitFeedback(matched: true, reason: "ax_sidebar_link")
+                                return
+                            }
+                            usleep(40_000)
+                        }
+                    }
+                } else {
+                    restoreSidebarState()
+                }
+            }
+
+            // Tier 3: Pure-AX Search Conversations Modal (for deeper history items not rendered in Sidebar).
+            // Opens via Search Conversations AXButton, sets query via kAXValueAttribute (zero clipboard),
+            // scores non-archived rows by title + workspace, and presses row directly via AXPress.
+            if !searchQuery.isEmpty {
+                let closeSearchModalIfOpen = {
+                    if Self.findConversationSearchInput(in: targetWin) != nil {
+                        Self.postKeyToPid(targetPid, keyCode: 0x35) // Escape targeted strictly to Antigravity PID
+                        usleep(60_000)
+                    }
+                }
+
+                // If Search Conversations modal is not already open, press the Search Conversations button.
+                if Self.findConversationSearchInput(in: targetWin) == nil {
+                    if let searchBtn = Self.findButton(in: targetWin, maxDepth: 36, predicate: { _, _, d in d == "Search Conversations" }) {
+                        _ = AXUIElementPerformAction(searchBtn, kAXPressAction as CFString)
+                    }
+                }
+
+                var searchInput: AXUIElement?
+                for _ in 0..<10 {
+                    if !isGenerationValid() {
+                        closeSearchModalIfOpen()
+                        return
+                    }
+                    if let tf = Self.findConversationSearchInput(in: targetWin) {
+                        searchInput = tf
+                        break
+                    }
+                    usleep(35_000)
+                }
+
+                if let tf = searchInput {
+                    _ = AXUIElementSetAttributeValue(tf, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+                    _ = AXUIElementSetAttributeValue(tf, kAXValueAttribute as CFString, searchQuery as CFTypeRef)
+                    usleep(320_000)
+
+                    if !isGenerationValid() {
+                        closeSearchModalIfOpen()
+                        return
+                    }
+
+                    if let liveTf = Self.findConversationSearchInput(in: targetWin) {
+                        let rows = Self.collectSearchDialogRows(from: liveTf)
+                        var bestRow: AXUIElement?
+                        var bestRowIdx = 0
+                        var bestScore = Int.min
+
+                        for (idx, row) in rows.prefix(15).enumerated() {
+                            let rowText = Self.normalizeWindowMatchText(
+                                Self.axString(row, kAXValueAttribute as String) + " " +
+                                Self.axString(row, kAXTitleAttribute as String) + " " +
+                                Self.axString(row, kAXDescriptionAttribute as String)
+                            )
+                            guard !rowText.isEmpty else { continue }
+                            var score = 0
+                            if !usableTitle.isEmpty {
+                                if rowText.hasPrefix(usableTitle) {
+                                    score += 140
+                                } else if rowText.contains(usableTitle) {
+                                    score += 80
+                                } else if usableTitle.count > 10 && rowText.contains(String(usableTitle.prefix(10))) {
+                                    score += 55
+                                } else {
+                                    continue
+                                }
+                            }
+                            if !usableWorkspace.isEmpty && rowText.contains(usableWorkspace) {
+                                score += 55
+                            }
+                            if !Self.subtreeHasUnarchiveButton(row) {
+                                score += 220
+                            }
+                            score -= idx * 2
+                            if score > bestScore {
+                                bestScore = score
+                                bestRow = row
+                                bestRowIdx = idx
+                            }
+                        }
+
+                        if let chosenRow = bestRow {
+                            _ = AXUIElementPerformAction(chosenRow, kAXPressAction as CFString)
+                            var verifiedReason: String?
+
+                            for attempt in 0..<13 {
+                                usleep(42_000)
+                                if !isGenerationValid() { return }
+                                let nowUrl = Self.findPrimaryWebArea(targetWin)?.url ?? ""
+                                let nowWinTitle = Self.normalizeWindowMatchText(Self.axString(targetWin, kAXTitleAttribute as String))
+                                if !targetConvId.isEmpty && Self.urlMatchesConversationId(nowUrl, targetId: targetConvId) {
+                                    verifiedReason = "ax_search_exact"
+                                    break
+                                }
+                                if targetConvId.isEmpty && !usableTitle.isEmpty && Self.windowTitleMatchesTarget(nowWinTitle, usableTitle: usableTitle) {
+                                    verifiedReason = "ax_search_title"
+                                    break
+                                }
+                                if !nowUrl.isEmpty && nowUrl != beforeUrl && Self.findConversationSearchInput(in: targetWin) == nil {
+                                    verifiedReason = "ax_search_switched"
+                                    break
+                                }
+                                if !nowWinTitle.isEmpty && nowWinTitle != beforeWinTitle && Self.findConversationSearchInput(in: targetWin) == nil {
+                                    verifiedReason = "ax_search_switched"
+                                    break
+                                }
+                                // Backup at ~170ms: if AXStaticText wrapper didn't trigger React click and top row is bestRowIdx==0, send Return directly to targetPid.
+                                if attempt == 3 && bestRowIdx == 0 && Self.findConversationSearchInput(in: targetWin) != nil {
+                                    Self.postKeyToPid(targetPid, keyCode: 0x24)
+                                }
+                            }
+
+                            closeSearchModalIfOpen()
+                            if let reason = verifiedReason {
+                                Self.raiseAndFocusWindow(targetWin, appEl: appEl)
+                                emitFeedback(matched: true, reason: reason)
+                                return
+                            }
+                        } else {
+                            closeSearchModalIfOpen()
+                        }
+                    } else {
+                        closeSearchModalIfOpen()
+                    }
+                }
+            }
+
+            if !usableWorkspace.isEmpty && beforeWinTitle.contains(usableWorkspace) && !usableTitle.isEmpty {
+                emitFeedback(matched: false, reason: "workspace_only")
+            } else {
+                emitFeedback(matched: false, reason: "sidebar_or_no_window")
+            }
+        }
+    }
+
+    private func activateAntigravityHostApp(
+        conversationId: String? = nil,
+        title: String? = nil,
+        workspaceName: String? = nil,
+        sidecarDelivered: Bool = false,
+        completionKey: String? = nil
+    ) {
+        // Cancel any previous in-flight focus navigation on a newer click
+        focusNavigationGeneration &+= 1
+        let currentGen = focusNavigationGeneration
+
+        // Relinquish nonactivatingPanel key window focus immediately so our panel never captures host focus
+        petPanel?.isPopoverExpanded = false
+        if petPanel?.isKeyWindow == true {
+            petPanel?.resignKey()
+        }
+        if modalWindow?.isKeyWindow == true {
+            modalWindow?.resignKey()
+        }
+        NSApp.deactivate()
+
         // P1-4: Exact bundle ID match (avoid background helpers like antigravity-hud-guard)
-        let target = NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.antigravity").first
+        let runningTarget = NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.antigravity").first
             ?? NSWorkspace.shared.runningApplications.first {
                 $0.activationPolicy == .regular && $0.localizedName == "Antigravity"
             }
-        guard let target else { return }
-        let activated = target.activate(options: [.activateIgnoringOtherApps])
-        if !activated, let appURL = target.bundleURL {
+        guard let target = runningTarget else {
+            let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.google.antigravity")
+                ?? URL(fileURLWithPath: "/Applications/Antigravity.app")
+            if FileManager.default.fileExists(atPath: appURL.path) {
+                let cfg = NSWorkspace.OpenConfiguration()
+                cfg.activates = true
+                cfg.createsNewApplicationInstance = false
+                NSWorkspace.shared.openApplication(at: appURL, configuration: cfg, completionHandler: nil)
+                if title != nil || workspaceName != nil || conversationId != nil {
+                    notifyPetFocusFeedback(
+                        matched: false,
+                        reason: "not_running",
+                        conversationId: conversationId,
+                        title: title,
+                        workspaceName: workspaceName,
+                        completionKey: completionKey
+                    )
+                }
+            }
+            return
+        }
+
+        if target.isHidden {
+            target.unhide()
+        }
+        let activated = target.activate(options: [])
+        let alreadyFront = NSWorkspace.shared.frontmostApplication?.processIdentifier == target.processIdentifier
+        if (!activated || !alreadyFront), let appURL = target.bundleURL {
             let cfg = NSWorkspace.OpenConfiguration()
             cfg.activates = true
+            cfg.createsNewApplicationInstance = false
             NSWorkspace.shared.openApplication(at: appURL, configuration: cfg, completionHandler: nil)
         }
+
+        if sidecarDelivered {
+            notifyPetFocusFeedback(
+                matched: true,
+                reason: "sidecar",
+                conversationId: conversationId,
+                title: title,
+                workspaceName: workspaceName,
+                completionKey: completionKey
+            )
+            return
+        }
+
+        let targetConvId = (conversationId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let normTitle = Self.normalizeWindowMatchText(title)
+        let usableTitle = (normTitle.isEmpty || normTitle == "antigravity") ? "" : normTitle
+        let searchQuery = Self.sanitizeSearchQuery(title)
+        let normWorkspace = Self.normalizeWindowMatchText(workspaceName)
+        let usableWorkspace = (normWorkspace.isEmpty || normWorkspace == "default" || normWorkspace == "default-workspace" || normWorkspace == "antigravity")
+            ? ""
+            : normWorkspace
+
+        let wantsConversationTarget = !targetConvId.isEmpty || !usableTitle.isEmpty || !usableWorkspace.isEmpty
+        guard wantsConversationTarget else {
+            if AXIsProcessTrusted() {
+                let appEl = AXUIElementCreateApplication(target.processIdentifier)
+                AXUIElementSetMessagingTimeout(appEl, 0.5)
+                if let firstWin = Self.collectAntigravityWindows(appEl: appEl).first {
+                    Self.raiseAndFocusWindow(firstWin, appEl: appEl)
+                } else {
+                    _ = AXUIElementSetAttributeValue(appEl, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+                }
+            }
+            return
+        }
+
+        navigateConversationViaAX(
+            targetPid: target.processIdentifier,
+            generation: currentGen,
+            targetConvId: targetConvId,
+            searchQuery: searchQuery,
+            usableTitle: usableTitle,
+            usableWorkspace: usableWorkspace,
+            conversationId: conversationId,
+            title: title,
+            workspaceName: workspaceName,
+            completionKey: completionKey
+        )
     }
 
     private func handleBackgroundAlertNotification(reason: String, allowChime: Bool) {
@@ -4157,6 +5004,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             modalWindow.setFrame(centeredModalFrame(), display: true)
         }
         modalWindow.makeKeyAndOrderFront(nil)
+        modalWindow.makeFirstResponder(modalWebView)
         NSApp.activate(ignoringOtherApps: true)
 
         guard let baseURL = serverBaseURL else {
@@ -4216,6 +5064,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     }
 
     private func hideModal() {
+        cursorWasInsideModal = false
         modalWindow.orderOut(nil)
     }
 

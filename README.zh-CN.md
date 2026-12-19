@@ -2,7 +2,7 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-**GemiPulse v3.4.0** 是一款面向 **Antigravity** 的内置侧边栏（Aux Pane）伴侣与 **SQLite-first** 本地只读用量遥测插件。通过官方 `sidecar_sdk` 与 **MCP Apps** 协议将交互式星灵舞台、实时用量看板与 **Pet Studio** 无缝嵌入 Antigravity 侧边栏，并由 Sidecar 自动守护内嵌式单文件 macOS 桌面悬浮星灵（`bin/gemipulse-pet`）——无需单独安装 `.app`。
+**GemiPulse v3.5.0** 是一款面向 **Antigravity** 的跨平台（**macOS & Windows 11**）内置侧边栏（Aux Pane）伴侣与 **SQLite-first** 本地只读用量遥测插件。通过官方 `sidecar_sdk` 与 **MCP Apps** 协议将交互式星灵舞台、实时用量看板与 **Pet Studio** 无缝嵌入 Antigravity 侧边栏；在 macOS 上并由 Sidecar 自动守护内嵌式单文件桌面悬浮星灵（`bin/gemipulse-pet`），无需单独安装 `.app`。
 
 ## 核心特性
 
@@ -18,7 +18,21 @@ GemiPulse 仅读取官方本地 SQLite 与转录文件（`~/.gemini/antigravity/
 
 ## 快速安装
 
-环境要求：**macOS**、**Node.js `>= 22.0.0`**、Xcode Command Line Tools（`swiftc`，用于编译内嵌 `bin/gemipulse-pet`）。
+环境要求：**macOS 或 Windows 11**、**Node.js `>= 22.0.0`**（macOS 需 Xcode Command Line Tools 的 `swiftc` 编译内嵌 `bin/gemipulse-pet`）。
+
+### Windows 11（PowerShell）
+
+```powershell
+git clone https://github.com/your-org/gemipulse.git
+cd gemipulse
+
+# 跨平台一键安装至 %USERPROFILE%\.gemini\config\plugins\gemipulse
+# （自动跑单测、打包 MCP 面板、绑定本机 Node >=22 路径并保留自定义宠物）
+.\scripts\install.ps1
+# 或直接：npm run install:local
+```
+
+### macOS / Linux
 
 ```bash
 git clone https://github.com/your-org/gemipulse.git
@@ -26,7 +40,8 @@ cd gemipulse
 
 # 编译内嵌 bin/gemipulse-pet、打包 MCP 面板、清理旧版独立 .app，
 # 并安装插件至 ~/.gemini/config/plugins/gemipulse（完整保留 ~/.gemini/config/gemipulse/pets/）
-bash scripts/install.sh
+npm run install:local
+# （仍兼容 bash scripts/install.sh）
 ```
 
 ## 目录结构
@@ -84,12 +99,12 @@ bash macos/build-helper.sh   # 重新编译内嵌 plugin/bin/gemipulse-pet
 ## 卸载
 
 ```bash
-# 移除 ~/.gemini/config/plugins/gemipulse（及旧版独立 .app 残留）
-# （默认保留 ~/.gemini/config/gemipulse 中的用户配置与自定义宠物）
-bash scripts/uninstall.sh
+# 跨平台卸载（Windows 11 / macOS / Linux，默认保留用户配置与自定义宠物）
+npm run uninstall:local
+# Windows PowerShell 亦可用：.\scripts\uninstall.ps1 [-purge]
 
 # 连同用户配置与自定义宠物一并清除
-bash scripts/uninstall.sh --purge
+node scripts/uninstall.mjs --purge
 ```
 
 ## 开源协议

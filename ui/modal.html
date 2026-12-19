@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>GemiPulse v3.4.0</title>
+  <title>GemiPulse v3.5.0</title>
   <link rel="stylesheet" href="/styles.css" />
   <link rel="stylesheet" href="/pet.css" />
 </head>
@@ -19,7 +19,7 @@
           </button>
           <span class="brand-badge" aria-hidden="true">✦</span>
           <h1 id="modalTitle" class="brand-title">GemiPulse</h1>
-          <span class="ver-pill">v3.4.0</span>
+          <span class="ver-pill">v3.5.0</span>
           <span id="liveStatusPill" class="live-status-pill tabular" data-gtip="活跃池剩余估算（悬停查看双池详情）" aria-label="活跃池剩余估算">
             <i class="live-dot" aria-hidden="true"></i>
             <span id="liveStatusText">--</span>
@@ -126,10 +126,16 @@
       <article id="liveQuotaCard" class="dsh-card quota-card">
         <div class="dsh-card-head">
           <div class="card-head-stack">
-            <span class="dsh-card-title">四池额度监控</span>
-            <span class="trust-subtitle">Token/费用: 精确本地统计 · 额度条: 本地估算 ±1~2%</span>
+            <div class="quota-title-line">
+              <span class="dsh-card-title">四池额度监控</span>
+              <span id="quotaCarpoolBadge" class="carpool-head-pill hidden tabular"></span>
+            </div>
+            <span id="quotaTrustSubtitle" class="trust-subtitle">Token/费用: 精确本地统计 · 额度条: 本地估算 ±1~2%</span>
           </div>
-          <button id="jumpCalibrateBtn" class="btn-xs primary" type="button">粘贴 View Usage 校准</button>
+          <div class="quota-head-actions">
+            <button id="copyCarpoolReportBtn" class="btn-xs hidden" type="button" data-gtip="复制拼车周占比对账单">复制账单</button>
+            <button id="jumpCalibrateBtn" class="btn-xs primary" type="button">粘贴 View Usage 校准</button>
+          </div>
         </div>
         <!-- Non-alarming Account-Switch / Reset Hint Banner -->
         <div id="quotaSwitchBanner" class="acct-switch-banner hidden">
@@ -139,6 +145,7 @@
             <button id="quickBannerCalBtn" class="btn-xs" type="button">粘贴校准</button>
           </div>
         </div>
+        <div id="quotaAnomalyBanner" class="quota-anomaly-banner hidden" role="status"></div>
         <div id="quotaPoolsHost" class="quota-pools-grid"></div>
       </article>
 
@@ -207,10 +214,12 @@
               <div class="kpi-big-cell">
                 <span class="kpi-lbl">总 Token</span>
                 <strong id="aKpiTokens" class="kpi-big-val tabular gp-sensitive">--</strong>
+                <span id="aKpiTokensSub" class="kpi-big-sub tabular gp-sensitive"></span>
               </div>
-              <div class="kpi-big-cell">
+              <div id="aKpiCostCell" class="kpi-big-cell">
                 <span class="kpi-lbl">参考费用</span>
                 <strong id="aKpiCost" class="kpi-big-val tabular gp-sensitive">--</strong>
+                <span id="aKpiCostSub" class="kpi-big-sub tabular gp-sensitive"></span>
               </div>
               <div id="aKpiRoiCell" class="kpi-big-cell">
                 <span class="kpi-lbl">缓存命中率</span>
@@ -231,6 +240,10 @@
                 <span class="kpi-lbl">平均首字</span>
                 <span id="aKpiTtft" class="kpi-small-val tabular">--</span>
               </div>
+            </div>
+            <div id="aKpiPlanRoiBar" class="kpi-plan-roi-bar hidden" aria-label="本月套餐回本统计">
+              <span id="aKpiPlanRoiText" class="kpi-plan-roi-text tabular gp-sensitive"></span>
+              <span id="aKpiPlanRoiPill" class="kpi-plan-roi-pill tabular"></span>
             </div>
           </div>
 
@@ -354,6 +367,18 @@
             <input id="behaviorSearch" class="mini-search" type="search" placeholder="搜索技能 / 工具 / 命令..." aria-label="搜索行为洞察" />
           </div>
           <div id="behaviorRankList" class="rank-list"></div>
+        </article>
+
+        <!-- ROW 4.5 FULL (12 cols): Prompt Cache Miss Streak Diagnostics -->
+        <article id="cacheMissDiagCard" class="dsh-card bento-span-12 cache-miss-card">
+          <div class="dsh-card-head">
+            <div class="card-head-stack">
+              <span class="dsh-card-title">缓存失命中诊断</span>
+              <span id="cacheMissDiagSub" class="dsh-card-sub tabular">连续 2 轮及以上冷输入（命中率 &lt;35%）自动追踪</span>
+            </div>
+            <span id="cacheMissDiagBadge" class="cache-miss-pill tabular">--</span>
+          </div>
+          <div id="cacheMissDiagHost" class="cache-miss-list"></div>
         </article>
 
         <!-- ROW 5 FULL (12 cols): M8 Workspace Session Cards Wall -->
@@ -501,6 +526,54 @@
           <div id="pastePreviewBox" class="paste-preview-box hidden"></div>
         </article>
 
+        <!-- Carpool Weekly Share & WLS Anti-Contamination Card -->
+        <article id="carpoolSettingsCard" class="dsh-card carpool-card">
+          <div class="dsh-card-head">
+            <div class="card-head-stack">
+              <div class="quota-title-line">
+                <span class="dsh-card-title">🚗 拼车周占比与防污染</span>
+                <span id="carpoolStatusBadge" class="carpool-status-badge">已关闭</span>
+              </div>
+              <span class="dsh-card-sub">按 quota_v3 实时统计本机纯周占比并推算车友占用，自动过滤车友并行消耗防止 WLS 周预算被拉偏</span>
+            </div>
+            <label class="carpool-switch-label">
+              <input id="carpoolEnabledToggle" type="checkbox" />
+              <span>开启拼车模式</span>
+            </label>
+          </div>
+
+          <div id="carpoolConfigBody" class="carpool-config-body hidden">
+            <div class="carpool-controls-row">
+              <div class="cal-field">
+                <span>拼车人数（快捷人均配额）</span>
+                <div id="carpoolSeatsSeg" class="cal-tier-seg compact-tier-seg" role="group" aria-label="拼车人数">
+                  <button class="cal-tier-btn" type="button" data-seats="2">2人 · 50%</button>
+                  <button class="cal-tier-btn active" type="button" data-seats="3">3人 · 33.3%</button>
+                  <button class="cal-tier-btn" type="button" data-seats="4">4人 · 25%</button>
+                  <button class="cal-tier-btn" type="button" data-seats="5">5人 · 20%</button>
+                </div>
+              </div>
+              <label class="cal-field carpool-warn-field">
+                <span>个人周上限 %</span>
+                <input id="carpoolWarnPctInput" class="cal-input tabular" type="number" min="1" max="100" step="0.1" value="33.3" />
+              </label>
+              <div class="carpool-save-col">
+                <button id="carpoolSaveBtn" class="btn-xs primary" type="button">保存配额</button>
+              </div>
+            </div>
+
+            <div id="carpoolPoolsMiniHost" class="carpool-mini-grid"></div>
+
+            <div class="carpool-footer-row">
+              <span id="carpoolSaveStatus" class="cal-status"></span>
+              <div class="carpool-footer-actions">
+                <button id="carpoolCopyReportBtn" class="btn-xs" type="button">📋 复制拼车账单</button>
+                <button id="carpoolResetCycleBtn" class="btn-xs" type="button">↻ 重置本周期</button>
+              </div>
+            </div>
+          </div>
+        </article>
+
         <!-- Collapsible Manual Fine-Tune Form (preserves dataset.origResetAt) -->
         <details id="manualCalDetails" class="dsh-card cal-details">
           <summary class="cal-details-summary">
@@ -627,7 +700,7 @@
             <div class="shortcut-item"><kbd>1</kbd>–<kbd>4</kbd><span>切换四大标签页</span></div>
             <div class="shortcut-item"><kbd>R</kbd><span>立即刷新数据</span></div>
             <div class="shortcut-item"><kbd>/</kbd><span>聚焦调用明细搜索</span></div>
-            <div class="shortcut-item"><kbd>⌘W</kbd><span>退出详情页 / 关闭面板</span></div>
+            <div class="shortcut-item"><kbd id="shortcutCloseKey">⌘W</kbd><span>退出详情页 / 关闭面板</span></div>
             <div class="shortcut-item"><kbd>Esc</kbd><span>收起展开行 / 导出菜单</span></div>
           </div>
         </article>

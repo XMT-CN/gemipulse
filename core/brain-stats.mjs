@@ -6,6 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { readConversationSummaries } from "./telemetry.mjs";
+import { isPathInsideDir } from "./platform.mjs";
 
 export const DEFAULT_BRAIN_DIR = path.join(os.homedir(), ".gemini", "antigravity", "brain");
 export const BRAIN_THRESHOLD_MB = 500;
@@ -342,8 +343,7 @@ export function validateBrainRevealPath(targetPath, brainDir = DEFAULT_BRAIN_DIR
     };
   }
 
-  const rel = path.relative(realRoot, realTarget);
-  const strictlyInside = rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
+  const strictlyInside = isPathInsideDir(realTarget, realRoot, { strict: true });
   if (!strictlyInside) {
     return {
       ok: false,

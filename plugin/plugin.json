@@ -1,8 +1,8 @@
 {
   "name": "gemipulse",
   "displayName": "GemiPulse",
-  "version": "3.4.0",
-  "description": "GemiPulse — Antigravity built-in Gemini-chan companion & SQLite-first local usage telemetry: 4-Tab dashboard (Live Monitor, Usage Analytics with 12-month stacked bars & Cache ROI, Step Diagnostics & LOESS, Pet Studio & Settings), multi-format export (MD/CSV/XLSX), read-only Brain diagnostics, 1-paste quota calibration, and desktop pet opacity/privacy controls.",
+  "version": "3.5.0",
+  "description": "GemiPulse — Cross-platform (macOS & Windows 11) Antigravity built-in Gemini-chan companion & SQLite-first local usage telemetry: 4-Tab dashboard (Live Monitor, Usage Analytics with 12-month stacked bars & Cache ROI, Step Diagnostics & LOESS, Pet Studio & Settings), multi-format export (MD/CSV/XLSX), read-only Brain diagnostics, 1-paste quota calibration, and desktop pet controls.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "打开 GemiPulse 侧边栏面板，查看今日各模型 Token 消耗、参考费用与星灵状态",

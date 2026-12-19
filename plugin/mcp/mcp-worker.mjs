@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { parentPort, workerData } from "node:worker_threads";
@@ -14,6 +14,7 @@ const [
     computeAnalytics,
     computePetState,
     DEFAULT_ANTIGRAVITY_DIR,
+    getDefaultTimeZone,
     importSettingsBackup,
     loadTelemetrySnapshot,
     refreshTelemetryCache,
@@ -29,15 +30,26 @@ const [
   },
   { scanBrainStorage, validateBrainRevealPath },
   { computeAchievements },
+  { getFileManagerLabel, getPlatformCapabilities, revealPathInFileManager },
 ] = await Promise.all([
   importCore("telemetry.mjs"),
   importCore("quota.mjs"),
   importCore("pet-store.mjs"),
   importCore("brain-stats.mjs"),
   importCore("achievements.mjs"),
+  importCore("platform.mjs"),
 ]);
 
+const PLUGIN_BIN_DIR = (() => {
+  const siblingBin = path.resolve(coreDir, "../bin");
+  if (fs.existsSync(siblingBin)) return siblingBin;
+  const repoPluginBin = path.resolve(coreDir, "../plugin/bin");
+  return fs.existsSync(repoPluginBin) ? repoPluginBin : siblingBin;
+})();
+
 const MAX_BYTES = 900 * 1024;
+const timeZone = getDefaultTimeZone();
+const resolvedAntigravityDir = antigravityDir || DEFAULT_ANTIGRAVITY_DIR;
 
 const fmtTok = (n) => {
   const v = Number(n || 0);
@@ -78,7 +90,12 @@ function getWorkerSnapshot(nowMs, force = false) {
   ) {
     return workerSnapshotMemo.snapshot;
   }
-  const snapshot = loadTelemetrySnapshot({ antigravityDir, configDir, nowMs });
+  const snapshot = loadTelemetrySnapshot({
+    antigravityDir: resolvedAntigravityDir,
+    configDir,
+    timeZone,
+    nowMs,
+  });
   workerSnapshotMemo = { wallMs: wallNow, nowMs, snapshot };
   return snapshot;
 }
@@ -185,7 +202,13 @@ function runAnalytics(args = {}) {
     pageSize: args.pageSize || 10,
     tool: args.tool || undefined,
   };
-  return computeAnalytics(query, { snapshot, pools, nowMs });
+  return computeAnalytics(query, {
+    snapshot,
+    pools,
+    timeZone,
+    nowMs,
+    antigravityDir: resolvedAntigravityDir,
+  });
 }
 
 function summarizeAnalytics(d) {
@@ -204,11 +227,25 @@ function summarizeAnalytics(d) {
   const savedStr = savedUsd > 0 ? ` (已省 ~$${savedUsd.toFixed(2)})` : "";
   const costUsd = k.estimatedCostUsd != null ? Number(k.estimatedCostUsd) : null;
   const costStr = costUsd != null && Number.isFinite(costUsd) ? ` | 参考费用 ~$${costUsd.toFixed(2)}` : "";
+  const carpoolPools = poolList.filter((p) => p?.carpool?.enabled);
+  const carpoolStr = carpoolPools.length
+    ? `拼车(${carpoolPools[0].carpool.seats}人·上限${carpoolPools[0].carpool.warnThresholdPct}%): ` +
+      carpoolPools
+        .map((p) => {
+          const c = p.carpool;
+          const shortName = p.id === "claudeGpt" ? "Claude+GPT" : "Gemini";
+          const mate = c.teammatesSharePct != null ? ` / 车友~${c.teammatesSharePct}%` : "";
+          const tot = c.accountUsedPct != null ? ` / 总${c.accountUsedPct}%` : "";
+          return `${shortName} 本机${c.localSharePct}%${mate}${tot}`;
+        })
+        .join(" | ")
+    : "";
   return [
     `[${title}] ${d.dateRange?.start || ""} ~ ${d.dateRange?.end || ""}`,
     `总消耗 ${fmtTok(k.totalTokens)} | 缓存命中 ${cacheHitPct}%${savedStr} | 新输入 ${fmtTok(k.inputTokens)} / 输出 ${fmtTok(k.outputTokens)}${costStr}`,
     `会话 ${k.sessionCount || 0} | 轮次 ${k.totalTurns || 0} (主 ${k.mainTurns || 0} / 子 ${k.subagentTurns || 0}) | 工具 ${k.toolCallCount || 0} 次`,
     poolStr ? `模型池: ${poolStr}` : "",
+    carpoolStr,
   ].filter(Boolean).join("\n");
 }
 
@@ -265,7 +302,6 @@ function buildPetStudioPayload() {
 }
 
 async function handleToolCall(name, args = {}) {
-  const resolvedAntigravityDir = antigravityDir || DEFAULT_ANTIGRAVITY_DIR;
   const resolvedBrainDir = path.join(resolvedAntigravityDir, "brain");
 
   if (name === "open_usage_dashboard" || name === "get_usage_analytics") {
@@ -319,37 +355,38 @@ async function handleToolCall(name, args = {}) {
         structuredContent: { ok: false, error: check.error || "Forbidden path" },
       };
     }
-    if (process.platform === "darwin") {
-      await new Promise((resolve, reject) => {
-        execFile("open", ["-R", check.resolvedPath], (err) => {
-          if (err) reject(err);
-          else resolve();
-        });
-      });
-    }
+    const revealRes = await revealPathInFileManager(check.resolvedPath);
+    const fmLabel = getFileManagerLabel();
     return {
-      content: [{ type: "text", text: `已在 Finder 中显示: ${check.resolvedPath}` }],
-      structuredContent: { ok: true, path: check.resolvedPath },
+      content: [{ type: "text", text: `已在${fmLabel}中显示: ${check.resolvedPath}` }],
+      structuredContent: { ok: true, path: check.resolvedPath, fileManager: revealRes.fileManager },
     };
   }
   if (name === "get_doctor") {
     const nowMs = Date.now();
-    const snapshot = loadTelemetrySnapshot({ antigravityDir, configDir, nowMs });
+    const snapshot = loadTelemetrySnapshot({
+      antigravityDir: resolvedAntigravityDir,
+      configDir,
+      timeZone,
+      nowMs,
+    });
     const pools = computeQuotaPools(snapshot.allTurns, {
-    configDir,
-    nowMs,
-    ...(snapshot.latestSwarmGemini5hQuota
-      ? { passiveGemini5hAnchor: snapshot.latestSwarmGemini5hQuota }
-      : {}),
-  });
+      configDir,
+      nowMs,
+      ...(snapshot.latestSwarmGemini5hQuota
+        ? { passiveGemini5hAnchor: snapshot.latestSwarmGemini5hQuota }
+        : {}),
+    });
     const doctor = buildDoctorInfo(snapshot, pools, {
       nowMs,
+      timeZone,
       antigravityDir: resolvedAntigravityDir,
       configDir,
     });
+    const capabilities = getPlatformCapabilities(PLUGIN_BIN_DIR);
     return {
       content: [{ type: "text", text: `GemiPulse v${doctor.version} (pricing ${doctor.pricingVersion})` }],
-      structuredContent: { ok: true, ...doctor },
+      structuredContent: { ok: true, ...doctor, platform: capabilities.platform, capabilities },
     };
   }
   if (name === "export_report") {
@@ -373,7 +410,7 @@ async function handleToolCall(name, args = {}) {
   if (name === "backup_settings") {
     const backup = {
       ok: true,
-      version: "3.4.0",
+      version: "3.5.0",
       exportedAt: new Date().toISOString(),
       quotaConfig: loadQuotaConfig(configDir),
       petSettings: loadPetSettings(configDir),
