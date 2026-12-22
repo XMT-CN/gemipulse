@@ -10,26 +10,26 @@ export const PREBUILT_HTML_PATH = path.resolve(__dirname, "dashboard.html");
 
 const HOST_ADAPT_CSS = `
 :root[data-theme-mode="system"] {
-  --modal-bg: var(--color-background-primary, rgba(13, 17, 26, 0.94));
-  --card-bg: var(--color-background-secondary, rgba(255, 255, 255, 0.036));
-  --card-bg-hover: var(--color-background-tertiary, rgba(255, 255, 255, 0.068));
-  --border-subtle: var(--color-border-primary, rgba(255, 255, 255, 0.11));
-  --border-soft: var(--color-border-secondary, rgba(255, 255, 255, 0.075));
-  --text-primary: var(--color-text-primary, #f8fafc);
-  --text-secondary: var(--color-text-secondary, #cbd5e1);
-  --text-muted: var(--color-text-tertiary, #94a3b8);
-  --text-dim: var(--color-text-disabled, #64748b);
+  --modal-bg: var(--color-background-primary, #0e0f12);
+  --card-bg: var(--color-background-secondary, #15171c);
+  --card-bg-hover: var(--color-background-tertiary, rgba(255, 255, 255, 0.055));
+  --border-subtle: var(--color-border-primary, rgba(255, 255, 255, 0.08));
+  --border-soft: var(--color-border-secondary, rgba(255, 255, 255, 0.06));
+  --text-primary: var(--color-text-primary, #f4f5f7);
+  --text-secondary: var(--color-text-secondary, #c4c9d4);
+  --text-muted: var(--color-text-tertiary, #8b92a1);
+  --text-dim: var(--color-text-disabled, #6f7685);
 }
 :root[data-theme-mode="system"][data-theme="light"] {
-  --modal-bg: var(--color-background-primary, rgba(246, 248, 252, 0.96));
-  --card-bg: var(--color-background-secondary, rgba(255, 255, 255, 0.88));
-  --card-bg-hover: var(--color-background-tertiary, rgba(255, 255, 255, 0.98));
-  --border-subtle: var(--color-border-primary, rgba(15, 23, 42, 0.12));
-  --border-soft: var(--color-border-secondary, rgba(15, 23, 42, 0.075));
-  --text-primary: var(--color-text-primary, #0f172a);
-  --text-secondary: var(--color-text-secondary, #334155);
-  --text-muted: var(--color-text-tertiary, #475569);
-  --text-dim: var(--color-text-disabled, #64748b);
+  --modal-bg: var(--color-background-primary, #f7f7f8);
+  --card-bg: var(--color-background-secondary, #ffffff);
+  --card-bg-hover: var(--color-background-tertiary, rgba(17, 19, 24, 0.035));
+  --border-subtle: var(--color-border-primary, rgba(17, 19, 24, 0.09));
+  --border-soft: var(--color-border-secondary, rgba(17, 19, 24, 0.07));
+  --text-primary: var(--color-text-primary, #111318);
+  --text-secondary: var(--color-text-secondary, #3f4552);
+  --text-muted: var(--color-text-tertiary, #5a6070);
+  --text-dim: var(--color-text-disabled, #8c93a3);
 }
 :root[data-theme-mode="system"][data-theme="light"] thead th { background: var(--color-background-secondary, #f1f5f9); }
 html, body.modal-body { height: auto; min-height: 100%; overflow-x: hidden; overflow-y: visible; }
@@ -407,6 +407,30 @@ function createMcpBridgeShim(embeddedPetsData) {
         return jsonRes({ ok: false, error: err?.message || 'Import failed' }, 400);
       }
     }
+    if (url.pathname === '/api/analytics/steps' || url.pathname === '/api/steps') {
+      await Promise.race([readyPromise, new Promise((r) => setTimeout(r, 1500))]);
+      const p = url.searchParams;
+      const include = p.get('include') || 'steps';
+      const tabScope = include === 'loess' ? 'loess' : 'steps';
+      const args = { view: 'overview', range: p.get('range') || 'today', tabScope };
+      for (const k of ['from', 'to', 'day', 'workspace', 'skill', 'command', 'pool', 'stepModel', 'clientSource', 'tool', 'loessMetric']) {
+        const v = p.get(k);
+        if (v) args[k] = v;
+      }
+      if (refreshNext) { args.refresh = true; refreshNext = false; }
+      const d = await callTool('get_usage_analytics', args);
+      return jsonRes({
+        ok: true,
+        range: d.range,
+        dateRange: d.dateRange,
+        include,
+        stepDetails: d.stepDetails ?? null,
+        stepDetailsTotal: d.stepDetailsTotal ?? 0,
+        loess: d.loess ?? null,
+        perfSummary: d.perfSummary ?? null,
+        models: d.models ?? [],
+      });
+    }
     if (url.pathname === '/api/analytics') {
       await Promise.race([readyPromise, new Promise((r) => setTimeout(r, 1500))]);
       const p = url.searchParams;
@@ -559,7 +583,7 @@ function createMcpBridgeShim(embeddedPetsData) {
   };
 
   (async () => {
-    const info = { name: 'gemipulse', version: '3.5.0' };
+    const info = { name: 'gemipulse', version: '3.6.0' };
     try {
       let res;
       try {

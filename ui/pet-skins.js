@@ -5,7 +5,7 @@
 
   const SWARM_STAR_COLORS = [
     '#38bdf8',
-    '#818cf8',
+    '#3d7be0',
     '#c084fc',
     '#f472b6',
     '#fbbf24',
@@ -44,8 +44,8 @@
     return `/api/pet-asset?id=${id}&file=${encodeURIComponent(cleanFile)}`;
   }
 
-  function getGeminiStarFallbackSvg(accentColor = '#6366f1') {
-    const color = escAttr(accentColor || '#6366f1');
+  function getGeminiStarFallbackSvg(accentColor = '#3d7be0') {
+    const color = escAttr(accentColor || '#3d7be0');
     return `
 <svg class="pet-svg skin-gemini-fallback" viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg" aria-label="GemiPulse Star">
   <defs>
@@ -845,7 +845,7 @@
     const rig = document.createElement('div');
     rig.className = 'pet-hd-rig pet-spritesheet-rig';
     if (pack?.id) rig.dataset.petId = pack.id;
-    rig.style.setProperty('--pet-accent', pack?.accentColor || '#6366f1');
+    rig.style.setProperty('--pet-accent', pack?.accentColor || '#3d7be0');
 
     const dangleWrap = document.createElement('div');
     dangleWrap.className = 'pet-dangle-wrap';
@@ -1058,7 +1058,7 @@
     const rig = document.createElement('div');
     rig.className = 'pet-hd-rig';
     if (pack?.id) rig.dataset.petId = pack.id;
-    rig.style.setProperty('--pet-accent', pack?.accentColor || '#6366f1');
+    rig.style.setProperty('--pet-accent', pack?.accentColor || '#3d7be0');
 
     const dangleWrap = document.createElement('div');
     dangleWrap.className = 'pet-dangle-wrap';

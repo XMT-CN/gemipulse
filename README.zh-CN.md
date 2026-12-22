@@ -2,7 +2,7 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-**GemiPulse v3.5.0** 是一款面向 **Antigravity** 的跨平台（**macOS & Windows 11**）内置侧边栏（Aux Pane）伴侣与 **SQLite-first** 本地只读用量遥测插件。通过官方 `sidecar_sdk` 与 **MCP Apps** 协议将交互式星灵舞台、实时用量看板与 **Pet Studio** 无缝嵌入 Antigravity 侧边栏；在 macOS 上并由 Sidecar 自动守护内嵌式单文件桌面悬浮星灵（`bin/gemipulse-pet`），无需单独安装 `.app`。
+**GemiPulse v3.6.0** 是一款面向 **Antigravity** 的跨平台（**macOS & Windows 11**）内置侧边栏（Aux Pane）伴侣与 **SQLite-first** 本地只读用量遥测插件。通过官方 `sidecar_sdk` 与 **MCP Apps** 协议将交互式星灵舞台、实时用量看板与 **Pet Studio** 无缝嵌入 Antigravity 侧边栏；在 macOS 上并由 Sidecar 自动守护内嵌式单文件桌面悬浮星灵（`bin/gemipulse-pet`），无需单独安装 `.app`。
 
 ## 核心特性
 

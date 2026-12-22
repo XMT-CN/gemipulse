@@ -716,7 +716,7 @@ body.is-browser-edge-peeking[data-peek-side="top"] .pet-stage {
   width: 82%;
   height: 82%;
   border-radius: 50%;
-  border: 1.5px dashed color-mix(in srgb, var(--pet-accent, #6366f1) 72%, transparent);
+  border: 1.5px dashed color-mix(in srgb, var(--pet-accent, #3d7be0) 72%, transparent);
   transform: scale(0.92);
   transform-origin: 50% 50%;
   opacity: 0;
@@ -1695,13 +1695,13 @@ html[data-theme="light"] .btn-xs:hover {
 }
 
 html[data-theme="light"] .btn-xs.primary {
-  background: #4f46e5;
-  border-color: #4338ca;
-  color: #ffffff;
+  background: var(--qp-accent, #121317);
+  border-color: var(--qp-accent, #121317);
+  color: var(--qp-accent-fg, #ffffff);
 }
 
 html[data-theme="light"] .btn-xs.primary:hover {
-  background: #4338ca;
+  opacity: 0.88;
 }
 
 html[data-theme="light"] .cal-select,

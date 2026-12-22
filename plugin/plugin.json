@@ -1,7 +1,7 @@
 {
   "name": "gemipulse",
   "displayName": "GemiPulse",
-  "version": "3.5.0",
+  "version": "3.6.0",
   "description": "GemiPulse — Cross-platform (macOS & Windows 11) Antigravity built-in Gemini-chan companion & SQLite-first local usage telemetry: 4-Tab dashboard (Live Monitor, Usage Analytics with 12-month stacked bars & Cache ROI, Step Diagnostics & LOESS, Pet Studio & Settings), multi-format export (MD/CSV/XLSX), read-only Brain diagnostics, 1-paste quota calibration, and desktop pet controls.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [

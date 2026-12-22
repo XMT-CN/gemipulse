@@ -5,3 +5,4 @@ dist/
 *.swp
 .tmp*
 *.tmp
+docs/review/

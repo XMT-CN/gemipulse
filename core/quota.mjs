@@ -2816,14 +2816,15 @@ function getDynamicEwlsForWindow({
   carpoolEnabled = false,
 }) {
   if (!histStat || histStat.size <= 0) return null;
-  let lastTurnMs = 0;
-  if (Array.isArray(poolTurns) && poolTurns.length > 0) {
-    for (let i = poolTurns.length - 1; i >= 0; i--) {
-      const ts = Number(poolTurns[i]?.createdAtMs);
-      if (Number.isFinite(ts) && ts > lastTurnMs) lastTurnMs = ts;
-    }
+  if (!historyEntriesRef.loaded) {
+    historyEntriesRef.entries = loadCalibrationHistory(configDir);
+    historyEntriesRef.loaded = true;
   }
-  const nowBucket = Math.floor(nowMs / 60_000);
+  const maxHistCapMs = historyEntriesRef.entries.length > 0
+    ? historyEntriesRef.entries[historyEntriesRef.entries.length - 1].capturedAtMs
+    : 0;
+  const preHistFp = getPoolPreTimestampFingerprint(poolTurns, poolId, pricingTable, maxHistCapMs);
+  const nowBucket = Math.floor(nowMs / 300_000);
   const memoKey = [
     path.resolve(configDir),
     histStat.mtimeMs,
@@ -2834,18 +2835,14 @@ function getDynamicEwlsForWindow({
     poolId,
     winKey,
     accountSwitchedAtMs || 0,
-    poolTurns?.length || 0,
-    lastTurnMs,
+    getPricingTableKey(pricingTable),
+    preHistFp,
     nowBucket,
     carpoolEnabled ? 1 : 0,
   ].join("|");
 
   if (dynamicWlsMemo.has(memoKey)) {
     return dynamicWlsMemo.get(memoKey);
-  }
-  if (!historyEntriesRef.loaded) {
-    historyEntriesRef.entries = loadCalibrationHistory(configDir);
-    historyEntriesRef.loaded = true;
   }
   let res =
     historyEntriesRef.entries.length > 0
@@ -3593,22 +3590,11 @@ export function computeQuotaPools(allTurns = [], options = {}) {
       ? options.snapshotMap
       : loadQuotaSnapshot(configDir, nowMs);
 
-  const turnsByPool = {
-    gemini: [],
-    claudeGpt: [],
-  };
-  let minTelemetryTurnMs = Infinity;
-  for (const t of allTurns) {
-    const ts = Number(t?.createdAtMs);
-    if (Number.isFinite(ts) && ts > 0 && ts < minTelemetryTurnMs) {
-      minTelemetryTurnMs = ts;
-    }
-    if (minTurnMs > 0 && ts < minTurnMs) continue;
-    const info = resolveModelInfo(t.model);
-    if (info.poolId === "gemini") turnsByPool.gemini.push(t);
-    else if (info.poolId === "claudeGpt") turnsByPool.claudeGpt.push(t);
-  }
-  const effMinTelemetryTurnMs = Number.isFinite(minTelemetryTurnMs) ? minTelemetryTurnMs : null;
+  const { turnsByPool, minTelemetryTurnMs: effMinTelemetryTurnMs } = getOrUpdateTurnsByPool(
+    allTurns,
+    minTurnMs,
+    pricingTable
+  );
 
   let histStat = null;
   if (
@@ -4690,14 +4676,11 @@ function getMemoizedCarpoolTeammateModel({
   const canMemo = Boolean(histStat && histStat.size > 0 && typeof configDir === "string" && configDir);
   let memoKey = null;
   if (canMemo) {
-    let lastTurnMs = 0;
-    if (Array.isArray(poolTurns) && poolTurns.length > 0) {
-      for (let i = poolTurns.length - 1; i >= 0; i--) {
-        const ts = Number(poolTurns[i]?.createdAtMs);
-        if (Number.isFinite(ts) && ts > lastTurnMs) lastTurnMs = ts;
-      }
-    }
-    const nowBucket = Math.floor(nowMs / 60_000);
+    const maxHistCapMs = Array.isArray(historyEntries) && historyEntries.length > 0
+      ? historyEntries[historyEntries.length - 1].capturedAtMs
+      : 0;
+    const preHistFp = getPoolPreTimestampFingerprint(poolTurns, poolId, pricingTable, maxHistCapMs);
+    const nowBucket = Math.floor(nowMs / 300_000);
     memoKey = [
       path.resolve(configDir),
       histStat.mtimeMs,
@@ -4708,8 +4691,8 @@ function getMemoizedCarpoolTeammateModel({
       Math.round(fiveHourBudgetUsd * 10),
       Math.round(weeklyBudgetUsd * 10),
       minTurnMs || 0,
-      poolTurns?.length || 0,
-      lastTurnMs,
+      getPricingTableKey(pricingTable),
+      preHistFp,
       nowBucket,
       Number.isFinite(tzOffsetMin) ? tzOffsetMin : "local",
     ].join("|");
@@ -5272,6 +5255,79 @@ function computePoolCarpoolMetrics({
       ? round1(weeklyBudgetUsd * rawToQuotaRatio)
       : null;
 
+  // Personal weekly share exhaustion forecast (single source of truth for UI verdict + /api/brief)
+  const formatHoursCompact = (hours) => {
+    const h = Math.max(0, Math.round(Number(hours) || 0));
+    if (h < 48) return `${h}h`;
+    const d = Math.floor(h / 24);
+    const rem = h % 24;
+    return rem > 0 ? `${d}d${rem}h` : `${d}d`;
+  };
+  const cycleStartMs = Date.parse(bounds.cycleStartAt || "");
+  const cycleResetMs = Date.parse(bounds.cycleResetAt || "");
+  const resetInSec =
+    Number.isFinite(cycleResetMs) && cycleResetMs > nowMs
+      ? Math.round((cycleResetMs - nowMs) / 1000)
+      : Math.max(0, Number(weekly?.resetInSec || 0));
+  const daysToReset = resetInSec > 0 ? resetInSec / 86400 : 0;
+  const elapsedDays = Number.isFinite(cycleStartMs) && nowMs > cycleStartMs
+    ? (nowMs - cycleStartMs) / 86_400_000
+    : (daysToReset > 0 && daysToReset < 7 ? 7 - daysToReset : 0);
+
+  let forecast;
+  if (localSharePct >= warnThresholdPct && warnThresholdPct > 0) {
+    const earlyHours = Math.max(0, Math.round(daysToReset * 24));
+    forecast = {
+      status: "exceeded",
+      overPct: round1(localSharePct - warnThresholdPct),
+      meRatePerDay: elapsedDays >= 0.08 ? round1(localSharePct / elapsedDays) : null,
+      daysToCap: 0,
+      daysToReset: round1(daysToReset),
+      earlyHours,
+      earlyCompact: earlyHours >= 1 ? formatHoursCompact(earlyHours) : null,
+      exhaustAtMs: null,
+    };
+  } else if (elapsedDays >= 0.08 && localSharePct > 0 && warnThresholdPct > 0 && daysToReset > 0) {
+    const meRatePerDay = localSharePct / elapsedDays;
+    const daysToCap = personalRemainingPct / meRatePerDay;
+    const earlyHours = (daysToReset - daysToCap) * 24;
+    if (earlyHours >= 1) {
+      const roundedEarly = Math.round(earlyHours);
+      forecast = {
+        status: "tight",
+        overPct: 0,
+        meRatePerDay: round1(meRatePerDay),
+        daysToCap: round1(daysToCap),
+        daysToReset: round1(daysToReset),
+        earlyHours: roundedEarly,
+        earlyCompact: formatHoursCompact(roundedEarly),
+        exhaustAtMs: Math.round(nowMs + daysToCap * 86_400_000),
+      };
+    } else {
+      forecast = {
+        status: "ok",
+        overPct: 0,
+        meRatePerDay: round1(meRatePerDay),
+        daysToCap: round1(daysToCap),
+        daysToReset: round1(daysToReset),
+        earlyHours: 0,
+        earlyCompact: null,
+        exhaustAtMs: null,
+      };
+    }
+  } else {
+    forecast = {
+      status: "ok",
+      overPct: 0,
+      meRatePerDay: null,
+      daysToCap: null,
+      daysToReset: round1(daysToReset),
+      earlyHours: 0,
+      earlyCompact: null,
+      exhaustAtMs: null,
+    };
+  }
+
   return {
     enabled: cfg.enabled,
     seats: cfg.seats,
@@ -5285,6 +5341,7 @@ function computePoolCarpoolMetrics({
     personalRemainingPct,
     personalUsageRatioPct,
     alertLevel,
+    forecast,
     localCycleQuotaCostUsd: spend.quotaCostUsd,
     localCycleRawCostUsd: spend.rawCostUsd,
     localCycleTokens: spend.tokens,
@@ -5378,7 +5435,267 @@ function measureSpanDetail(
   };
 }
 
-function measureSpanQuotaCostUsd(
+const pricingTableIds = new WeakMap();
+let nextPricingTableId = 1;
+
+function getPricingTableKey(pricingTable) {
+  if (!pricingTable || typeof pricingTable !== "object") return "default";
+  let id = pricingTableIds.get(pricingTable);
+  if (!id) {
+    id = nextPricingTableId++;
+    pricingTableIds.set(pricingTable, id);
+  }
+  return `p${id}`;
+}
+
+function lowerBoundFloat64(arr, target) {
+  let lo = 0;
+  let hi = arr.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (arr[mid] < target) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+function upperBoundFloat64(arr, target) {
+  let lo = 0;
+  let hi = arr.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (arr[mid] <= target) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+const poolPrefixWeakMap = new WeakMap();
+
+function buildPoolPrefixIndex(poolTurns, poolId, pricingTable) {
+  const n = Array.isArray(poolTurns) ? poolTurns.length : 0;
+  if (n === 0) {
+    return {
+      len: 0,
+      firstTs: 0,
+      lastTs: 0,
+      ts: new Float64Array(0),
+      prefix: new Float64Array(1),
+    };
+  }
+  const pairs = [];
+  let sorted = true;
+  let prevTs = -Infinity;
+  for (let i = 0; i < n; i++) {
+    const t = poolTurns[i];
+    const ts = Number(t?.createdAtMs);
+    if (!Number.isFinite(ts)) continue;
+    if (ts < prevTs) sorted = false;
+    prevTs = ts;
+    pairs.push({ ts, cost: getTurnQuotaCostUsd(t, poolId, pricingTable) });
+  }
+  if (!sorted && pairs.length > 1) {
+    pairs.sort((a, b) => a.ts - b.ts);
+  }
+  const m = pairs.length;
+  const tsArr = new Float64Array(m);
+  const prefix = new Float64Array(m + 1);
+  let acc = 0;
+  for (let i = 0; i < m; i++) {
+    tsArr[i] = pairs[i].ts;
+    acc += pairs[i].cost;
+    prefix[i + 1] = acc;
+  }
+  return {
+    len: n,
+    firstTs: Number(poolTurns[0]?.createdAtMs) || 0,
+    lastTs: Number(poolTurns[n - 1]?.createdAtMs) || 0,
+    ts: tsArr,
+    prefix,
+  };
+}
+
+function getPoolPrefixIndex(poolTurns, poolId, pricingTable) {
+  if (!Array.isArray(poolTurns) || poolTurns.length === 0) {
+    return { len: 0, firstTs: 0, lastTs: 0, ts: new Float64Array(0), prefix: new Float64Array(1) };
+  }
+  const n = poolTurns.length;
+  const firstTs = Number(poolTurns[0]?.createdAtMs) || 0;
+  const lastTs = Number(poolTurns[n - 1]?.createdAtMs) || 0;
+  const key = `${poolId}|${getPricingTableKey(pricingTable)}`;
+  let byKey = poolPrefixWeakMap.get(poolTurns);
+  if (byKey) {
+    const cached = byKey.get(key);
+    if (cached && cached.len === n && cached.firstTs === firstTs && cached.lastTs === lastTs) {
+      return cached;
+    }
+  } else {
+    byKey = new Map();
+    poolPrefixWeakMap.set(poolTurns, byKey);
+  }
+  const built = buildPoolPrefixIndex(poolTurns, poolId, pricingTable);
+  byKey.set(key, built);
+  return built;
+}
+
+function getPoolPreTimestampFingerprint(poolTurns, poolId, pricingTable, cutoffMs) {
+  if (!Array.isArray(poolTurns) || poolTurns.length === 0 || !Number.isFinite(cutoffMs) || cutoffMs <= 0) {
+    return "0:0";
+  }
+  const idx = getPoolPrefixIndex(poolTurns, poolId, pricingTable);
+  const cut = upperBoundFloat64(idx.ts, cutoffMs);
+  return `${cut}:${idx.prefix[cut].toFixed(4)}`;
+}
+
+let cachedTurnsSplit = null;
+
+function appendPoolPrefixIndex(prevIdx, poolTurns, appendedTurns, poolId, pricingTable) {
+  if (!prevIdx || appendedTurns.length === 0) {
+    return buildPoolPrefixIndex(poolTurns, poolId, pricingTable);
+  }
+  const prevM = prevIdx.ts.length;
+  let lastTs = prevM > 0 ? prevIdx.ts[prevM - 1] : -Infinity;
+  const extra = [];
+  for (const t of appendedTurns) {
+    const ts = Number(t?.createdAtMs);
+    if (!Number.isFinite(ts)) continue;
+    if (ts < lastTs) {
+      // Out-of-order append: rebuild cleanly
+      return buildPoolPrefixIndex(poolTurns, poolId, pricingTable);
+    }
+    lastTs = ts;
+    extra.push({ ts, cost: getTurnQuotaCostUsd(t, poolId, pricingTable) });
+  }
+  const newM = prevM + extra.length;
+  const tsArr = new Float64Array(newM);
+  const prefix = new Float64Array(newM + 1);
+  tsArr.set(prevIdx.ts, 0);
+  prefix.set(prevIdx.prefix, 0);
+  let acc = prevIdx.prefix[prevM];
+  for (let i = 0; i < extra.length; i++) {
+    tsArr[prevM + i] = extra[i].ts;
+    acc += extra[i].cost;
+    prefix[prevM + i + 1] = acc;
+  }
+  return {
+    len: poolTurns.length,
+    firstTs: poolTurns.length > 0 ? Number(poolTurns[0]?.createdAtMs) || 0 : 0,
+    lastTs: poolTurns.length > 0 ? Number(poolTurns[poolTurns.length - 1]?.createdAtMs) || 0 : 0,
+    ts: tsArr,
+    prefix,
+  };
+}
+
+function getOrUpdateTurnsByPool(allTurns, minTurnMs, pricingTable) {
+  const n = Array.isArray(allTurns) ? allTurns.length : 0;
+  const firstTs = n > 0 ? Number(allTurns[0]?.createdAtMs) || 0 : 0;
+  const lastTs = n > 0 ? Number(allTurns[n - 1]?.createdAtMs) || 0 : 0;
+  const pricingKey = getPricingTableKey(pricingTable);
+
+  if (
+    cachedTurnsSplit &&
+    cachedTurnsSplit.minTurnMs === minTurnMs &&
+    cachedTurnsSplit.pricingKey === pricingKey &&
+    cachedTurnsSplit.len === n &&
+    cachedTurnsSplit.firstTs === firstTs &&
+    cachedTurnsSplit.lastTs === lastTs &&
+    (n === 0 || (cachedTurnsSplit.firstRef === allTurns[0] && cachedTurnsSplit.lastRef === allTurns[n - 1]))
+  ) {
+    return {
+      turnsByPool: cachedTurnsSplit.turnsByPool,
+      minTelemetryTurnMs: cachedTurnsSplit.minTelemetryTurnMs,
+    };
+  }
+
+  // Incremental tail-append fast path when new turns are appended to the same telemetry stream
+  if (
+    cachedTurnsSplit &&
+    n > cachedTurnsSplit.len &&
+    cachedTurnsSplit.len > 0 &&
+    cachedTurnsSplit.minTurnMs === minTurnMs &&
+    cachedTurnsSplit.pricingKey === pricingKey &&
+    cachedTurnsSplit.firstTs === firstTs &&
+    cachedTurnsSplit.firstRef === allTurns[0] &&
+    allTurns[cachedTurnsSplit.len - 1] === cachedTurnsSplit.lastRef
+  ) {
+    const addedGem = [];
+    const addedCla = [];
+    let minMs = cachedTurnsSplit.minTelemetryTurnMs ?? Infinity;
+    for (let i = cachedTurnsSplit.len; i < n; i++) {
+      const t = allTurns[i];
+      const ts = Number(t?.createdAtMs);
+      if (Number.isFinite(ts) && ts > 0 && ts < minMs) minMs = ts;
+      if (minTurnMs > 0 && ts < minTurnMs) continue;
+      const info = resolveModelInfo(t.model);
+      if (info.poolId === "gemini") {
+        cachedTurnsSplit.turnsByPool.gemini.push(t);
+        addedGem.push(t);
+      } else if (info.poolId === "claudeGpt") {
+        cachedTurnsSplit.turnsByPool.claudeGpt.push(t);
+        addedCla.push(t);
+      }
+    }
+    const updatePrefix = (poolId, added) => {
+      const arr = cachedTurnsSplit.turnsByPool[poolId];
+      const key = `${poolId}|${pricingKey}`;
+      let byKey = poolPrefixWeakMap.get(arr);
+      if (!byKey) {
+        byKey = new Map();
+        poolPrefixWeakMap.set(arr, byKey);
+      }
+      const prevIdx = cachedTurnsSplit.prefixByPool[poolId];
+      const nextIdx = added.length > 0
+        ? appendPoolPrefixIndex(prevIdx, arr, added, poolId, pricingTable)
+        : prevIdx;
+      cachedTurnsSplit.prefixByPool[poolId] = nextIdx;
+      byKey.set(key, nextIdx);
+    };
+    updatePrefix("gemini", addedGem);
+    updatePrefix("claudeGpt", addedCla);
+
+    cachedTurnsSplit.len = n;
+    cachedTurnsSplit.lastTs = lastTs;
+    cachedTurnsSplit.lastRef = allTurns[n - 1];
+    cachedTurnsSplit.minTelemetryTurnMs = Number.isFinite(minMs) ? minMs : null;
+    return {
+      turnsByPool: cachedTurnsSplit.turnsByPool,
+      minTelemetryTurnMs: cachedTurnsSplit.minTelemetryTurnMs,
+    };
+  }
+
+  // Full split + pre-build prefix indices
+  const turnsByPool = { gemini: [], claudeGpt: [] };
+  let minMs = Infinity;
+  for (let i = 0; i < n; i++) {
+    const t = allTurns[i];
+    const ts = Number(t?.createdAtMs);
+    if (Number.isFinite(ts) && ts > 0 && ts < minMs) minMs = ts;
+    if (minTurnMs > 0 && ts < minTurnMs) continue;
+    const info = resolveModelInfo(t.model);
+    if (info.poolId === "gemini") turnsByPool.gemini.push(t);
+    else if (info.poolId === "claudeGpt") turnsByPool.claudeGpt.push(t);
+  }
+  const minTelemetryTurnMs = Number.isFinite(minMs) ? minMs : null;
+  const prefixByPool = {
+    gemini: getPoolPrefixIndex(turnsByPool.gemini, "gemini", pricingTable),
+    claudeGpt: getPoolPrefixIndex(turnsByPool.claudeGpt, "claudeGpt", pricingTable),
+  };
+  cachedTurnsSplit = {
+    minTurnMs,
+    pricingKey,
+    len: n,
+    firstTs,
+    lastTs,
+    firstRef: n > 0 ? allTurns[0] : null,
+    lastRef: n > 0 ? allTurns[n - 1] : null,
+    turnsByPool,
+    prefixByPool,
+    minTelemetryTurnMs,
+  };
+  return { turnsByPool, minTelemetryTurnMs };
+}
+
+export function measureSpanQuotaCostUsdLinearForTest(
   poolTurns,
   fromMs,
   toMs,
@@ -5399,6 +5716,37 @@ function measureSpanQuotaCostUsd(
   return Number(quotaCostUsd.toFixed(4));
 }
 
+export function measureSpanQuotaCostUsd(
+  poolTurns,
+  fromMs,
+  toMs,
+  pricingTable,
+  inclusiveFrom = false,
+  poolId = "gemini",
+  minTurnMs = 0
+) {
+  if (!Array.isArray(poolTurns) || poolTurns.length === 0) return 0;
+  if (!Number.isFinite(fromMs) || !Number.isFinite(toMs)) return 0;
+  if (inclusiveFrom ? toMs < fromMs : toMs <= fromMs) return 0;
+  if (minTurnMs > 0 && toMs < minTurnMs) return 0;
+
+  const idx = getPoolPrefixIndex(poolTurns, poolId, pricingTable);
+  if (idx.ts.length === 0) return 0;
+
+  let lo;
+  if (minTurnMs > 0 && minTurnMs > fromMs) {
+    lo = lowerBoundFloat64(idx.ts, minTurnMs);
+  } else if (inclusiveFrom) {
+    lo = lowerBoundFloat64(idx.ts, fromMs);
+  } else {
+    lo = upperBoundFloat64(idx.ts, fromMs);
+  }
+  const hi = upperBoundFloat64(idx.ts, toMs);
+  if (lo >= hi) return 0;
+  const sum = idx.prefix[hi] - idx.prefix[lo];
+  return Number(Math.max(0, sum).toFixed(4));
+}
+
 function computeMinTelemetryTurnMs(turns) {
   if (!Array.isArray(turns) || turns.length === 0) return null;
   let minMs = Infinity;
@@ -5411,8 +5759,23 @@ function computeMinTelemetryTurnMs(turns) {
   return Number.isFinite(minMs) ? minMs : null;
 }
 
+const calibrationHistoryFileMemo = new Map();
+const MAX_CALIBRATION_HISTORY_MEMO = 16;
+
 function readCalibrationHistoryFile(histPath) {
-  if (!histPath || typeof histPath !== "string" || !fs.existsSync(histPath)) return [];
+  if (!histPath || typeof histPath !== "string") return [];
+  let st = null;
+  try {
+    st = fs.statSync(histPath);
+  } catch {
+    return [];
+  }
+  if (!st.isFile() || st.size <= 0) return [];
+  const absPath = path.resolve(histPath);
+  const cached = calibrationHistoryFileMemo.get(absPath);
+  if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+    return cached.entries;
+  }
   let raw = "";
   try {
     raw = fs.readFileSync(histPath, "utf8");
@@ -5436,6 +5799,11 @@ function readCalibrationHistoryFile(histPath) {
     }
   }
   entries.sort((a, b) => a.capturedAtMs - b.capturedAtMs);
+  if (calibrationHistoryFileMemo.size >= MAX_CALIBRATION_HISTORY_MEMO) {
+    const oldest = calibrationHistoryFileMemo.keys().next().value;
+    calibrationHistoryFileMemo.delete(oldest);
+  }
+  calibrationHistoryFileMemo.set(absPath, { mtimeMs: st.mtimeMs, size: st.size, entries });
   return entries;
 }
 

@@ -2,7 +2,7 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-**GemiPulse v3.5.0** is a cross-platform (**macOS & Windows 11**) **Antigravity** built-in sidecar companion & **SQLite-first** local usage telemetry plugin. It embeds an interactive Gemini-chan companion stage, real-time analytics dashboard, and **Pet Studio** inside Antigravity's auxiliary pane via `sidecar_sdk` and **MCP Apps**, and on macOS automatically supervises an embedded single-binary floating desktop companion (`bin/gemipulse-pet`)—no separate `.app` bundle required.
+**GemiPulse v3.6.0** is a cross-platform (**macOS & Windows 11**) **Antigravity** built-in sidecar companion & **SQLite-first** local usage telemetry plugin. It embeds an interactive Gemini-chan companion stage, real-time analytics dashboard, and **Pet Studio** inside Antigravity's auxiliary pane via `sidecar_sdk` and **MCP Apps**, and on macOS automatically supervises an embedded single-binary floating desktop companion (`bin/gemipulse-pet`)—no separate `.app` bundle required.
 
 ## Features
 

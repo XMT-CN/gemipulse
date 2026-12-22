@@ -98,7 +98,14 @@
     compressed: { label: '压缩', cls: 'purple' },
   };
 
-  const RANK_COLORS = ['#3b82f6', '#10b981', '#8b5cf6', '#f59e0b', '#ec4899', '#14b8a6', '#6366f1'];
+  const RANK_COLORS = ['#3d7be0', '#d4912a', '#25272d', '#555964', '#7d8089', '#9b9fa7'];
+  const SESSION_RIBBON_COLORS = ['#3d7be0', '#d4912a', '#1d8048', '#7d8089', '#b4610a', '#555964'];
+  function hashSessionRibbonColor(key) {
+    const s = String(key || '');
+    let h = 0;
+    for (let i = 0; i < s.length; i++) h = ((h << 5) - h + s.charCodeAt(i)) | 0;
+    return SESSION_RIBBON_COLORS[Math.abs(h) % SESSION_RIBBON_COLORS.length];
+  }
 
   function getTierPoolDefaults(planTier, poolId) {
     const tierKey = normalizeTierUi(planTier);
@@ -425,8 +432,8 @@
 
   function formatAnchorSourceShortZh(rawSrc) {
     const lower = String(rawSrc || '').trim().toLowerCase();
-    if (lower.includes('mgy')) return 'mgy';
-    if (lower.includes('swarm') || lower.includes('passive')) return 'Swarm';
+    if (lower.includes('mgy')) return '实时同步';
+    if (lower.includes('swarm') || lower.includes('passive')) return '自动同步';
     if (lower.includes('ocr') || lower.includes('clipboard') || lower.includes('vision')) return 'OCR';
     if (lower.includes('skill') || lower.includes('cli')) return 'CLI';
     return '校准';
@@ -467,11 +474,11 @@
     const isMgyLive = isCalibrated && (lowerSource.includes('mgy') || pool.trustMeta?.mode === 'mgy_live_sync');
     const isPassiveSwarm = isCalibrated && !isMgyLive && (lowerSource.includes('swarm') || lowerSource.includes('passive'));
     const sourceLabel = isMgyLive
-      ? 'mgy 实时对齐'
+      ? '实时同步'
       : (isPassiveSwarm
-          ? 'Swarm 自动对齐'
+          ? '自动同步'
           : (lowerSource.includes('ocr') || lowerSource.includes('clipboard') || lowerSource.includes('vision')
-              ? 'OCR 自动对齐'
+              ? 'OCR 校准'
               : (lowerSource.includes('skill') || lowerSource.includes('cli') ? 'CLI 同步' : '官方校准')));
     const fiveAgeMs = isCalibrated ? getWindowAnchorAgeMs(pool.fiveHour) : Infinity;
     const weekAgeMs = isCalibrated ? getWindowAnchorAgeMs(pool.weekly) : Infinity;
@@ -482,20 +489,17 @@
       (weekAgeMs - fiveAgeMs >= 2 * 3600_000 || (Boolean(pool.weekly?.stale) && !pool.fiveHour?.stale));
     const ageShort = isCalibrated ? formatModalAnchorAgeShortZh(pool) : '';
     const freshnessLabel = showSplitFreshness
-      ? `5h ${formatDurationAgeShortZh(fiveAgeMs)}${formatAnchorSourceShortZh(fiveRawSource || rawSource)} · 周 ${formatDurationAgeShortZh(weekAgeMs)}${formatAnchorSourceShortZh(weekRawSource || rawSource)}`
-      : (ageShort ? `${ageShort}${sourceLabel}` : '');
+      ? `5h ${formatDurationAgeShortZh(fiveAgeMs)} · ${formatAnchorSourceShortZh(fiveRawSource || rawSource)} / 周 ${formatDurationAgeShortZh(weekAgeMs)}`
+      : (ageShort ? `${ageShort} · ${sourceLabel}` : '');
 
     const subParts = [];
     if (freshnessLabel) subParts.push(freshnessLabel);
     if (isLearned) {
-      const rmse = learnedWin?.wlsRmsePct != null && Number.isFinite(Number(learnedWin.wlsRmsePct))
-        ? Number(learnedWin.wlsRmsePct)
-        : null;
-      subParts.push(rmse !== null ? `WLS 自学习 · RMSE ${rmse.toFixed(1)}%` : 'WLS 自学习');
+      subParts.push('自动校准');
     } else if (isManual) {
       subParts.push('手动预算');
     } else {
-      subParts.push('quota_v3 档位预设');
+      subParts.push('档位估算');
     }
 
     const tipParts = [];
@@ -666,28 +670,18 @@
     sessionView: document.getElementById('sessionView'),
 
     // Tab 1: Live
-    sparkTps: document.getElementById('sparkTps'),
-    sparkTtft: document.getElementById('sparkTtft'),
-    sparkCost: document.getElementById('sparkCost'),
-    sparkTokens: document.getElementById('sparkTokens'),
-    kpiLiveTps: document.getElementById('kpiLiveTps'),
-    kpiLiveTpsSub: document.getElementById('kpiLiveTpsSub'),
-    kpiLiveTtft: document.getElementById('kpiLiveTtft'),
-    kpiLiveTtftSub: document.getElementById('kpiLiveTtftSub'),
+    liveVerdict: document.getElementById('liveVerdict'),
+    liveVerdictDot: document.getElementById('liveVerdictDot'),
+    liveVerdictTitle: document.getElementById('liveVerdictTitle'),
+    liveVerdictSub: document.getElementById('liveVerdictSub'),
+    kpiTodayCost: document.getElementById('kpiTodayCost'),
+    kpiTodaySessionsSub: document.getElementById('kpiTodaySessionsSub'),
+    kpiTodayTokens: document.getElementById('kpiTodayTokens'),
+    kpiTodayTurnsSub: document.getElementById('kpiTodayTurnsSub'),
     kpiCacheTile: document.getElementById('kpiCacheTile'),
     kpiCacheSaved: document.getElementById('kpiCacheSaved'),
     kpiCacheRoiSub: document.getElementById('kpiCacheRoiSub'),
-    kpiSessionCost: document.getElementById('kpiSessionCost'),
-    kpiSessionCtxSub: document.getElementById('kpiSessionCtxSub'),
-    liveContextCard: document.getElementById('liveContextCard'),
-    liveCtxCompressedPill: document.getElementById('liveCtxCompressedPill'),
-    liveCtxCacheBadge: document.getElementById('liveCtxCacheBadge'),
-    liveCtxTokensText: document.getElementById('liveCtxTokensText'),
-    liveCtxPctBadge: document.getElementById('liveCtxPctBadge'),
-    liveContextBarHost: document.getElementById('liveContextBarHost'),
     jumpCalibrateBtn: document.getElementById('jumpCalibrateBtn'),
-    quotaTrustSubtitle: document.getElementById('quotaTrustSubtitle'),
-    quotaCarpoolBadge: document.getElementById('quotaCarpoolBadge'),
     copyCarpoolReportBtn: document.getElementById('copyCarpoolReportBtn'),
     quotaSwitchBanner: document.getElementById('quotaSwitchBanner'),
     quotaAnomalyBanner: document.getElementById('quotaAnomalyBanner'),
@@ -695,9 +689,11 @@
     quickBannerCalBtn: document.getElementById('quickBannerCalBtn'),
     quotaPoolsHost: document.getElementById('quotaPoolsHost'),
     liveTreeMeta: document.getElementById('liveTreeMeta'),
-    liveAgentTreeHost: document.getElementById('liveAgentTreeHost'),
+    liveRunningHost: document.getElementById('liveRunningHost'),
+    liveSyncFoot: document.getElementById('liveSyncFoot'),
+    liveCarpoolFoot: document.getElementById('liveCarpoolFoot'),
 
-    // Tab 2: Analytics (Plan B Compact Bento)
+    // Tab 2: Analytics (ROI-First Quiet Precision)
     rangeBar: document.getElementById('rangeBar'),
     rangePills: Array.from(document.querySelectorAll('.range-pill')),
     rangeSpanBadge: document.getElementById('rangeSpanBadge'),
@@ -710,11 +706,14 @@
     aKpiTokens: document.getElementById('aKpiTokens'),
     aKpiTokensSub: document.getElementById('aKpiTokensSub'),
     aKpiCostCell: document.getElementById('aKpiCostCell'),
+    aKpiCostLbl: document.getElementById('aKpiCostLbl'),
     aKpiCost: document.getElementById('aKpiCost'),
     aKpiCostSub: document.getElementById('aKpiCostSub'),
     aKpiPlanRoiBar: document.getElementById('aKpiPlanRoiBar'),
     aKpiPlanRoiText: document.getElementById('aKpiPlanRoiText'),
     aKpiPlanRoiPill: document.getElementById('aKpiPlanRoiPill'),
+    aKpiPlanRoiFill: document.getElementById('aKpiPlanRoiFill'),
+    aKpiPlanRoiHint: document.getElementById('aKpiPlanRoiHint'),
     aKpiRoiCell: document.getElementById('aKpiRoiCell'),
     aKpiRoi: document.getElementById('aKpiRoi'),
     aKpiRoiSub: document.getElementById('aKpiRoiSub'),
@@ -722,22 +721,16 @@
     cacheMissDiagSub: document.getElementById('cacheMissDiagSub'),
     cacheMissDiagBadge: document.getElementById('cacheMissDiagBadge'),
     cacheMissDiagHost: document.getElementById('cacheMissDiagHost'),
-    aKpiCalls: document.getElementById('aKpiCalls'),
-    aKpiSessions: document.getElementById('aKpiSessions'),
-    aKpiTtft: document.getElementById('aKpiTtft'),
+    cacheHealthLine: document.getElementById('cacheHealthLine'),
+    cacheHealthText: document.getElementById('cacheHealthText'),
     agentSplitStrip: document.getElementById('agentSplitStrip'),
     agentSplitText: document.getElementById('agentSplitText'),
     agentSplitMeta: document.getElementById('agentSplitMeta'),
-    agentSplitMainBar: document.getElementById('agentSplitMainBar'),
-    agentSplitSubBar: document.getElementById('agentSplitSubBar'),
     adaptiveTrendTitle: document.getElementById('adaptiveTrendTitle'),
     adaptiveTrendSub: document.getElementById('adaptiveTrendSub'),
     trendMetricSeg: document.getElementById('trendMetricSeg'),
     adaptiveTrendChart: document.getElementById('adaptiveTrendChart'),
-    tokenDonutSub: document.getElementById('tokenDonutSub'),
-    tokenModeSeg: document.getElementById('tokenModeSeg'),
-    tokenDonut: document.getElementById('tokenDonut'),
-    tokenBreakdown: document.getElementById('tokenBreakdown'),
+    timingCardTitle: document.getElementById('timingCardTitle'),
     timingTps: document.getElementById('timingTps'),
     timingDonut: document.getElementById('timingDonut'),
     timingBreakdown: document.getElementById('timingBreakdown'),
@@ -765,8 +758,13 @@
     stepsListSubCount: document.getElementById('stepsListSubCount'),
     stepsListPane: document.getElementById('stepsListPane'),
     stepsLoessPane: document.getElementById('stepsLoessPane'),
+    stepsPerfStrip: document.getElementById('stepsPerfStrip'),
+    stepsPerfTtft: document.getElementById('stepsPerfTtft'),
+    stepsPerfTps: document.getElementById('stepsPerfTps'),
+    stepsPerfSamples: document.getElementById('stepsPerfSamples'),
     stepSearchInput: document.getElementById('stepSearchInput'),
     stepModelFilter: document.getElementById('stepModelFilter'),
+    stepGroupBySessionBtn: document.getElementById('stepGroupBySessionBtn'),
     stepAnomalyChips: document.getElementById('stepAnomalyChips'),
     stepsTableBody: document.getElementById('stepsTableBody'),
     stepsEmptyState: document.getElementById('stepsEmptyState'),
@@ -926,11 +924,12 @@
     behaviorSort: 'count',
     behaviorSearch: '',
     sessionSearch: '',
-    sessionSort: 'recent',
+    sessionSort: 'cost',
     stepsSub: 'list',
     stepSearch: '',
     stepModel: urlParams.get('view') === 'model' ? (urlParams.get('model') || '') : '',
     stepAnomaly: '',
+    stepGroupBySession: false,
     expandedStepId: '',
     loessMetric: 'ttftVsContext',
     loessHiddenModels: new Set(),
@@ -1278,6 +1277,23 @@
     }
     if (tabName === 'steps') {
       const firstStep = Array.isArray(data.stepDetails) && data.stepDetails[0] ? data.stepDetails[0] : null;
+      if (uiState.stepsSub === 'loess') {
+        const curBlock = data.loess?.metrics?.[uiState.loessMetric];
+        const modelTotal = Array.isArray(curBlock?.models)
+          ? curBlock.models.reduce((acc, m) => acc + Number(m?.count || m?.points?.length || 0), 0)
+          : 0;
+        // Bucket sample count by 5% so minor live turn increments don't trigger full LOESS SVG redraw
+        const sampleBucket = modelTotal > 0 ? Math.floor(Math.log(modelTotal) / Math.log(1.05)) : 0;
+        return JSON.stringify([
+          data.range || '',
+          dr.start || '',
+          dr.end || '',
+          'loess',
+          uiState.loessMetric,
+          sampleBucket,
+          [...uiState.loessHiddenModels].sort().join(','),
+        ]);
+      }
       return JSON.stringify([
         data.range || '',
         dr.start || '',
@@ -1286,11 +1302,10 @@
         firstStep?.time || '',
         firstStep?.totalTokens || 0,
         uiState.stepsSub,
-        uiState.loessMetric,
         uiState.stepModel,
         uiState.stepSearch,
         uiState.stepAnomaly,
-        [...uiState.loessHiddenModels].sort().join(','),
+        uiState.stepGroupBySession ? 1 : 0,
       ]);
     }
     if (tabName === 'live') {
@@ -1337,7 +1352,7 @@
   function dataSatisfiesTab(data, tabName, stepsSub = uiState.stepsSub) {
     if (!data || typeof data !== 'object') return false;
     if (tabName === 'steps') {
-      if (stepsSub === 'loess') return Boolean(data.loess && data.loess.metrics);
+      if (stepsSub === 'loess') return Boolean(data.loess?.metrics?.[uiState.loessMetric]);
       return Array.isArray(data.stepDetails);
     }
     return true;
@@ -1354,6 +1369,12 @@
     uiState.activeTab = tab;
     window.AgyCharts?.hideGlobalTooltip?.();
     renderTabVisibility();
+    if (tab === 'steps' && (!lastData || !dataSatisfiesTab(lastData, 'steps'))) {
+      if (els.stepsTableBody && uiState.stepsSub !== 'loess') {
+        els.stepsEmptyState?.classList.add('hidden');
+        els.stepsTableBody.innerHTML = '<tr class="skel-row"><td colspan="6"><div class="skel skel-md"></div></td></tr><tr class="skel-row"><td colspan="6"><div class="skel skel-md"></div></td></tr><tr class="skel-row"><td colspan="6"><div class="skel skel-md"></div></td></tr>';
+      }
+    }
     if (lastData && dataSatisfiesTab(lastData, tab)) {
       const sig = buildTabRenderSig(lastData, tab);
       if (!sig || lastTabRenderSig[tab] !== sig) {
@@ -1429,7 +1450,32 @@
   // =========================================================
   // DATA LOADING & URL BUILDER
   // =========================================================
+  function buildStepsUrl() {
+    const p = new URLSearchParams();
+    p.set('range', uiState.range);
+    if (uiState.range === 'custom') {
+      if (uiState.from) p.set('from', uiState.from);
+      if (uiState.to) p.set('to', uiState.to);
+    }
+    if (uiState.day) p.set('day', uiState.day);
+    if (uiState.pool && uiState.pool !== 'all') p.set('pool', uiState.pool);
+    if (uiState.stepModel) p.set('stepModel', uiState.stepModel);
+    if (uiState.clientSource && uiState.clientSource !== 'all') p.set('clientSource', uiState.clientSource);
+    if (uiState.workspace) p.set('workspace', uiState.workspace);
+    if (uiState.skill) p.set('skill', uiState.skill);
+    if (uiState.tool) p.set('tool', uiState.tool);
+    if (uiState.command) p.set('command', uiState.command);
+    p.set('include', uiState.stepsSub === 'loess' ? 'loess' : 'steps');
+    if (uiState.stepsSub === 'loess' && uiState.loessMetric) {
+      p.set('loessMetric', uiState.loessMetric);
+    }
+    return `/api/analytics/steps?${p.toString()}`;
+  }
+
   function buildAnalyticsUrl() {
+    if (!uiState.sessionDrillId && uiState.activeTab === 'steps') {
+      return buildStepsUrl();
+    }
     const p = new URLSearchParams();
     if (uiState.sessionDrillId) {
       p.set('view', 'session');
@@ -1453,13 +1499,11 @@
     if (uiState.tool) p.set('tool', uiState.tool);
     if (uiState.command) p.set('command', uiState.command);
     if (uiState.sessionSearch) p.set('q', uiState.sessionSearch);
-    if (uiState.sessionSort && uiState.sessionSort !== 'recent') p.set('sort', uiState.sessionSort);
+    if (uiState.sessionSort) p.set('sort', uiState.sessionSort);
     if (!uiState.sessionDrillId) {
-      const scope =
-        uiState.activeTab === 'steps'
-          ? (uiState.stepsSub === 'loess' ? 'loess' : 'steps')
-          : uiState.activeTab;
-      if (scope) p.set('tabScope', scope);
+      const scope = uiState.activeTab === 'live' ? 'live' : 'analytics';
+      p.set('tabScope', scope);
+      p.set('sessionLimit', String(sessionsWallExpanded || uiState.sessionSearch ? 120 : 8));
     }
     return `/api/analytics?${p.toString()}`;
   }
@@ -1538,25 +1582,72 @@
       const data = await res.json();
       if (seq !== activeFetchSeq) return;
 
-      putClientAnalyticsCache(baseUrl, data);
+      const isStepsPayload = baseUrl.startsWith('/api/analytics/steps');
+      const mergedLoess = isStepsPayload
+        ? (data.loess
+            ? {
+                ...(lastData?.loess || {}),
+                ...data.loess,
+                metrics: {
+                  ...((lastData?.range === (data.range || lastData?.range) && lastData?.dateRange?.start === data.dateRange?.start && lastData?.dateRange?.end === data.dateRange?.end)
+                    ? (lastData?.loess?.metrics || {})
+                    : {}),
+                  ...(data.loess.metrics || {}),
+                },
+              }
+            : lastData?.loess)
+        : data.loess;
+      const mergedData = isStepsPayload && lastData
+        ? {
+            ...lastData,
+            range: data.range || lastData.range,
+            dateRange: data.dateRange || lastData.dateRange,
+            stepDetails: data.stepDetails !== undefined && data.stepDetails !== null ? data.stepDetails : lastData.stepDetails,
+            stepDetailsTotal: data.stepDetailsTotal ?? lastData.stepDetailsTotal,
+            loess: mergedLoess,
+            perfSummary: data.perfSummary ?? lastData.perfSummary,
+            models: Array.isArray(data.models) && data.models.length ? data.models : lastData.models,
+          }
+        : data;
+      putClientAnalyticsCache(baseUrl, mergedData);
 
+      let didRender = false;
       if (uiState.sessionDrillId) {
-        lastSessionData = data;
-        renderSessionDrillView(data);
+        lastSessionData = mergedData;
+        renderSessionDrillView(mergedData);
+        didRender = true;
       } else {
-        const nextSig = buildTabRenderSig(data, uiState.activeTab);
+        const prevStepsTotal = Number(lastData?.stepDetailsTotal || 0);
+        const nextStepsTotal = Number(mergedData?.stepDetailsTotal || 0);
+        const userReadingSteps = Boolean(
+          silent &&
+          uiState.activeTab === 'steps' &&
+          uiState.stepsSub === 'list' &&
+          (savedScroll > 40 || uiState.expandedStepId)
+        );
+        const nextSig = buildTabRenderSig(mergedData, uiState.activeTab);
         const unchanged = Boolean(silent && lastData && nextSig && lastTabRenderSig[uiState.activeTab] === nextSig);
-        lastData = data;
-        if (unchanged) {
-          renderTopStatusPill(data);
+        lastData = mergedData;
+        if (userReadingSteps) {
+          // Avoid 221ms forced reflow while user is scrolling/inspecting steps; show lightweight refresh prompt
+          const delta = Math.max(0, nextStepsTotal - prevStepsTotal);
+          if (delta > 0 && els.stepsCapFooter) {
+            els.stepsCapFooter.textContent = `有 ${delta} 条新调用，点击顶部刷新或滚回顶部查看`;
+          }
+          renderTopStatusPill(mergedData);
+        } else if (unchanged) {
+          renderTopStatusPill(mergedData);
         } else {
-          renderAllViews(data);
+          renderAllViews(mergedData);
+          didRender = true;
         }
-        scheduleResetRefresh(getKnownPools(data));
+        scheduleResetRefresh(getKnownPools(mergedData));
       }
 
-      if (preserveScroll && activePane) {
-        activePane.scrollTop = savedScroll;
+      if (preserveScroll && didRender && activePane && savedScroll > 0) {
+        requestAnimationFrame(() => {
+          if (activePane) activePane.scrollTop = savedScroll;
+        });
       }
     } catch (err) {
       if (seq !== activeFetchSeq || err?.name === 'AbortError') return;
@@ -1616,227 +1707,215 @@
   }
 
   function renderTopStatusPill(data) {
-    const pools = getKnownPools(data);
-    const activePool = resolveActivePool(data, pools);
-
-    let activeMinRem = null;
-    if (activePool) {
-      for (const w of [activePool.fiveHour, activePool.weekly]) {
-        const rem = w?.remainingPct ?? w?.estimatedRemainingPct;
-        if (rem != null && Number.isFinite(Number(rem))) {
-          activeMinRem = activeMinRem == null ? Number(rem) : Math.min(activeMinRem, Number(rem));
-        }
-      }
-    }
-
-    // Build rich dual-pool instant tooltip showing BOTH Gemini & Claude/GPT 5H/7D!
-    if (els.liveStatusPill && pools.length) {
-      const tipRows = pools.map((p) => {
-        const isCl = p.id === 'claudeGpt' || p.id === 'claude_gpt';
-        const name = isCl ? 'Claude+GPT' : 'Gemini';
-        const isCal = p.sourceMode === 'calibrated' || p.sourceMode === 'snapshot';
-        const pfx = isCal ? '' : '~';
-        const r5 = p.fiveHour?.remainingPct ?? p.fiveHour?.estimatedRemainingPct;
-        const r7 = p.weekly?.remainingPct ?? p.weekly?.estimatedRemainingPct;
-        const s5 = r5 != null ? `${pfx}${Number(r5).toFixed(1)}%` : '--';
-        const s7 = r7 != null ? `${pfx}${Number(r7).toFixed(1)}%` : '--';
-        const star = activePool && p.id === activePool.id ? ' ★' : '';
-        return {
-          color: isCl ? '#a855f7' : '#3b82f6',
-          label: `${name}${star}`,
-          value: `5h ${s5} · 周 ${s7}`,
-        };
-      });
-      const instRate = data?.live?.lastTurnCacheHitRate;
-      const tRoi = data?.todayCacheRoi || (data?.range === 'today' ? data?.cacheRoi : null);
-      const tHasPrompt = data?.todayHasPromptTokens !== undefined
-        ? Boolean(data.todayHasPromptTokens)
-        : (data?.range === 'today' && (Number(data?.kpi?.inputTokens || 0) + Number(data?.kpi?.cacheReadTokens || 0)) > 0);
-      tipRows.push({
-        color: '#14b8a6',
-        label: '本轮即时缓存',
-        value: instRate != null && Number.isFinite(Number(instRate))
-          ? `${formatPct1(ratioToPct(instRate))}%`
-          : '—',
-      });
-      tipRows.push({
-        color: '#2dd4bf',
-        label: '今日累计缓存',
-        value: tHasPrompt && tRoi
-          ? `${formatPct1(clampPct(tRoi.cacheHitRatioPct))}%${Number(tRoi.dollarsSavedUsd || 0) > 0 ? ` · 省 ${formatUsd(tRoi.dollarsSavedUsd)}` : ''}`
-          : '—',
-        sensitive: Number(tRoi?.dollarsSavedUsd || 0) > 0,
-      });
-      setTip(els.liveStatusPill, {
-        key: `topPill:${tipRows.map((r) => `${r.label}=${r.value}`).join('|')}`,
-        title: '双模型池与缓存实时状态',
-        badge: data?.live?.isActive ? '活跃输出中' : '实时跟踪',
-        rows: tipRows,
-      });
-    }
-
-    const isActive = Boolean(data?.live?.isActive);
-    els.liveStatusPill?.classList.toggle('is-active', isActive);
-    els.liveStatusPill?.classList.remove('is-warn', 'is-danger');
-
-    if (activeMinRem != null && activePool) {
-      const isCal = activePool.sourceMode === 'calibrated' || activePool.sourceMode === 'snapshot';
-      const stable = applyDisplayHysteresis(`topPill:${activePool.id}`, activeMinRem, 0.4);
-      const rounded = Math.round(stable ?? activeMinRem);
-      const prefix = isCal ? '' : '~';
-      if (els.liveStatusText) els.liveStatusText.textContent = `${prefix}${rounded}%`;
-      if (rounded < 15) els.liveStatusPill?.classList.add('is-danger');
-      else if (rounded < 30) els.liveStatusPill?.classList.add('is-warn');
-    } else {
-      const kpiCost = Number(data?.kpi?.estimatedCostUsd || 0);
-      if (els.liveStatusText) els.liveStatusText.textContent = isActive ? '运行中' : (kpiCost > 0 ? formatUsd(kpiCost) : '待机');
-    }
-
-    // Update steps tab count pill (prefer total filtered turns if available!)
+    // Update steps tab count pill only (unlabeled jumping % badge removed per taste review)
     const totalTurns = Number(data?.stepDetailsTotal ?? data?.kpi?.totalTurns ?? (Array.isArray(data?.stepDetails) ? data.stepDetails.length : 0));
-    if (els.stepsTabCount) els.stepsTabCount.textContent = `(${totalTurns})`;
+    if (els.stepsTabCount) els.stepsTabCount.textContent = totalTurns > 0 ? `(${totalTurns})` : '';
     if (els.stepsListSubCount && uiState.activeTab !== 'steps') {
       els.stepsListSubCount.textContent = String(Array.isArray(data?.stepDetails) ? data.stepDetails.length : totalTurns);
     }
   }
 
+  function formatExhaustWeekdayTime(ms) {
+    if (!Number.isFinite(ms) || ms <= 0) return '';
+    const d = new Date(ms);
+    if (Number.isNaN(d.getTime())) return '';
+    const days = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mm = String(d.getMinutes()).padStart(2, '0');
+    return `${days[d.getDay()]} ${hh}:${mm}`;
+  }
+
+  function formatResetShortZh(resetInText) {
+    const raw = String(resetInText || '').trim();
+    if (!raw || raw === '--') return '--';
+    return raw
+      .replace(/\s*后重置$/u, '')
+      .replace(/\s*resets?\s*in\s*/i, '')
+      .trim();
+  }
+
+  function renderLiveVerdict(data) {
+    if (!els.liveVerdict) return;
+    els.liveVerdict.classList.remove('is-loading');
+
+    const pools = getKnownPools(data);
+    const geminiPool = pools.find((p) => p.id === 'gemini') || pools[0] || null;
+    const claudePool = pools.find((p) => p.id === 'claudeGpt' || p.id === 'claude_gpt') || null;
+    const counts = data?.live?.poolActiveCounts || {};
+    const primaryPool = (Number(counts.claudeGpt || 0) > Number(counts.gemini || 0) && claudePool)
+      ? claudePool
+      : (geminiPool || claudePool);
+
+    const pName = primaryPool && (primaryPool.id === 'claudeGpt' || primaryPool.id === 'claude_gpt') ? 'Claude / GPT' : 'Gemini';
+    const isCal = primaryPool && (primaryPool.sourceMode === 'calibrated' || primaryPool.sourceMode === 'snapshot');
+    const r5 = primaryPool ? Number(isCal ? (primaryPool.fiveHour?.remainingPct ?? primaryPool.fiveHour?.estimatedRemainingPct) : (primaryPool.fiveHour?.estimatedRemainingPct ?? primaryPool.fiveHour?.remainingPct)) : null;
+    const r7 = primaryPool ? Number(isCal ? (primaryPool.weekly?.remainingPct ?? primaryPool.weekly?.estimatedRemainingPct) : (primaryPool.weekly?.estimatedRemainingPct ?? primaryPool.weekly?.remainingPct)) : null;
+    const hasR5 = r5 !== null && Number.isFinite(r5);
+    const hasR7 = r7 !== null && Number.isFinite(r7);
+
+    const cp = primaryPool?.carpool?.enabled ? primaryPool.carpool : null;
+    const fc = cp?.forecast || null;
+    const runningList = Array.isArray(data?.live?.runningSessions) ? data.live.runningSessions : [];
+    const actionable = runningList.filter((s) => s?.advice && s.advice.code);
+    const topAction = actionable[0] || null;
+    const compactCount = actionable.filter((s) => s.advice.code === 'compact').length;
+
+    let severity = 'ok'; // ok | warn | crit
+    const titleParts = [];
+
+    // 1. 5h status
+    if (hasR5 && r5 <= 15) {
+      severity = 'crit';
+      titleParts.push('5h 告急');
+    } else if (hasR5 && r5 <= 30) {
+      if (severity === 'ok') severity = 'warn';
+      titleParts.push('5h 偏紧');
+    } else {
+      titleParts.push('5h 放开跑');
+    }
+
+    // 2. 7d / personal share status
+    if (fc?.status === 'exceeded' || (cp && Number(cp.localSharePct || 0) >= Number(cp.warnThresholdPct || 33.3))) {
+      severity = 'crit';
+      titleParts.push('周份额已超上限');
+    } else if (hasR7 && r7 <= 15) {
+      severity = 'crit';
+      titleParts.push('周池告急');
+    } else if (fc?.status === 'tight' && fc.earlyCompact) {
+      if (severity === 'ok') severity = 'warn';
+      titleParts.push('周份额偏紧');
+    } else if (hasR7 && r7 <= 30) {
+      if (severity === 'ok') severity = 'warn';
+      titleParts.push('周池偏紧');
+    } else {
+      titleParts.push('周额度充裕');
+    }
+
+    // 3. Actionable sessions
+    if (compactCount > 0) {
+      if (severity === 'ok') severity = 'warn';
+      titleParts.push(`${compactCount} 个会话该处理`);
+    } else if (actionable.length > 0) {
+      titleParts.push(`${actionable.length} 个会话需关注`);
+    }
+
+    if (els.liveVerdictDot) {
+      els.liveVerdictDot.className = `verdict-dot${severity === 'crit' ? ' is-crit' : severity === 'warn' ? ' is-warn' : ' is-ok'}`;
+    }
+    if (els.liveVerdictTitle) {
+      els.liveVerdictTitle.textContent = titleParts.join(' · ');
+    }
+
+    // Plain-Chinese actionable subtitle
+    if (els.liveVerdictSub) {
+      els.liveVerdictSub.textContent = '';
+      const subSegs = [];
+      if (hasR5) {
+        const rst5 = formatResetShortZh(primaryPool?.fiveHour?.resetInText);
+        const rstTxt = rst5 && rst5 !== '--' ? `，${rst5}后重置` : '';
+        subSegs.push(`${pName} 5h 还剩 ${Math.round(r5)}%${rstTxt}`);
+      }
+      if (fc?.status === 'exceeded') {
+        subSegs.push(`你的周份额已用 ${Number(cp.localSharePct || 0).toFixed(1)}%（超出 ${Number(cp.warnThresholdPct || 33.3)}% 上限）`);
+      } else if (fc?.status === 'tight' && fc.earlyCompact) {
+        const atStr = formatExhaustWeekdayTime(fc.exhaustAtMs);
+        subSegs.push(
+          atStr
+            ? `按本周速度你的份额约 ${atStr} 触顶（早于重置 ~${fc.earlyCompact}）`
+            : `按本周速度你的份额将早于重置 ~${fc.earlyCompact} 触顶`
+        );
+      } else if (cp) {
+        subSegs.push(`本周个人份额 ${Number(cp.localSharePct || 0).toFixed(1)}% / ${Number(cp.warnThresholdPct || 33.3)}%，节奏稳健`);
+      } else if (hasR7) {
+        const rst7 = formatResetShortZh(primaryPool?.weekly?.resetInText);
+        subSegs.push(`7d 还剩 ${Math.round(r7)}%${rst7 && rst7 !== '--' ? `（${rst7}后重置）` : ''}`);
+      }
+      if (topAction) {
+        const shortT = String(topAction.title || '').slice(0, 18);
+        const advText = topAction.advice.code === 'compact'
+          ? `${shortT} 上下文 ${Math.round(topAction.contextPct)}%，建议 /compact`
+          : topAction.advice.code === 'long_ctx'
+            ? `${shortT} 已进入 >200K 高价档`
+            : `${shortT} 缓存已冷`;
+        subSegs.push(advText);
+      }
+      els.liveVerdictSub.textContent = subSegs.length ? `${subSegs.join('；')}。` : '本地遥测运行正常，暂无异常待办。';
+    }
+  }
+
   // =========================================================
-  // TAB 1: LIVE MONITORING RENDERER
+  // TAB 1: LIVE MONITORING RENDERER (Decision-First Cockpit)
   // =========================================================
   function renderLiveTab(data) {
-    const live = data?.live || {};
     const kpi = data?.kpi || {};
-    const roi = data?.cacheRoi || {};
-    const ctx = live.context || {};
-    const sparks = live.sparklines || {};
+    const roi = data?.todayCacheRoi || data?.cacheRoi || {};
 
-    // 1. 4-Tile Bento KPIs + 100x26 SVG Sparklines (ping gated on live.isActive!)
-    const tps = Number(live.tokPerSec || 0);
-    const avgTps = Number(live.avgTokPerSec || kpi.avgDecodeTps || 0);
-    els.kpiLiveTps.textContent = tps > 0 ? `${tps.toFixed(1)}` : (avgTps > 0 ? `${avgTps.toFixed(1)}` : '--');
-    els.kpiLiveTpsSub.textContent = avgTps > 0 ? `均值 ${avgTps.toFixed(1)} tok/s` : 'tok/s · 暂无活跃流';
+    // 1. Top Verdict Hero
+    renderLiveVerdict(data);
 
-    const ttft = Number(live.lastTtftSec || 0);
-    const avgTtft = Number(live.avgTtftSec || 0);
-    els.kpiLiveTtft.textContent = ttft > 0 ? `${ttft.toFixed(2)}s` : (avgTtft > 0 ? `${avgTtft.toFixed(2)}s` : '--');
-    els.kpiLiveTtftSub.textContent = avgTtft > 0 ? `均值 ${avgTtft.toFixed(2)}s` : '首字响应耗时';
+    // 2. Fixed-Order Quota Pool Card
+    renderQuotaPools(data);
 
-    const liveRoi = data?.todayCacheRoi || roi;
+    // 3. 3-Cell Today Summary Strip (Zero duplication!)
+    const todayCost = Number(kpi.todayCostUsd ?? kpi.estimatedCostUsd ?? 0);
+    const todaySessions = Number(kpi.todaySessionsCount ?? kpi.sessionCount ?? 0);
+    const todayTokens = Number(kpi.todayTotalTokens ?? kpi.totalTokens ?? 0);
+    const todayTurns = Number(kpi.todayTurnsCount ?? kpi.totalTurns ?? 0);
     const todayHasPrompt = data?.todayHasPromptTokens !== undefined
       ? Boolean(data.todayHasPromptTokens)
       : ((Number(kpi.inputTokens || 0) + Number(kpi.cacheReadTokens || 0)) > 0);
-    const savedUsd = Number(liveRoi.dollarsSavedUsd ?? kpi.cacheSavedUsd ?? 0);
-    const savingsPct = clampPct(liveRoi.savingsPct ?? 0);
-    const hitPct = data?.todayCacheRoi ? clampPct(liveRoi.cacheHitRatioPct) : resolveRoiHitPct(roi, kpi);
-    els.kpiCacheSaved.textContent = todayHasPrompt ? `${formatPct1(hitPct)}%` : '--';
-    els.kpiCacheRoiSub.textContent = todayHasPrompt
-      ? `已省 ${savedUsd >= 1000 ? formatUsdCompactKpi(savedUsd) : formatUsd(savedUsd)} · 省费 ${formatPct1(savingsPct)}%`
-      : '今日暂无输入缓存';
-    setTip(els.kpiCacheTile || els.kpiCacheSaved, {
-      key: `liveCacheKpi:${todayHasPrompt ? 1 : 0}:${formatPct1(hitPct)}:${savedUsd.toFixed(3)}`,
-      title: '今日缓存命中率与省费拆解',
-      badge: '输入侧加权',
-      rows: [
-        { color: '#14b8a6', label: '今日缓存命中率', value: todayHasPrompt ? `${formatPct1(hitPct)}%` : '—' },
-        { color: '#2dd4bf', label: '缓存读取 Token', value: formatTokens(liveRoi.cacheReadTokens ?? kpi.cacheReadTokens ?? 0), sensitive: true },
-        { color: '#64748b', label: '无缓存原价', value: formatUsd(liveRoi.costWithoutCacheUsd || 0), sensitive: true },
-        { color: '#3b82f6', label: '折后参考费用', value: formatUsd(liveRoi.actualCostUsd ?? kpi.todayCostUsd ?? 0), sensitive: true },
-        { color: '#10b981', label: '净省费用', value: `${formatUsd(savedUsd)} (${formatPct1(savingsPct)}%)`, sensitive: true },
-      ],
-    });
+    const savedUsd = Number(roi.dollarsSavedUsd ?? kpi.cacheSavedUsd ?? 0);
+    const hitPct = data?.todayCacheRoi ? clampPct(roi.cacheHitRatioPct) : resolveRoiHitPct(roi, kpi);
 
-    const sessCost = Number(live.currentSessionCostUsd ?? kpi.estimatedCostUsd ?? 0);
-    const ctxPct = clamp(ctx.pct ?? ((ctx.usedTokens && ctx.limitTokens) ? (ctx.usedTokens / ctx.limitTokens) * 100 : 0), 0, 100, 0);
-    els.kpiSessionCost.textContent = formatUsd(sessCost);
-    els.kpiSessionCtxSub.textContent = `上下文 ${ctxPct.toFixed(0)}% · ${Number(live.currentSessionTurns || 0)} 轮`;
-
-    const isLivePing = Boolean(live.isActive);
-    if (window.AgyCharts?.renderSparkline) {
-      window.AgyCharts.renderSparkline(els.sparkTps, sparks.tokPerSec || [], {
-        color: '#38bdf8',
-        ping: isLivePing,
-        label: '实时吞吐 (tok/s)',
-        formatValue: (v) => `${Number(v || 0).toFixed(1)} tok/s`,
-      });
-      window.AgyCharts.renderSparkline(els.sparkTtft, sparks.ttftSec || [], {
-        color: '#f59e0b',
-        ping: isLivePing,
-        label: '首字延迟 (TTFT)',
-        formatValue: (v) => `${Number(v || 0).toFixed(2)}s`,
-      });
-      window.AgyCharts.renderSparkline(els.sparkCost, sparks.cacheHitPct || [], {
-        color: '#14b8a6',
-        ping: isLivePing,
-        label: '单轮缓存命中率',
-        sensitive: false,
-        formatValue: (v) => `${formatPct1(v)}%`,
-      });
-      window.AgyCharts.renderSparkline(els.sparkTokens, sparks.tokens || [], {
-        color: '#8b5cf6',
-        ping: isLivePing,
-        label: '单轮 Token 用量',
-        sensitive: true,
-        formatValue: (v) => formatTokens(v),
-      });
+    if (els.kpiTodayCost) els.kpiTodayCost.textContent = formatUsd(todayCost);
+    if (els.kpiTodaySessionsSub) els.kpiTodaySessionsSub.textContent = `${todaySessions} 个会话`;
+    if (els.kpiTodayTokens) els.kpiTodayTokens.textContent = formatTokens(todayTokens);
+    if (els.kpiTodayTurnsSub) els.kpiTodayTurnsSub.textContent = `${todayTurns.toLocaleString('en-US')} 轮`;
+    if (els.kpiCacheSaved) els.kpiCacheSaved.textContent = todayHasPrompt ? `${formatPct1(hitPct)}%` : '--';
+    if (els.kpiCacheRoiSub) {
+      els.kpiCacheRoiSub.textContent = todayHasPrompt
+        ? `省 ${savedUsd >= 1000 ? formatUsdCompactKpi(savedUsd) : formatUsd(savedUsd)}`
+        : '暂无缓存';
     }
-
-    // 2. Context Window Bar (Fixed 5-Slot DOM updated in-place!)
-    const usedTok = Number(ctx.usedTokens || 0);
-    const limitTok = Number(ctx.limitTokens || 256000);
-    const isCrit = ctxPct >= 95;
-    const isWarn = !isCrit && ctxPct >= 80;
-    els.liveContextCard?.classList.toggle('is-warn', isWarn);
-    els.liveContextCard?.classList.toggle('is-crit', isCrit);
-
-    if (els.liveCtxCacheBadge) {
-      const instRate = live.lastTurnCacheHitRate;
-      const sessRate = live.currentSessionCacheHitRate;
-      const hasInst = instRate != null && Number.isFinite(Number(instRate));
-      const hasSess = sessRate != null && Number.isFinite(Number(sessRate));
-      const instPct = hasInst ? ratioToPct(instRate) : 0;
-      const sessPct = hasSess ? ratioToPct(sessRate) : 0;
-      if (hasInst) {
-        els.liveCtxCacheBadge.textContent = `缓存 ${formatPct1(instPct)}%`;
-        els.liveCtxCacheBadge.className = `ctx-cache-badge tabular${instPct < 50 ? ' warn' : ''}`;
-      } else {
-        els.liveCtxCacheBadge.textContent = '缓存 --%';
-        els.liveCtxCacheBadge.className = 'ctx-cache-badge tabular muted';
-      }
-      setTip(els.liveCtxCacheBadge, {
-        key: `ctxCache:${hasInst ? formatPct1(instPct) : 'na'}:${hasSess ? formatPct1(sessPct) : 'na'}:${live.currentSessionCacheReadTokens || 0}`,
-        title: '当前会话缓存状态',
-        badge: '最新轮即时',
+    if (els.kpiCacheTile) {
+      setTip(els.kpiCacheTile, {
+        key: `liveCacheKpi:${todayHasPrompt ? 1 : 0}:${formatPct1(hitPct)}:${savedUsd.toFixed(2)}`,
+        title: '今日缓存命中与省费',
+        badge: '输入侧加权',
         rows: [
-          { color: '#14b8a6', label: '最新一轮即时命中', value: hasInst ? `${formatPct1(instPct)}%` : '暂无记录' },
-          { color: '#2dd4bf', label: '本会话累计命中', value: hasSess ? `${formatPct1(sessPct)}%` : '暂无记录' },
-          { color: '#3b82f6', label: '会话缓存读取', value: formatTokens(live.currentSessionCacheReadTokens || 0), sensitive: true },
-          { color: '#10b981', label: '会话已省费用', value: formatUsd(live.currentSessionCacheSavedUsd || 0), sensitive: true },
+          { color: '#25272d', label: '缓存命中率', value: todayHasPrompt ? `${formatPct1(hitPct)}%` : '—' },
+          { color: '#7d8089', label: '缓存读取', value: formatTokens(roi.cacheReadTokens ?? kpi.cacheReadTokens ?? 0), sensitive: true },
+          { color: '#1d8048', label: '净省费用', value: formatUsd(savedUsd), sensitive: true },
         ],
       });
     }
 
-    if (els.liveCtxTokensText) {
-      els.liveCtxTokensText.textContent = `${formatTokens(usedTok)} / ${formatTokens(limitTok)}`;
+    // 4. Running / Actionable Sessions (sorted by needs-action priority)
+    renderLiveRunningSessions(data);
+
+    // 5. Minimal Footer (sync age · carpool seats · calibrate)
+    const pools = getKnownPools(data);
+    let minAgeMs = Infinity;
+    for (const p of pools) {
+      const a = Math.min(getWindowAnchorAgeMs(p?.fiveHour), getWindowAnchorAgeMs(p?.weekly));
+      if (Number.isFinite(a) && a < minAgeMs) minAgeMs = a;
     }
-    if (els.liveCtxPctBadge) {
-      els.liveCtxPctBadge.textContent = `${ctxPct.toFixed(1)}%`;
-      els.liveCtxPctBadge.className = `ctx-pct-badge tabular${isCrit ? ' crit' : isWarn ? ' warn' : ''}`;
+    if (els.liveSyncFoot) {
+      els.liveSyncFoot.textContent = Number.isFinite(minAgeMs)
+        ? `${formatDurationAgeShortZh(minAgeMs)}同步`
+        : '本地实时统计';
     }
-    if (els.liveCtxCompressedPill) {
-      if (ctx.compressedAt) {
-        els.liveCtxCompressedPill.textContent = `Compressed at ${formatHHmm(ctx.compressedAt)}`;
-        els.liveCtxCompressedPill.classList.remove('hidden');
-      } else {
-        els.liveCtxCompressedPill.classList.add('hidden');
+    const carpoolMeta = data?.quota?.carpool || pools.find((p) => p?.carpool)?.carpool || null;
+    const isCarpoolOn = Boolean(carpoolMeta?.enabled);
+    if (els.liveCarpoolFoot) {
+      els.liveCarpoolFoot.classList.toggle('hidden', !isCarpoolOn);
+      if (isCarpoolOn) {
+        els.liveCarpoolFoot.textContent = `${carpoolMeta.seats || 3} 人拼车`;
       }
     }
-    window.AgyCharts?.updateContextBarInPlace?.(els.liveContextBarHost, ctx);
-
-    // 3. 4-Pool Quota Card
-    renderQuotaPools(data);
-
-    // 4. Live Agent Hierarchy Tree
-    renderLiveAgentTree(live.activeTree || []);
+    if (els.copyCarpoolReportBtn) {
+      els.copyCarpoolReportBtn.classList.toggle('hidden', !isCarpoolOn);
+    }
   }
 
   function buildCarpoolReportTextClient(data) {
@@ -1847,11 +1926,11 @@
     const tierLabel = tierRaw === 'ultra5x' ? 'Ultra 5x' : tierRaw === 'pro' ? 'Pro' : 'Ultra 20x';
     const seats = Number(cp.seats) || 3;
     const warnPct = Number(cp.warnThresholdPct) || 33.3;
-    const lines = [`🚗 ${seats}人拼车周账单 (${tierLabel} · 个人上限 ${warnPct}%)`];
+    const lines = [`${seats}人拼车周账单 (${tierLabel} · 个人上限 ${warnPct}%)`];
     for (const p of pools) {
       const c = p?.carpool;
       if (!c) continue;
-      const name = (p.id === 'claudeGpt' || p.id === 'claude_gpt') ? 'Claude+GPT' : 'Gemini';
+      const name = (p.id === 'claudeGpt' || p.id === 'claude_gpt') ? 'Claude / GPT' : 'Gemini';
       const localStr = `${Number(c.localSharePct ?? 0).toFixed(1)}%`;
       const mateStr = c.teammatesSharePct != null ? `~${Number(c.teammatesSharePct).toFixed(1)}%` : '--';
       const totStr = c.accountUsedPct != null ? `${Number(c.accountUsedPct).toFixed(1)}%` : '--';
@@ -1869,27 +1948,20 @@
       return;
     }
     try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(text);
-      } else {
-        const ta = document.createElement('textarea');
-        ta.value = text;
-        ta.style.position = 'fixed';
-        ta.style.opacity = '0';
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand('copy');
-        ta.remove();
-      }
+      const ok = await writeClipboardText(text);
+      if (!ok) throw new Error('clipboard denied');
       if (statusEl) {
         statusEl.classList.remove('error');
-        statusEl.textContent = '已复制拼车账单 ✓';
+        statusEl.textContent = '已复制拼车账单';
       }
       showToast('已复制拼车周占比对账单');
     } catch {
       showToast('复制失败，请检查剪贴板权限');
     }
   }
+
+  const expandedIdlePools = new Set();
+  let sessionsWallExpanded = false;
 
   function renderQuotaPools(data) {
     const host = els.quotaPoolsHost;
@@ -1898,12 +1970,6 @@
 
     const pools = getKnownPools(data);
     const { account, needsCal } = syncModalAccountBadges(data);
-    const anyMgyLive = pools.some((p) => p?.trustMeta?.mode === 'mgy_live_sync');
-    if (els.quotaTrustSubtitle) {
-      els.quotaTrustSubtitle.textContent = anyMgyLive
-        ? 'Token/费用: 精确本地统计 · 额度条: mgy 实时对齐 ±0.1%'
-        : 'Token/费用: 精确本地统计 · 额度条: 本地估算 ±1~2%';
-    }
     if (els.quotaAnomalyBanner) {
       const anomalies = Array.isArray(data?.quota?.anomalies) ? data.quota.anomalies : [];
       const bonusResets = Array.isArray(data?.quota?.bonusResets) ? data.quota.bonusResets : [];
@@ -1925,19 +1991,7 @@
         els.quotaAnomalyBanner.classList.remove('is-bonus');
       }
     }
-    const carpoolMeta = data?.quota?.carpool || pools.find((p) => p?.carpool)?.carpool || null;
-    const isCarpoolOn = Boolean(carpoolMeta?.enabled);
-    if (els.quotaCarpoolBadge) {
-      els.quotaCarpoolBadge.classList.toggle('hidden', !isCarpoolOn);
-      if (isCarpoolOn) {
-        els.quotaCarpoolBadge.textContent = `🚗 ${carpoolMeta.seats || 3}人拼车 · 上限 ${carpoolMeta.warnThresholdPct ?? 33.3}%`;
-      }
-    }
-    if (els.copyCarpoolReportBtn) {
-      els.copyCarpoolReportBtn.classList.toggle('hidden', !isCarpoolOn);
-    }
 
-    // Non-alarming Account-Switch / Reset Hint Banner
     const possibleSwitch = Boolean(
       data?.possibleAccountSwitchOrReset ||
       pools.some((p) => Boolean(p?.possibleAccountSwitchOrReset))
@@ -1951,8 +2005,8 @@
         if (needsCal) {
           const acctLabel = typeof account?.label === 'string' ? account.label.trim() : '';
           txtEl.textContent = acctLabel
-            ? `检测到账号切换（${acctLabel}），请确认档位并粘贴 / 截屏 View Usage 对齐`
-            : '检测到账号切换，请确认档位并粘贴 / 截屏 View Usage 对齐';
+            ? `检测到账号切换（${acctLabel}），请确认档位并重新校准`
+            : '检测到账号切换，请确认档位并重新校准';
         } else {
           txtEl.textContent = '检测到额度触底后仍有新调用，疑似已切换账号或官方已重置';
         }
@@ -1967,387 +2021,472 @@
       return;
     }
 
-    for (const pool of pools) {
-      const card = document.createElement('div');
-      card.className = 'quota-pool-box';
+    // FIXED deterministic pool order: Gemini ALWAYS first, Claude / GPT ALWAYS second!
+    const fixedPools = [...pools].sort((a, b) => {
+      const rank = (p) => (p?.id === 'gemini' ? 0 : (p?.id === 'claudeGpt' || p?.id === 'claude_gpt' ? 1 : 2));
+      return rank(a) - rank(b);
+    });
+
+    const poolActiveCounts = data?.live?.poolActiveCounts || {};
+    const liveSessionsList = Array.isArray(data?.live?.runningSessions) ? data.live.runningSessions : [];
+
+    for (const pool of fixedPools) {
       const isClaude = pool.id === 'claudeGpt' || pool.id === 'claude_gpt';
-
-      const head = document.createElement('div');
-      head.className = 'qpool-head';
-      const titleWrap = document.createElement('div');
-      titleWrap.className = 'qpool-title-wrap';
-      const dot = document.createElement('span');
-      dot.className = `banner-dot${isClaude ? ' claudeGpt' : ''}`;
-      const name = document.createElement('span');
-      name.className = 'qpool-name';
-      name.textContent = pool.name || (isClaude ? 'Claude & GPT' : 'Gemini Models');
-      titleWrap.append(dot, name);
-
+      const activeCount = Number(isClaude ? (poolActiveCounts.claudeGpt || 0) : (poolActiveCounts.gemini || 0));
+      const recentCount = liveSessionsList.filter((s) => (isClaude ? (s.poolId === 'claudeGpt' || s.poolId === 'claude_gpt') : s.poolId === 'gemini')).length;
       const mode = pool.sourceMode || 'usage';
-      const isCalibrated = mode === 'calibrated';
-      const isSnapshot = mode === 'snapshot';
-      const isUsage = !isCalibrated && !isSnapshot;
+      const isCalibrated = mode === 'calibrated' || mode === 'snapshot';
+      const fhRem = Number(isCalibrated ? (pool.fiveHour?.remainingPct ?? pool.fiveHour?.estimatedRemainingPct) : (pool.fiveHour?.estimatedRemainingPct ?? pool.fiveHour?.remainingPct));
+      const wkRem = Number(isCalibrated ? (pool.weekly?.remainingPct ?? pool.weekly?.estimatedRemainingPct) : (pool.weekly?.estimatedRemainingPct ?? pool.weekly?.remainingPct));
+      const cp = pool.carpool?.enabled ? pool.carpool : null;
+      const isSecondaryIdle =
+        fixedPools.length >= 2 &&
+        isClaude &&
+        activeCount === 0 &&
+        (!Number.isFinite(fhRem) || fhRem >= 85) &&
+        (!Number.isFinite(wkRem) || wkRem >= 85) &&
+        (!cp || (cp.alertLevel === 'normal' && cp.forecast?.status !== 'tight' && cp.forecast?.status !== 'exceeded')) &&
+        !expandedIdlePools.has(pool.id);
+
+      if (isSecondaryIdle) {
+        const idleRow = document.createElement('button');
+        idleRow.type = 'button';
+        idleRow.className = 'pool-idle-row tabular';
+        const dot = document.createElement('span');
+        dot.className = 'pool-id-dot is-claude';
+        const nameEl = document.createElement('span');
+        nameEl.className = 'pool-idle-name';
+        nameEl.textContent = 'Claude / GPT';
+        const summaryParts = [];
+        if (Number.isFinite(fhRem)) summaryParts.push(`5h ${Math.round(fhRem)}%`);
+        if (Number.isFinite(wkRem)) summaryParts.push(`7d ${Math.round(wkRem)}%`);
+        if (cp) summaryParts.push(`我的 ${Number(cp.localSharePct || 0).toFixed(1)}%`);
+        const summaryEl = document.createElement('span');
+        summaryEl.className = 'pool-idle-stats';
+        summaryEl.textContent = summaryParts.join(' · ') || '满额可用';
+        const rightEl = document.createElement('span');
+        rightEl.className = 'pool-idle-action';
+        rightEl.textContent = '闲置 ›';
+        idleRow.append(dot, nameEl, summaryEl, rightEl);
+        idleRow.addEventListener('click', () => {
+          expandedIdlePools.add(pool.id);
+          renderQuotaPools(data);
+        });
+        host.appendChild(idleRow);
+        continue;
+      }
+
+      const box = document.createElement('div');
+      box.className = 'pool-block';
       const pMeta = buildModalPoolPrecisionMeta(pool, data);
-      const badge = document.createElement('span');
-      badge.className = `mode-badge mode-${isSnapshot ? 'snapshot' : isCalibrated ? 'calibrated' : 'usage'}`;
-      if (isSnapshot) {
-        badge.textContent = '官方快照';
-      } else if (isCalibrated) {
-        badge.textContent = pool.trustMeta?.isStale
-          ? '已校准 · 需更新'
-          : (pMeta.isMgyLive ? 'mgy 实时对齐' : (pMeta.isPassiveSwarm ? 'Swarm 对齐' : (pMeta.isLearned ? '已校准 · WLS' : '已校准')));
-      } else {
-        const hasEstBar = (pool.fiveHour?.estimatedRemainingPct != null || pool.weekly?.estimatedRemainingPct != null);
-        badge.textContent = hasEstBar ? '本地估算' : '本地实耗';
-      }
-      if (pMeta.tooltip) setTip(badge, pMeta.tooltip);
-      head.append(titleWrap, badge);
-      card.appendChild(head);
 
-      if (pMeta.subtitleText) {
-        const metaSub = document.createElement('div');
-        metaSub.className = 'pool-models-sub';
-        metaSub.textContent = pMeta.subtitleText;
-        if (pMeta.tooltip) setTip(metaSub, pMeta.tooltip);
-        card.appendChild(metaSub);
-      }
+      // Pool header: identity dot + name + "N 个会话在用" tag (replaces jumping sort!)
+      const head = document.createElement('div');
+      head.className = 'pool-head';
+      if (pMeta.tooltip) setTip(head, pMeta.tooltip);
+      const dot = document.createElement('span');
+      dot.className = `pool-id-dot${isClaude ? ' is-claude' : ' is-gemini'}`;
+      const name = document.createElement('span');
+      name.className = 'pool-name';
+      name.textContent = isClaude ? 'Claude / GPT' : 'Gemini';
+      head.append(dot, name);
 
+      const rightWrap = document.createElement('div');
+      rightWrap.className = 'pool-head-right';
+      const usageTag = document.createElement('span');
+      usageTag.className = `pool-live-tag${activeCount > 0 ? ' is-live' : ''}`;
+      usageTag.textContent = activeCount > 0
+        ? `${activeCount} 个会话在用`
+        : recentCount > 0
+          ? `近期 ${recentCount} 个会话`
+          : '空闲';
+      rightWrap.appendChild(usageTag);
+
+      if (isClaude && expandedIdlePools.has(pool.id)) {
+        const collapseBtn = document.createElement('button');
+        collapseBtn.type = 'button';
+        collapseBtn.className = 'pool-collapse-btn';
+        collapseBtn.textContent = '收起';
+        collapseBtn.addEventListener('click', () => {
+          expandedIdlePools.delete(pool.id);
+          renderQuotaPools(data);
+        });
+        rightWrap.appendChild(collapseBtn);
+      }
+      head.appendChild(rightWrap);
+      box.appendChild(head);
+
+      // 5h & 7d rows (neutral ink bars; color ONLY on warn/crit!)
       const windows = [
-        { key: '5h', label: '5H', win: pool.fiveHour || {} },
-        { key: '7d', label: '7D', win: pool.weekly || {} },
+        { key: '5h', label: '5h', win: pool.fiveHour || {} },
+        { key: '7d', label: '7d', win: pool.weekly || {} },
       ];
-
       for (const item of windows) {
         const w = item.win;
-        const rowWrap = document.createElement('div');
-        rowWrap.className = 'qwin-block';
-
-        const topRow = document.createElement('div');
-        topRow.className = 'qwin-row';
+        const row = document.createElement('div');
+        row.className = 'qrow tabular';
         const lbl = document.createElement('span');
-        lbl.className = 'qwin-lbl';
+        lbl.className = 'qlab';
         lbl.textContent = item.label;
 
-        const rawRem = isCalibrated || isSnapshot
+        const rawRem = isCalibrated
           ? (w.remainingPct ?? w.estimatedRemainingPct)
           : (w.estimatedRemainingPct ?? w.remainingPct);
         const hasPct = rawRem != null && Number.isFinite(Number(rawRem));
 
         if (hasPct) {
-          const isMgyWin = w.anchorSource === 'mgy_passive';
-          const stableRem = applyDisplayHysteresis(`${pool.id}:${item.key}`, Number(rawRem), isMgyWin ? 0.05 : 0.4) ?? Number(rawRem);
-          const track = document.createElement('div');
-          track.className = 'qwin-track';
-          const fill = document.createElement('div');
-          fill.className = `qwin-fill${stableRem < 15 ? ' danger' : stableRem < 30 ? ' warn' : ''}`;
+          const stableRem = applyDisplayHysteresis(`${pool.id}:${item.key}`, Number(rawRem), 0.2) ?? Number(rawRem);
+          const bar = document.createElement('div');
+          bar.className = 'qbar';
+          const fill = document.createElement('i');
+          fill.className = stableRem <= 15 ? 'is-crit' : stableRem <= 30 ? 'is-warn' : '';
           fill.style.width = `${Math.max(0, Math.min(100, stableRem)).toFixed(1)}%`;
-          track.appendChild(fill);
-
-          const pace = w.pace;
-          if (pace && Number.isFinite(Number(pace.expectedRemainingPct))) {
-            const cursor = document.createElement('span');
-            cursor.className = 'qwin-pace-cursor';
-            cursor.style.left = `${Math.max(1, Math.min(99, Number(pace.expectedRemainingPct))).toFixed(1)}%`;
-            const sign = pace.deltaPct >= 0 ? '+' : '';
-            setTip(
-              cursor,
-              `${pace.windowLabel || item.label}匀速参考：此刻应剩 ${Number(pace.expectedRemainingPct).toFixed(1)}%\n实际余 ${Number(pace.actualRemainingPct).toFixed(1)}%（${pace.label} ${sign}${Number(pace.deltaPct).toFixed(1)}%）`
-            );
-            track.appendChild(cursor);
-          }
+          bar.appendChild(fill);
 
           const pctEl = document.createElement('span');
-          pctEl.className = `qwin-pct tabular${stableRem < 15 ? ' text-danger' : stableRem < 30 ? ' text-warn' : ''}`;
-          pctEl.textContent = `${isUsage ? '~' : ''}${isMgyWin ? stableRem.toFixed(1) : Math.round(stableRem)}%`;
+          pctEl.className = `qpct${stableRem <= 15 ? ' text-crit' : stableRem <= 30 ? ' text-warn' : ''}`;
+          pctEl.textContent = `${!isCalibrated ? '~' : ''}${Math.round(stableRem)}%`;
 
-          const resetEl = document.createElement('span');
-          resetEl.className = 'qwin-reset tabular';
-          resetEl.textContent = w.resetInText || (isUsage ? formatUsd(w.usedCostUsd || 0) : '--');
-
-          topRow.append(lbl, track, pctEl, resetEl);
+          const rstRaw = formatResetShortZh(w.resetInText);
+          const rstEl = document.createElement('span');
+          rstEl.className = 'qrst';
+          rstEl.textContent = item.key === '5h' && rstRaw !== '--' ? `${rstRaw} 后重置` : rstRaw;
+          row.append(lbl, bar, pctEl, rstEl);
         } else {
           const usageSpan = document.createElement('span');
-          usageSpan.className = 'qwin-usage tabular gp-sensitive';
-          usageSpan.textContent = `${formatTokens(w.usedTokens || 0)} · ${formatUsd(w.usedCostUsd || 0)} · ${Number(w.turns || 0)} 轮`;
-          topRow.append(lbl, usageSpan);
+          usageSpan.className = 'qwin-usage gp-sensitive';
+          usageSpan.textContent = `${formatTokens(w.usedTokens || 0)} · ${formatUsd(w.usedCostUsd || 0)}`;
+          row.append(lbl, usageSpan);
         }
-
-        rowWrap.appendChild(topRow);
-
-        // Runway & Pace footer driven by window.runway.reliable (NEVER print ~0.0h when depleted!)
-        const rw = w.runway;
+        // Rich hover tooltip on 5h / 7d rows (weekly/5h total budget, pace, local usage, sync precision)
+        const budgetQuotaUsd = Number(w.budgetUsd ?? w.estimatedBudgetUsd ?? 0);
+        const rawEqWinBudget = item.key === '7d' ? Number(cp?.estimatedRawWeeklyBudgetUsd || 0) : 0;
+        const winSrc = w.budgetSource === 'learned' ? '自学习' : (w.budgetSource === 'manual' ? '手动设置' : '套餐默认');
         const pace = w.pace;
-        const isDepleted = hasPct && Number(rawRem) <= 0;
-        if (rw || pace || isDepleted) {
-          const foot = document.createElement('div');
-          const burning = Boolean(rw?.reliable && Number(rw?.burnRatePpPerHour || 0) > 0);
-          foot.className = `qwin-runway tabular${burning || isDepleted ? ' is-burning' : ''}`;
-          let baseTxt = '';
-          if (isDepleted) {
-            baseTxt = burning
-              ? `🔥 ${Number(rw.burnRatePpPerHour).toFixed(1)} pp/h · 已耗尽`
-              : '已耗尽';
-          } else if (burning) {
-            const etaNum = rw.etaHours != null ? Number(rw.etaHours) : null;
-            const eta = etaNum != null && Number.isFinite(etaNum)
-              ? (etaNum <= 0 ? ' · 已耗尽' : ` · ⏱️ ~${etaNum.toFixed(1)}h`)
-              : '';
-            baseTxt = `🔥 ${Number(rw.burnRatePpPerHour).toFixed(1)} pp/h${eta}`;
-          } else {
-            baseTxt = isUsage && hasPct
-              ? `实耗 ${formatTokens(w.usedTokens || 0)} · ${formatUsd(w.usedCostUsd || 0)}`
-              : 'Stable';
-          }
-          foot.appendChild(document.createTextNode(baseTxt));
-          if (pace && !isDepleted) {
-            const pTag = document.createElement('span');
-            pTag.className = `qwin-pace-tag${pace.status === 'fast' ? ' is-fast' : pace.status === 'ahead' ? ' is-ahead' : ''}`;
-            const sign = pace.deltaPct >= 0 ? '+' : '';
-            pTag.textContent = `· ${pace.label} ${sign}${Number(pace.deltaPct).toFixed(1)}%`;
-            foot.appendChild(pTag);
-          }
-          rowWrap.appendChild(foot);
+        const winTipRows = [];
+        if (hasPct) {
+          winTipRows.push({ color: isClaude ? '#d4912a' : '#3d7be0', label: '当前剩余', value: `${Number(rawRem).toFixed(1)}%${w.resetInText ? ` · ${w.resetInText}后重置` : ''}` });
         }
-
-        card.appendChild(rowWrap);
+        if (pace && Number.isFinite(Number(pace.expectedRemainingPct))) {
+          const sign = pace.deltaPct >= 0 ? '+' : '';
+          winTipRows.push({
+            color: pace.deltaPct >= 0 ? '#1d8048' : '#b4610a',
+            label: '匀速参考',
+            value: `此刻应剩 ${Number(pace.expectedRemainingPct).toFixed(1)}%（${pace.label || (pace.deltaPct >= 0 ? '充裕' : '偏快')} ${sign}${Number(pace.deltaPct).toFixed(1)}%）`,
+          });
+        }
+        if (rawEqWinBudget > 0) {
+          winTipRows.push({ color: '#d4912a', label: '周套餐总额度', value: `~${formatUsd(rawEqWinBudget)}（API 等效 · ${winSrc}）`, sensitive: true });
+        } else if (budgetQuotaUsd > 0) {
+          winTipRows.push({
+            color: '#d4912a',
+            label: item.key === '7d' ? '周套餐总额度' : '5h 窗口总额度',
+            value: `${formatUsd(budgetQuotaUsd)}（${winSrc}）`,
+            sensitive: true,
+          });
+        }
+        if (Number(w.usedCostUsd || 0) > 0 || Number(w.usedTokens || 0) > 0) {
+          winTipRows.push({
+            color: '#7d8089',
+            label: item.key === '7d' ? '本周本机实耗' : '近 5h 本机实耗',
+            value: `${formatUsd(w.usedCostUsd || 0)} · ${formatTokens(w.usedTokens || 0)}`,
+            sensitive: true,
+          });
+        }
+        if (pMeta.freshnessLabel) {
+          winTipRows.push({ color: '#9b9fa7', label: '同步状态', value: pMeta.freshnessLabel });
+        }
+        if (winTipRows.length > 0) {
+          setTip(row, {
+            key: `qwin:${pool.id}:${item.key}:${rawRem}:${budgetQuotaUsd}:${rawEqWinBudget}:${w.usedCostUsd || 0}`,
+            title: `${isClaude ? 'Claude / GPT' : 'Gemini'} · ${item.key === '7d' ? '7 天周额度详情' : '5 小时滚动额度详情'}`,
+            badge: w.resetInText ? `${formatResetShortZh(w.resetInText)}后重置` : '',
+            rows: winTipRows,
+          });
+        }
+        box.appendChild(row);
       }
 
-      // Carpool Weekly Share Stacked Bar Row (when carpool mode is enabled)
-      const cp = pool.carpool;
-      if (cp && cp.enabled) {
-        const cpBlock = document.createElement('div');
-        cpBlock.className = 'qcarpool-block';
-
-        const cpTop = document.createElement('div');
-        cpTop.className = 'qcarpool-head';
-
-        const cpLeft = document.createElement('span');
-        const alertCls = cp.alertLevel === 'danger' ? ' text-danger' : cp.alertLevel === 'warn' ? ' text-warn' : '';
-        cpLeft.className = `qcarpool-local tabular${alertCls}`;
-        cpLeft.textContent = `🚗 本机周占比 ${Number(cp.localSharePct ?? 0).toFixed(1)}% / ${Number(cp.warnThresholdPct ?? 33.3)}%`;
-
-        const cpRight = document.createElement('span');
-        cpRight.className = 'qcarpool-meta tabular';
-        if (cp.accountUsedPct != null) {
-          cpRight.textContent = `车友 ~${Number(cp.teammatesSharePct ?? 0).toFixed(1)}% · 总 ${Number(cp.accountUsedPct).toFixed(0)}%`;
+      // Direct plain-Chinese forecast line (replaces obscure "节奏充裕 +65.8%" & tick mark)
+      const fore = document.createElement('div');
+      fore.className = 'pool-forecast tabular';
+      const wkTight = Number.isFinite(wkRem) && wkRem <= 20;
+      const poolPaceText = wkTight ? '整池周额度偏紧' : '整池周额度够用';
+      if (cp) {
+        const fc = cp.forecast;
+        if (fc?.status === 'exceeded' || Number(cp.localSharePct || 0) >= Number(cp.warnThresholdPct || 33.3)) {
+          fore.append(
+            document.createTextNode(`${poolPaceText}；`),
+            Object.assign(document.createElement('strong'), {
+              className: 'is-crit',
+              textContent: `我的份额已超上限 (+${Number(fc?.overPct || Math.max(0, Number(cp.localSharePct) - Number(cp.warnThresholdPct))).toFixed(1)}%)`,
+            })
+          );
+        } else if (fc?.status === 'tight' && fc.earlyCompact) {
+          fore.append(
+            document.createTextNode(`${poolPaceText}；`),
+            Object.assign(document.createElement('strong'), {
+              className: 'is-warn',
+              textContent: `我的份额将早于重置 ~${fc.earlyCompact} 触顶`,
+            })
+          );
         } else {
-          cpRight.textContent = `个人余 ${Number(cp.personalRemainingPct ?? 0).toFixed(1)}% · 待粘贴总余量`;
+          fore.append(
+            document.createTextNode(`${poolPaceText}；`),
+            Object.assign(document.createElement('strong'), {
+              className: 'is-ok',
+              textContent: '我的份额够用到重置',
+            })
+          );
         }
-        cpTop.append(cpLeft, cpRight);
+      } else {
+        fore.textContent = wkTight ? '本周额度偏紧，建议高耗任务切换备选池' : '本周额度充裕，可正常使用';
+      }
+      box.appendChild(fore);
 
-        const cpTrack = document.createElement('div');
-        cpTrack.className = 'qcarpool-track';
+      // Carpool "我的份额" dual-layer bar (matching demo + preserving test class names!)
+      if (cp) {
+        const localPct = Math.max(0, Math.min(100, Number(cp.localSharePct) || 0));
+        const matePct = cp.teammatesSharePct != null ? Math.max(0, Math.min(100 - localPct, Number(cp.teammatesSharePct) || 0)) : 0;
+        const capPct = Math.max(1, Math.min(99, Number(cp.warnThresholdPct) || 33.3));
 
-        const localW = Math.max(0, Math.min(100, Number(cp.localSharePct) || 0));
-        const acctRaw = cp.accountUsedPct != null ? Math.max(0, Math.min(100, Number(cp.accountUsedPct))) : localW;
-        const acctW = Math.max(localW, acctRaw);
-        const warnPos = Math.max(1, Math.min(99, Number(cp.warnThresholdPct) || 33.3));
+        const shareRow = document.createElement('div');
+        shareRow.className = 'share-row tabular';
 
-        const acctFill = document.createElement('div');
-        acctFill.className = 'qcarpool-fill-account';
-        acctFill.style.width = `${acctW.toFixed(1)}%`;
+        const sLab = document.createElement('span');
+        sLab.className = 'share-lab';
+        sLab.textContent = '我的份额';
 
-        const localFill = document.createElement('div');
-        localFill.className = `qcarpool-fill-local${cp.alertLevel === 'danger' ? ' danger' : cp.alertLevel === 'warn' ? ' warn' : ''}`;
-        localFill.style.width = `${localW.toFixed(1)}%`;
+        const sBar = document.createElement('div');
+        sBar.className = 'share-bar';
 
-        const thresholdMark = document.createElement('div');
-        thresholdMark.className = 'qcarpool-threshold-mark';
-        thresholdMark.style.left = `${warnPos.toFixed(1)}%`;
+        const acctFill = document.createElement('i');
+        acctFill.className = 'qcarpool-fill-account share-mate';
+        acctFill.style.left = `${localPct.toFixed(1)}%`;
+        acctFill.style.width = `${matePct.toFixed(1)}%`;
 
-        cpTrack.append(acctFill, localFill, thresholdMark);
+        const localFill = document.createElement('i');
+        localFill.className = `qcarpool-fill-local share-me${cp.alertLevel === 'danger' ? ' is-crit' : cp.alertLevel === 'warn' ? ' is-warn' : ''}`;
+        localFill.style.width = `${localPct.toFixed(1)}%`;
 
-        const formatShortCycleTs = (iso) => {
+        const capMark = document.createElement('span');
+        capMark.className = 'qcarpool-threshold-mark share-cap';
+        capMark.style.left = `${capPct.toFixed(1)}%`;
+
+        sBar.append(localFill, acctFill, capMark);
+
+        const sVal = document.createElement('span');
+        sVal.className = 'share-val';
+        const sBold = document.createElement('b');
+        sBold.textContent = localPct.toFixed(1);
+        sVal.append(sBold, document.createTextNode(` / ${capPct}%`));
+
+        shareRow.append(sLab, sBar, sVal);
+
+        const legend = document.createElement('div');
+        legend.className = 'share-legend tabular';
+        legend.textContent = cp.accountUsedPct != null
+          ? `实心=我 · 斜纹=车友 ${matePct.toFixed(1)}% · 竖线=我的上限`
+          : '实心=我 · 竖线=我的上限 · 粘贴官方余量后显示车友占比';
+
+        const fmtCycleTs = (iso) => {
           if (!iso) return '';
           const d = new Date(iso);
           if (!Number.isFinite(d.getTime())) return '';
           const pad = (n) => String(n).padStart(2, '0');
           return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
         };
-        const cycleStartStr = formatShortCycleTs(cp.cycleStartAt);
-        const cycleResetStr = formatShortCycleTs(cp.cycleResetAt);
-        const cycleRangeText =
-          cycleStartStr && cycleResetStr
-            ? `${cycleStartStr} ~ ${cycleResetStr}`
-            : cycleStartStr
-              ? `${cycleStartStr} 起`
-              : '';
+        const cStart = fmtCycleTs(cp.cycleStartAt);
+        const cReset = fmtCycleTs(cp.cycleResetAt);
+        const cRange = cStart && cReset ? `${cStart} ~ ${cReset}` : cStart ? `${cStart} 起` : '';
         const rawEqWeekly = Number(cp.estimatedRawWeeklyBudgetUsd || 0);
-        const costText = rawEqWeekly > 0
+        const spendVal = rawEqWeekly > 0
           ? `${formatUsd(cp.localCycleRawCostUsd || 0)} / ~${formatUsd(rawEqWeekly)}`
-          : `${formatUsd(cp.localCycleRawCostUsd || 0)}`;
-        const inferredMateDrop = Number(pool.weekly?.inferredTeammateDropPct || 0);
-        const projected5hMateDrop = Number(pool.fiveHour?.projectedTeammateDropPct || 0);
-        const projected7dMateDrop = Number(pool.weekly?.projectedTeammateDropPct || 0);
-        const weekHoursOld = Number(pool.weekly?.hoursSinceAnchor || 0);
-        const tipRows = [
-          { color: '#10b981', label: '本机已用', value: `${Number(cp.localSharePct ?? 0).toFixed(1)}%（上限 ${Number(cp.warnThresholdPct ?? 33.3)}%）` },
-          ...(cp.accountUsedPct != null
-            ? [
-                { color: '#94a3b8', label: '车友已用', value: `~${Number(cp.teammatesSharePct ?? 0).toFixed(1)}%` },
-                { color: '#6366f1', label: '账号总计', value: `已用 ${Number(cp.accountUsedPct).toFixed(1)}% · 剩 ${Number(cp.accountRemainingPct ?? 0).toFixed(1)}%` },
-              ]
-            : [{ color: '#94a3b8', label: '车友已用', value: '粘贴总余量后估算' }]),
-          ...(inferredMateDrop > 0
-            ? [{ color: '#f97316', label: '5h联动车友', value: `已推算追加 +${inferredMateDrop.toFixed(1)}%（基于锚点后5h实测）` }]
-            : []),
-          ...(projected5hMateDrop > 0 || projected7dMateDrop > 0
-            ? [{
-                color: '#fb923c',
-                label: '车友时段推算',
-                value: `${[projected5hMateDrop > 0 ? `5h +${projected5hMateDrop.toFixed(1)}%` : '', projected7dMateDrop > 0 ? `周 +${projected7dMateDrop.toFixed(1)}%` : ''].filter(Boolean).join(' · ')}（近14天分时段模型）`,
-              }]
-            : []),
-          { color: '#f59e0b', label: '本周期花费', value: costText, sensitive: true },
-          { color: '#38bdf8', label: '本机用量', value: `${formatTokens(cp.localCycleTokens || 0)} · ${cp.localCycleTurns || 0} 轮`, sensitive: true },
-          ...(cycleRangeText ? [{ color: '#a855f7', label: '统计时段', value: cycleRangeText }] : []),
-          ...(pool.weekly?.stale && weekHoursOld > 0
-            ? [{ color: '#f59e0b', label: '周锚点提醒', value: `已 ${weekHoursOld.toFixed(1)}h 未校准，车友近期消耗待截屏对齐` }]
-            : []),
-          { color: '#64748b', label: '统计口径', value: `仅 ${isClaude ? 'Claude+GPT' : 'Gemini'} 池 · 按重置时刻截断` },
-        ];
-        setTip(cpBlock, {
-          key: `carpool:${pool.id}:${cp.localSharePct}:${cp.accountUsedPct}:${rawEqWeekly}:${cp.localCycleTurns}`,
-          title: `${isClaude ? 'Claude+GPT' : 'Gemini'} · ${cp.seats}人拼车`,
-          badge: pool.weekly?.resetInText ? `${pool.weekly.resetInText}后重置` : '',
-          rows: tipRows,
-        });
+          : formatUsd(cp.localCycleRawCostUsd || 0);
+        const carpoolTipSpec = {
+          key: `carpool:${pool.id}:${localPct}:${matePct}:${rawEqWeekly}:${cp.localCycleTurns}`,
+          title: `${isClaude ? 'Claude / GPT' : 'Gemini'} · ${cp.seats} 人拼车`,
+          badge: pool.weekly?.resetInText ? `${formatResetShortZh(pool.weekly.resetInText)}后重置` : '',
+          rows: [
+            { color: '#25272d', label: '我的份额', value: `${localPct.toFixed(1)}% / ${capPct}%` },
+            ...(cp.accountUsedPct != null
+              ? [
+                  { color: '#9b9fa7', label: '车友估算', value: `~${matePct.toFixed(1)}%` },
+                  ...(Number(cp.inferredTeammateDropPct || 0) > 0
+                    ? [{ color: '#9b9fa7', label: '5h 推算车友消耗', value: `~${Number(cp.inferredTeammateDropPct).toFixed(1)}%` }]
+                    : []),
+                  { color: '#3d7be0', label: '整池已用', value: `${Number(cp.accountUsedPct).toFixed(1)}%` },
+                ]
+              : []),
+            ...(rawEqWeekly > 0
+              ? [{ color: '#d4912a', label: '周套餐总额度', value: `~${formatUsd(rawEqWeekly)}（API 等效）`, sensitive: true }]
+              : []),
+            { color: '#d4912a', label: '本周期花费', value: spendVal, sensitive: true },
+            { color: '#7d8089', label: '本机用量', value: `${formatTokens(cp.localCycleTokens || 0)} · ${cp.localCycleTurns || 0} 轮`, sensitive: true },
+            ...(cRange ? [{ color: '#7d8089', label: '统计时段', value: cRange }] : []),
+            ...(pMeta.freshnessLabel ? [{ color: '#9b9fa7', label: '同步状态', value: pMeta.freshnessLabel }] : []),
+          ],
+        };
+        setTip(shareRow, carpoolTipSpec);
+        setTip(legend, carpoolTipSpec);
 
-        cpBlock.append(cpTop, cpTrack);
-        card.appendChild(cpBlock);
+        box.append(shareRow, legend);
       }
 
-      host.appendChild(card);
+      host.appendChild(box);
     }
   }
 
-  function renderLiveAgentTree(tree) {
-    const host = els.liveAgentTreeHost;
+  function renderLiveRunningSessions(data) {
+    const host = els.liveRunningHost;
     if (!host) return;
     host.textContent = '';
 
-    const roots = Array.isArray(tree) ? tree : [];
-    let activeTotal = 0;
-
-    function countNodes(nodes) {
-      for (const n of nodes) {
-        if (n.isActive) activeTotal++;
-        if (Array.isArray(n.children)) countNodes(n.children);
-      }
-    }
-    countNodes(roots);
+    const sessions = Array.isArray(data?.live?.runningSessions) ? data.live.runningSessions : [];
+    const runningCount = Number(data?.live?.runningCount ?? sessions.filter((s) => s.isRunning).length);
 
     if (els.liveTreeMeta) {
-      els.liveTreeMeta.textContent = activeTotal > 0 ? `${activeTotal} 运行中` : `${roots.length} 最近会话`;
+      els.liveTreeMeta.textContent = runningCount > 0
+        ? `运行中 · ${runningCount}`
+        : sessions.length > 0
+          ? `近期活跃 · ${sessions.length}`
+          : '运行中 · 0';
     }
 
-    if (!roots.length) {
+    if (!sessions.length) {
       const empty = document.createElement('div');
       empty.className = 'chart-empty-state';
-      empty.textContent = '当前暂无活跃或近期代理调用';
+      empty.textContent = '当前暂无运行中或近期活跃会话';
       host.appendChild(empty);
       return;
     }
 
-    function buildBranch(node, depth) {
-      const item = document.createElement('div');
-      item.className = `tree-node${depth > 0 ? ' is-child' : ''}${node.isActive ? ' is-active' : ''}`;
-      item.style.setProperty('--depth', String(Math.min(depth, 4)));
+    // Wide table (hidden on <720px via CSS) + Narrow 2-line cards (hidden on >=720px via CSS)
+    const tableWrap = document.createElement('div');
+    tableWrap.className = 'run-table-wrap';
+    const table = document.createElement('table');
+    table.className = 'gp-tbl tabular';
+    table.innerHTML = '<thead><tr><th class="col-dot"></th><th>会话</th><th>模型</th><th>上下文</th><th class="r">Token</th><th class="r">缓存</th><th class="r">费用</th><th class="r">建议</th></tr></thead>';
+    const tbody = document.createElement('tbody');
 
-      const row = document.createElement('div');
-      row.className = 'tree-row';
+    const narrowList = document.createElement('div');
+    narrowList.className = 'run-narrow-list';
 
-      const left = document.createElement('div');
-      left.className = 'tree-left';
-      const pulse = document.createElement('span');
-      pulse.className = `tree-dot${node.isActive ? ' active' : ''}`;
+    for (const s of sessions) {
+      const pct = clamp(s.contextPct || 0, 0, 100, 0);
+      const barCls = pct >= 75 ? 'is-crit' : (s.contextUsed > 200_000 || pct >= 60 ? 'is-warn' : '');
+      const hitStr = s.hasPromptTokens ? `${formatPct1(ratioToPct(s.cacheRate || 0))}%` : '—';
+      const costStr = formatUsd(s.costUsd || 0);
+      const tokStr = formatTokens(s.totalTokens || 0);
+      const shortMdl = s.shortModel || s.modelDisplay || '--';
+      const adv = s.advice;
 
-      const title = document.createElement('span');
-      title.className = 'tree-title gp-sensitive';
-      const displayName = (node.isSubagent && node.agentName && node.agentName !== 'subagent')
-        ? `${node.agentName} · ${node.title || ''}`
-        : (node.title || node.conversationId || node.id || '未命名代理');
-      title.textContent = displayName;
+      // 1. Wide table row
+      const tr = document.createElement('tr');
+      tr.className = 'clickable';
+      tr.addEventListener('click', () => openSessionDrill(s.conversationId));
 
-      if (node.isSubagent || depth > 0) {
-        const tag = document.createElement('span');
-        tag.className = 'tree-sub-tag';
-        tag.textContent = node.agentName && node.agentName !== 'main' && node.agentName !== 'subagent' ? node.agentName.slice(0, 14) : '子代理';
-        left.append(pulse, tag, title);
+      const tdDot = document.createElement('td');
+      tdDot.className = 'col-dot';
+      tdDot.appendChild(Object.assign(document.createElement('span'), {
+        className: `run-dot${s.isRunning ? '' : ' is-off'}`,
+      }));
+
+      const tdTitle = document.createElement('td');
+      tdTitle.className = 'col-title gp-sensitive';
+      tdTitle.textContent = s.title || s.conversationId;
+      setTip(tdTitle, s.title || s.conversationId);
+
+      const tdModel = document.createElement('td');
+      tdModel.className = 'dimc';
+      tdModel.textContent = shortMdl;
+
+      const tdCtx = document.createElement('td');
+      const ctxSpan = document.createElement('span');
+      ctxSpan.className = 'ctx-inline';
+      const mini = document.createElement('span');
+      mini.className = `ctx-mini ${barCls}`;
+      const miniFill = document.createElement('i');
+      miniFill.style.width = `${Math.max(pct > 0 ? 3 : 0, pct).toFixed(0)}%`;
+      mini.appendChild(miniFill);
+      ctxSpan.append(mini, document.createTextNode(`${Math.round(pct)}%`));
+      tdCtx.appendChild(ctxSpan);
+
+      const tdTok = document.createElement('td');
+      tdTok.className = 'r gp-sensitive';
+      tdTok.textContent = tokStr;
+
+      const tdCache = document.createElement('td');
+      tdCache.className = 'r';
+      tdCache.textContent = hitStr;
+
+      const tdCost = document.createElement('td');
+      tdCost.className = 'r gp-sensitive';
+      tdCost.textContent = costStr;
+
+      const tdAdv = document.createElement('td');
+      tdAdv.className = 'r';
+      if (adv?.label) {
+        const chip = document.createElement('span');
+        chip.className = `adv-chip is-${adv.level || 'warn'}`;
+        chip.textContent = adv.label;
+        tdAdv.appendChild(chip);
       } else {
-        left.append(pulse, title);
+        tdAdv.className = 'r dimc';
+        tdAdv.textContent = '—';
       }
 
-      const right = document.createElement('div');
-      right.className = 'tree-right tabular';
+      tr.append(tdDot, tdTitle, tdModel, tdCtx, tdTok, tdCache, tdCost, tdAdv);
+      tbody.appendChild(tr);
 
-      const mdlLabel = node.modelDisplay || node.model;
-      if (mdlLabel) {
-        const mdl = document.createElement('span');
-        mdl.className = 'tree-model-badge';
-        mdl.textContent = String(mdlLabel).replace(/^models\//, '').slice(0, 20);
-        right.appendChild(mdl);
+      // 2. Narrow 2-line card row
+      const nrow = document.createElement('button');
+      nrow.type = 'button';
+      nrow.className = 'run-narrow-row';
+      nrow.addEventListener('click', () => openSessionDrill(s.conversationId));
+
+      const line1 = document.createElement('div');
+      line1.className = 'run-n1';
+      line1.appendChild(Object.assign(document.createElement('span'), {
+        className: `run-dot${s.isRunning ? '' : ' is-off'}`,
+      }));
+      const nTitle = document.createElement('span');
+      nTitle.className = 'run-ntitle gp-sensitive';
+      nTitle.textContent = s.title || s.conversationId;
+      line1.appendChild(nTitle);
+      if (adv?.shortLabel || adv?.label) {
+        const chip = document.createElement('span');
+        chip.className = `adv-chip is-${adv.level || 'warn'}`;
+        chip.textContent = adv.shortLabel || adv.label;
+        line1.appendChild(chip);
       }
 
-      const nodeHasPrompt = node.hasPromptTokens !== undefined
-        ? Boolean(node.hasPromptTokens)
-        : ((Number(node.inputTokens || 0) + Number(node.cacheReadTokens || 0)) > 0);
-      const nodeHitStr = nodeHasPrompt ? `${formatPct1(ratioToPct(node.cacheRate || 0))}%` : null;
+      const line2 = document.createElement('div');
+      line2.className = 'run-n2 tabular';
+      const nMdl = document.createElement('span');
+      nMdl.textContent = shortMdl;
+      const nCtx = document.createElement('span');
+      nCtx.className = 'ctx-inline';
+      const nMini = document.createElement('span');
+      nMini.className = `ctx-mini ${barCls}`;
+      const nMiniFill = document.createElement('i');
+      nMiniFill.style.width = `${Math.max(pct > 0 ? 3 : 0, pct).toFixed(0)}%`;
+      nMini.appendChild(nMiniFill);
+      nCtx.append(nMini, document.createTextNode(`${Math.round(pct)}%`));
+      const nCache = document.createElement('span');
+      nCache.textContent = `缓存 ${hitStr}`;
+      const nCost = document.createElement('span');
+      nCost.className = 'run-ncost gp-sensitive';
+      nCost.textContent = costStr;
+      line2.append(nMdl, nCtx, nCache, nCost);
 
-      const stat = document.createElement('span');
-      stat.className = 'tree-stat gp-sensitive';
-      stat.textContent = `${formatTokens(node.tokens || node.totalTokens || 0)}${nodeHitStr ? ` · 缓 ${nodeHitStr}` : ''} · ${formatUsd(node.costUsd || 0)}`;
-      right.appendChild(stat);
-
-      const startVal = node.startedAtMs ?? node.startedAt ?? node.lastActiveMs ?? node.lastActiveAt;
-      if (node.isActive && startVal) {
-        const elap = document.createElement('span');
-        elap.className = 'tree-elapsed tabular';
-        elap.dataset.elapsedStart = String(startVal);
-        elap.textContent = formatElapsedSince(startVal);
-        right.appendChild(elap);
-      }
-
-      const navId = node.conversationId || node.id;
-      if (navId) {
-        const chev = document.createElement('span');
-        chev.className = 'row-chevron';
-        chev.textContent = '›';
-        chev.setAttribute('aria-hidden', 'true');
-        right.appendChild(chev);
-        row.classList.add('clickable');
-        row.addEventListener('click', () => openSessionDrill(navId));
-      }
-
-      setTip(row, {
-        key: `tree:${navId || displayName}:${node.tokens || node.totalTokens || 0}:${nodeHitStr || 'na'}:${node.isActive ? 1 : 0}`,
-        title: displayName,
-        badge: navId ? '点击查看详情' : (node.isActive ? '运行中' : ''),
-        rows: [
-          ...(mdlLabel ? [{ color: '#6366f1', label: '模型', value: String(mdlLabel).replace(/^models\//, '') }] : []),
-          { color: '#3b82f6', label: '累计 Token', value: formatTokens(node.tokens || node.totalTokens || 0), sensitive: true },
-          { color: '#14b8a6', label: '缓存命中率', value: nodeHitStr ? `${nodeHitStr} (读 ${formatTokens(node.cacheReadTokens || 0)})` : '—', sensitive: Boolean(nodeHitStr) },
-          { color: '#10b981', label: '参考费用', value: formatUsd(node.costUsd || 0), sensitive: true },
-        ],
-      });
-
-      row.append(left, right);
-      item.appendChild(row);
-
-      if (Array.isArray(node.children) && node.children.length) {
-        const kids = document.createElement('div');
-        kids.className = 'tree-children';
-        for (const child of node.children) {
-          kids.appendChild(buildBranch(child, depth + 1));
-        }
-        item.appendChild(kids);
-      }
-      return item;
+      nrow.append(line1, line2);
+      narrowList.appendChild(nrow);
     }
 
-    for (const root of roots.slice(0, 8)) {
-      host.appendChild(buildBranch(root, 0));
-    }
+    table.appendChild(tbody);
+    tableWrap.appendChild(table);
+    host.append(tableWrap, narrowList);
   }
 
   // =========================================================
@@ -2561,192 +2700,87 @@
   }
 
   function renderTokenAndTimingDonuts(data, force = false) {
-    const charts = window.AgyCharts;
-    if (!charts?.renderDonut) return;
     const ins = data?.insights || {};
-    const kpi = data?.kpi || {};
-    const tc = ins.tokenComposition || {};
     const timing = ins.timing || {};
 
     const donutsSig = [
       document.documentElement.getAttribute('data-theme') || '',
-      uiState.tokenMode,
-      kpi.totalTokens || 0,
-      Number(kpi.cacheHitRate || 0).toFixed(4),
-      tc.contextTotal || 0,
-      (data?.models || []).length,
       timing.activeTimeSec ?? timing.activeDurationSec ?? 0,
       timing.ttftSec || 0,
       timing.streamingSec || 0,
       timing.toolTimeSec || 0,
       timing.decodeTps || 0,
     ].join('|');
-    if (!force && donutsSig === lastDonutsSig && els.tokenDonut?.childElementCount > 0 && els.timingDonut?.childElementCount > 0) {
+    if (!force && donutsSig === lastDonutsSig && els.timingDonut?.childElementCount > 0) {
       return;
     }
     lastDonutsSig = donutsSig;
 
-    // M2: Token Statistics Donut
-    let tokenSegs = [];
-    let tokenCenter = formatTokens(kpi.totalTokens || 0);
-    let tokenSubLabel = '总用量';
-
-    if (uiState.tokenMode === 'model') {
-      if (els.tokenDonutSub) els.tokenDonutSub.textContent = '区间累计 · 按模型';
-      const models = Array.isArray(data?.models) ? data.models : [];
-      const top5 = models.slice(0, 5);
-      const rest = models.slice(5);
-      const restTok = rest.reduce((acc, m) => acc + Number(m.totalTokens || 0), 0);
-      const restIn = rest.reduce((acc, m) => acc + Number(m.inputTokens || 0), 0);
-      const restCr = rest.reduce((acc, m) => acc + Number(m.cacheReadTokens || 0), 0);
-      tokenSegs = top5.map((m, i) => {
-        const mHasPrompt = (Number(m.inputTokens || 0) + Number(m.cacheReadTokens || 0)) > 0;
-        const mHitStr = mHasPrompt ? `${formatPct1(ratioToPct(m.cacheHitRate || 0))}%` : '—';
-        return {
-          label: m.modelDisplay || m.model,
-          model: m.model,
-          color: RANK_COLORS[i % RANK_COLORS.length],
-          value: Number(m.totalTokens || 0),
-          subText: `${formatTokens(m.totalTokens)} · ${m.totalTurns || 0} 轮${mHasPrompt ? ` · 缓 ${mHitStr}` : ''}`,
-          pct: Number(m.sharePct || 0),
-          sensitive: true,
-          extraTipRows: [
-            { color: '#14b8a6', label: '缓存命中率', value: mHasPrompt ? `${mHitStr} (读 ${formatTokens(m.cacheReadTokens || 0)})` : '—', sensitive: mHasPrompt },
-          ],
-        };
-      });
-      if (restTok > 0) {
-        const pct = Number(kpi.totalTokens || 0) > 0 ? (restTok / kpi.totalTokens) * 100 : 0;
-        const rHasPrompt = (restIn + restCr) > 0;
-        const rHitStr = rHasPrompt ? `${formatPct1((restCr / (restIn + restCr)) * 100)}%` : '—';
-        tokenSegs.push({
-          label: `其他 ${rest.length} 个模型`,
-          color: '#64748b',
-          value: restTok,
-          subText: `${formatTokens(restTok)}${rHasPrompt ? ` · 缓 ${rHitStr}` : ''}`,
-          pct,
-          sensitive: true,
-          extraTipRows: [
-            { color: '#14b8a6', label: '缓存命中率', value: rHitStr },
-          ],
-        });
-      }
-    } else if (uiState.tokenMode === 'billing') {
-      const promptTok = Number(tc.promptTokens ?? ((kpi.inputTokens || 0) + (kpi.cacheReadTokens || 0)));
-      const promptHitPct = promptTok > 0 ? ratioToPct(tc.promptCacheHitRate ?? kpi.cacheHitRate ?? 0) : 0;
-      tokenCenter = promptTok > 0 ? `${formatPct1(promptHitPct)}%` : '0.0%';
-      tokenSubLabel = '输入命中率';
-      if (els.tokenDonutSub) {
-        els.tokenDonutSub.textContent = promptTok > 0
-          ? `扇区占总 Token · 输入命中率 ${formatPct1(promptHitPct)}%`
-          : '区间累计 · 按计费';
-      }
-      tokenSegs = (tc.byBilling || []).map((s) => ({
-        label: s.label,
-        color: s.color,
-        value: Number(s.tokens || 0),
-        subText: formatTokens(s.tokens),
-        pct: Number(s.pct || 0),
-        sensitive: true,
-        extraTipRows: [
-          { color: '#14b8a6', label: '输入侧命中率', value: promptTok > 0 ? `${formatPct1(promptHitPct)}%` : '—' },
-        ],
-      }));
-    } else {
-      const hasCtx = Number(tc.contextTotal || 0) > 0;
-      if (hasCtx) {
-        tokenCenter = formatTokens(tc.contextTotal);
-        tokenSubLabel = '窗口构成';
-        if (els.tokenDonutSub) els.tokenDonutSub.textContent = '单会话峰值窗口构成';
-      } else if (els.tokenDonutSub) {
-        els.tokenDonutSub.textContent = '区间累计构成';
-      }
-      tokenSegs = (tc.byCategory || []).map((s) => ({
-        label: s.label,
-        color: s.color,
-        value: Number(s.tokens || 0),
-        subText: `≈${formatTokens(s.tokens)}`,
-        pct: Number(s.pct || 0),
-        sensitive: true,
-      }));
-    }
-
-    if (els.tokenModeSeg) {
-      for (const b of els.tokenModeSeg.querySelectorAll('button')) {
-        b.classList.toggle('active', b.dataset.tmode === uiState.tokenMode);
-      }
-    }
-    let tokenRowEls = [];
-    charts.renderDonut(els.tokenDonut, {
-      size: 92,
-      stroke: 10,
-      centerMain: tokenCenter,
-      centerSub: tokenSubLabel,
-      valueLabel: 'Token 用量',
-      segments: tokenSegs,
-      onHoverSegment: (idx) => {
-        tokenRowEls.forEach((r, i) => r.classList.toggle('is-hovered', i === idx));
-      },
-      onSegmentClick: (seg) => {
-        if (seg?.model) navigateDonutSegment(seg);
-      },
-    });
-    tokenRowEls = renderDonutRows(els.tokenBreakdown, tokenSegs, {
-      donutHost: els.tokenDonut,
-      valueLabel: 'Token 用量',
-      centerSub: tokenSubLabel,
-    });
-
-    // M3: Timing Statistics Donut
     const actSec = Number(timing.activeTimeSec ?? timing.activeDurationSec ?? 0);
     const tpsVal = Number(timing.decodeTps || 0);
-    if (els.timingTps) {
-      els.timingTps.textContent = tpsVal > 0 ? `输出速度 ${tpsVal.toFixed(1)} tok/s` : '输出速度 --';
+    if (els.timingCardTitle) {
+      els.timingCardTitle.textContent = actSec > 0
+        ? `时间花在哪 · 活跃 ${formatDuration(actSec)}`
+        : '时间花在哪';
     }
+    if (els.timingTps) {
+      els.timingTps.textContent = tpsVal > 0 ? `输出 ${tpsVal.toFixed(1)} tok/s` : '输出 -- tok/s';
+    }
+
     const ttftSec = Number(timing.ttftSec || 0);
     const streamSec = Number(timing.streamingSec || 0);
     const toolSec = Number(timing.toolTimeSec || 0);
-    const sumSec = Math.max(actSec, ttftSec + streamSec + toolSec);
+    const sumSec = Math.max(0.001, ttftSec + streamSec + toolSec);
+    const hasTiming = (ttftSec + streamSec + toolSec) > 0;
+
+    // Order matches demo: 工具执行 (ink) / 等首字 (mid-gray) / 流式输出 (light-gray)
     const timingSegs = [
-      {
-        label: '首字等待 (TTFT)',
-        color: '#3b82f6',
-        value: ttftSec,
-        subText: `${formatDuration(ttftSec)} · ${timing.ttftCalls || 0} 次`,
-        pct: sumSec > 0 ? (ttftSec / sumSec) * 100 : 0,
-      },
-      {
-        label: '流式输出与思考',
-        color: '#a855f7',
-        value: streamSec,
-        subText: `${formatDuration(streamSec)} · ${timing.streamBlocks || 0} 块`,
-        pct: sumSec > 0 ? (streamSec / sumSec) * 100 : 0,
-      },
-      {
-        label: '工具执行',
-        color: '#14b8a6',
-        value: toolSec,
-        subText: `${formatDuration(toolSec)} · ${timing.toolRuns || 0} 次`,
-        pct: sumSec > 0 ? (toolSec / sumSec) * 100 : 0,
-      },
+      { key: 'tool', label: '工具执行', color: 'var(--fill, #25272d)', sec: toolSec, pct: hasTiming ? (toolSec / sumSec) * 100 : 0 },
+      { key: 'ttft', label: '等首字', color: 'var(--shade-2, #7d8089)', sec: ttftSec, pct: hasTiming ? (ttftSec / sumSec) * 100 : 0 },
+      { key: 'stream', label: '流式输出', color: 'var(--shade-3, #c5c7cd)', sec: streamSec, pct: hasTiming ? (streamSec / sumSec) * 100 : 0 },
     ];
-    let timingRowEls = [];
-    charts.renderDonut(els.timingDonut, {
-      size: 92,
-      stroke: 10,
-      centerMain: formatDuration(actSec),
-      centerSub: '活跃时长',
-      valueLabel: '累计耗时',
-      segments: timingSegs,
-      onHoverSegment: (idx) => {
-        timingRowEls.forEach((r, i) => r.classList.toggle('is-hovered', i === idx));
-      },
-    });
-    timingRowEls = renderDonutRows(els.timingBreakdown, timingSegs, {
-      donutHost: els.timingDonut,
-      valueLabel: '累计耗时',
-      centerSub: '活跃时长',
-    });
+
+    if (els.timingDonut) {
+      els.timingDonut.textContent = '';
+      const bar = document.createElement('div');
+      bar.className = 'timebar-track';
+      if (hasTiming) {
+        for (const s of timingSegs) {
+          if (s.pct <= 0) continue;
+          const seg = document.createElement('i');
+          seg.style.width = `${s.pct.toFixed(2)}%`;
+          seg.style.background = s.color;
+          setTip(seg, {
+            key: `tseg:${s.key}:${s.sec.toFixed(1)}`,
+            title: s.label,
+            badge: `${s.pct.toFixed(1)}%`,
+            rows: [{ color: s.color, label: '累计耗时', value: formatDuration(s.sec) }],
+          });
+          bar.appendChild(seg);
+        }
+      }
+      els.timingDonut.appendChild(bar);
+    }
+
+    if (els.timingBreakdown) {
+      els.timingBreakdown.textContent = '';
+      for (const s of timingSegs) {
+        const item = document.createElement('span');
+        item.className = 'tleg-item';
+        const sw = document.createElement('i');
+        sw.className = 'tleg-sw';
+        sw.style.background = s.color;
+        const pctB = document.createElement('b');
+        pctB.textContent = `${s.pct.toFixed(1)}%`;
+        item.append(
+          sw,
+          document.createTextNode(`${s.label} `),
+          pctB,
+          document.createTextNode(` · ${formatDuration(s.sec)}`)
+        );
+        els.timingBreakdown.appendChild(item);
+      }
+    }
   }
 
   function renderBehaviorInsightsCard(data, force = false) {
@@ -2796,9 +2830,11 @@
     const ins = data?.insights || {};
     const workspaces = Array.isArray(ins.workspaces) ? ins.workspaces : [];
     const allCards = Array.isArray(ins.sessionCards) ? ins.sessionCards : [];
+    const totalSessionsCount = Math.max(allCards.length, Number(ins.sessionCardsTotal || 0));
+    const isServerTruncated = Boolean(ins.sessionCardsTruncated) || totalSessionsCount > allCards.length;
 
     const firstCard = allCards[0] || null;
-    const swSig = `${uiState.workspace}|${uiState.sessionSort}|${uiState.sessionSearch}|${workspaces.length}|${allCards.length}|${firstCard?.conversationId || ''}:${firstCard?.totalTokens || 0}`;
+    const swSig = `${uiState.workspace}|${uiState.sessionSort}|${uiState.sessionSearch}|${workspaces.length}|${allCards.length}|${totalSessionsCount}|${sessionsWallExpanded ? 1 : 0}|${firstCard?.conversationId || ''}:${firstCard?.totalTokens || 0}`;
     if (!force && swSig === lastSessionsWallSig && els.sessionsCardsGrid?.childElementCount > 0) {
       return;
     }
@@ -2810,7 +2846,7 @@
       const allBtn = document.createElement('button');
       allBtn.type = 'button';
       allBtn.className = `ws-pill${!uiState.workspace ? ' active' : ''}`;
-      allBtn.textContent = `全部 ${allCards.length}`;
+      allBtn.textContent = `全部 ${totalSessionsCount}`;
       allBtn.addEventListener('click', () => {
         uiState.workspace = '';
         loadAnalytics({ preserveScroll: true });
@@ -2845,113 +2881,131 @@
         .filter(Boolean).join(' ').toLowerCase();
       return hay.includes(q);
     });
-    if (uiState.sessionSort === 'tokens') {
+    if (uiState.sessionSort === 'cost') {
+      cards = [...cards].sort((a, b) => Number(b.estimatedCostUsd || 0) - Number(a.estimatedCostUsd || 0) || Number(b.totalTokens || 0) - Number(a.totalTokens || 0));
+    } else if (uiState.sessionSort === 'tokens') {
       cards = [...cards].sort((a, b) => Number(b.totalTokens || 0) - Number(a.totalTokens || 0));
     } else if (uiState.sessionSort === 'context') {
       cards = [...cards].sort((a, b) => Number(b.contextPct || 0) - Number(a.contextPct || 0));
+    } else {
+      cards = [...cards].sort((a, b) => Number(b.lastActiveMs || 0) - Number(a.lastActiveMs || 0));
     }
 
-    if (els.sessionsTitle) els.sessionsTitle.textContent = `工作区会话 (${cards.length})`;
+    const shownTotalCount = q ? cards.length : totalSessionsCount;
+    if (els.sessionsTitle) els.sessionsTitle.textContent = `会话 · ${shownTotalCount}`;
     if (!els.sessionsCardsGrid) return;
     els.sessionsCardsGrid.textContent = '';
 
     if (!cards.length) {
       const empty = document.createElement('div');
       empty.className = 'chart-empty-state';
-      empty.style.gridColumn = '1 / -1';
       empty.textContent = '当前筛选条件下暂无匹配会话';
       els.sessionsCardsGrid.appendChild(empty);
       return;
     }
 
-    for (const c of cards.slice(0, 36)) {
-      const card = document.createElement('button');
-      card.type = 'button';
-      card.className = 'session-card';
-      card.addEventListener('click', () => openSessionDrill(c.drillConversationId || c.conversationId));
+    const limit = sessionsWallExpanded ? 36 : 8;
+    const visibleCards = cards.slice(0, limit);
+
+    const tbl = document.createElement('table');
+    tbl.className = 'gp-tbl sessions-tbl tabular';
+    tbl.innerHTML = '<thead><tr><th>会话</th><th class="col-ws">工作区</th><th class="col-mdl">模型</th><th class="col-ctx">上下文</th><th class="r col-turns">轮次</th><th class="r col-tok">Token</th><th class="r col-cache">缓存</th><th class="r">费用</th><th class="r col-rec">最近</th></tr></thead>';
+    const tbody = document.createElement('tbody');
+
+    for (const c of visibleCards) {
+      const tr = document.createElement('tr');
+      tr.className = 'clickable';
+      tr.addEventListener('click', () => openSessionDrill(c.drillConversationId || c.conversationId));
 
       const fullTitle = c.title || c.conversationId || '未命名会话';
       const wsName = c.workspace || 'default-workspace';
       const pct = clamp(c.contextPct || 0, 0, 100, 0);
-
-      const head = document.createElement('div');
-      head.className = 'session-card-head';
-      const title = document.createElement('div');
-      title.className = 'session-card-title gp-sensitive';
-      title.textContent = fullTitle;
-      const timeBox = document.createElement('div');
-      timeBox.className = 'session-card-time tabular';
-      timeBox.textContent = c.lastActiveRel || c.lastActiveDate || '';
-      head.append(title, timeBox);
-
-      const badges = document.createElement('div');
-      badges.className = 'session-card-badges';
-      const wsTag = document.createElement('span');
-      wsTag.className = 'ws-badge gp-sensitive';
-      wsTag.textContent = wsName;
-      badges.appendChild(wsTag);
-      if (c.primaryModelDisplay) {
-        const mdlTag = document.createElement('span');
-        mdlTag.className = 'ws-badge';
-        mdlTag.textContent = c.primaryModelDisplay;
-        badges.appendChild(mdlTag);
-      }
-      if (c.archived) {
-        const archTag = document.createElement('span');
-        archTag.className = 'ws-badge ws-badge--archived';
-        archTag.textContent = '已归档';
-        badges.appendChild(archTag);
-      }
-
-      const barColor = pct >= 85 ? 'var(--rose)' : pct >= 60 ? 'var(--amber)' : '#14b8a6';
-      const ctxRow = document.createElement('div');
-      ctxRow.className = 'session-card-ctx-bar';
-      const track = document.createElement('div');
-      track.className = 'session-ctx-track';
-      const fill = document.createElement('div');
-      fill.className = 'session-ctx-fill';
-      fill.style.width = `${Math.max(pct > 0 ? 3 : 0, pct).toFixed(1)}%`;
-      fill.style.background = barColor;
-      track.appendChild(fill);
-      const ctxLbl = document.createElement('span');
-      ctxLbl.className = 'session-ctx-lbl tabular gp-sensitive';
-      ctxLbl.textContent = `Ctx ${pct.toFixed(0)}% (${formatTokens(c.contextUsed || 0)})`;
-      ctxRow.append(track, ctxLbl);
-
+      const barCls = pct >= 75 ? 'is-crit' : (Number(c.contextUsed || 0) > 200_000 || pct >= 60 ? 'is-warn' : '');
       const cHitPct = formatPct1(ratioToPct(c.cacheRate ?? c.cacheHitRate ?? 0));
       const cSavedUsd = Number(c.cacheSavedUsd || 0);
-      const metrics = document.createElement('div');
-      metrics.className = 'session-card-metrics tabular';
-      const mLeft = document.createElement('span');
-      mLeft.className = 'gp-sensitive';
-      mLeft.textContent = `${formatTokens(c.totalTokens || 0)} · ${c.turns || 0} 轮 · 缓存 ${cHitPct}%`;
-      const mRight = document.createElement('span');
-      mRight.className = 'session-cost-pill gp-sensitive';
-      mRight.textContent = formatUsd(c.estimatedCostUsd || 0);
-      metrics.append(mLeft, mRight);
 
-      setTip(card, {
+      const tdTitle = document.createElement('td');
+      tdTitle.className = 'col-title gp-sensitive';
+      tdTitle.textContent = fullTitle;
+
+      const tdWs = document.createElement('td');
+      tdWs.className = 'col-ws dimc gp-sensitive';
+      tdWs.textContent = wsName;
+
+      const tdMdl = document.createElement('td');
+      tdMdl.className = 'col-mdl dimc';
+      tdMdl.textContent = c.shortModel || c.primaryModelDisplay || '--';
+
+      const tdCtx = document.createElement('td');
+      tdCtx.className = 'col-ctx';
+      const ctxWrap = document.createElement('span');
+      ctxWrap.className = 'ctx-inline';
+      const mini = document.createElement('span');
+      mini.className = `ctx-mini ${barCls}`;
+      const fill = document.createElement('i');
+      fill.style.width = `${Math.max(pct > 0 ? 3 : 0, pct).toFixed(0)}%`;
+      mini.appendChild(fill);
+      ctxWrap.append(mini, document.createTextNode(`${pct.toFixed(0)}%`));
+      tdCtx.appendChild(ctxWrap);
+
+      const tdTurns = document.createElement('td');
+      tdTurns.className = 'r col-turns';
+      tdTurns.textContent = String(c.turns || 0);
+
+      const tdTok = document.createElement('td');
+      tdTok.className = 'r col-tok gp-sensitive';
+      tdTok.textContent = formatTokens(c.totalTokens || 0);
+
+      const tdCache = document.createElement('td');
+      tdCache.className = 'r col-cache';
+      tdCache.textContent = `${cHitPct}%`;
+
+      const tdCost = document.createElement('td');
+      tdCost.className = 'r gp-sensitive';
+      tdCost.textContent = formatUsd(c.estimatedCostUsd || 0);
+
+      const tdRecent = document.createElement('td');
+      tdRecent.className = 'r col-rec dimc';
+      tdRecent.textContent = c.lastActiveRel || c.lastActiveDate || '';
+
+      setTip(tr, {
         key: `scard:${c.conversationId || fullTitle}:${c.totalTokens || 0}:${pct.toFixed(0)}:${cHitPct}`,
         title: fullTitle,
         badge: '点击钻取详情',
         rows: [
-          { color: '#6366f1', label: '工作区', value: wsName, sensitive: true },
-          ...(c.primaryModelDisplay ? [{ color: '#8b5cf6', label: '主模型', value: c.primaryModelDisplay }] : []),
-          { color: '#3b82f6', label: '累计消耗', value: `${formatTokens(c.totalTokens || 0)} (${c.turns || 0} 轮)`, sensitive: true },
-          { color: '#14b8a6', label: '缓存命中率', value: `${cHitPct}%` },
-          ...(c.cacheReadTokens != null ? [{
-            color: '#2dd4bf',
-            label: '缓存读取',
-            value: `${formatTokens(c.cacheReadTokens || 0)}${cSavedUsd > 0 ? ` (省 ${formatUsd(cSavedUsd)})` : ''}`,
-            sensitive: true,
-          }] : []),
-          { color: '#10b981', label: '参考费用', value: formatUsd(c.estimatedCostUsd || 0), sensitive: true },
-          { color: '#f59e0b', label: '上下文占用', value: `${pct.toFixed(1)}% (${formatTokens(c.contextUsed || 0)})`, sensitive: true },
+          { color: '#25272d', label: '工作区', value: wsName, sensitive: true },
+          ...(c.primaryModelDisplay ? [{ color: '#7d8089', label: '主模型', value: c.primaryModelDisplay }] : []),
+          { color: '#3d7be0', label: '累计消耗', value: `${formatTokens(c.totalTokens || 0)} (${c.turns || 0} 轮)`, sensitive: true },
+          { color: '#1d8048', label: '缓存命中', value: `${cHitPct}%${cSavedUsd > 0 ? ` (省 ${formatUsd(cSavedUsd)})` : ''}` },
+          { color: '#25272d', label: '参考费用', value: formatUsd(c.estimatedCostUsd || 0), sensitive: true },
+          { color: '#b4610a', label: '上下文占用', value: `${pct.toFixed(1)}% (${formatTokens(c.contextUsed || 0)})`, sensitive: true },
         ],
       });
 
-      card.append(head, badges, ctxRow, metrics);
-      els.sessionsCardsGrid.appendChild(card);
+      tr.append(tdTitle, tdWs, tdMdl, tdCtx, tdTurns, tdTok, tdCache, tdCost, tdRecent);
+      tbody.appendChild(tr);
+    }
+
+    tbl.appendChild(tbody);
+    els.sessionsCardsGrid.appendChild(tbl);
+
+    if (shownTotalCount > 8 || isServerTruncated) {
+      const moreBtn = document.createElement('button');
+      moreBtn.type = 'button';
+      moreBtn.className = 'sessions-expand-btn';
+      moreBtn.textContent = sessionsWallExpanded
+        ? '收起会话列表'
+        : `展开全部 ${shownTotalCount} 个会话`;
+      moreBtn.addEventListener('click', () => {
+        sessionsWallExpanded = !sessionsWallExpanded;
+        lastSessionsWallSig = '';
+        if (sessionsWallExpanded && isServerTruncated) {
+          loadAnalytics({ preserveScroll: true });
+        } else {
+          renderWorkspaceSessionsWall(data, true);
+        }
+      });
+      els.sessionsCardsGrid.appendChild(moreBtn);
     }
   }
 
@@ -2968,9 +3022,35 @@
 
   function renderAdaptiveTrendCard(data, force = false) {
     const trend = data?.adaptiveTrend || buildFallbackTrend(data);
-    const modeTitles = { hourly: '分时消耗趋势', daily: '每日消耗趋势', heatmap: '活跃热力日历' };
-    if (els.adaptiveTrendTitle) els.adaptiveTrendTitle.textContent = modeTitles[trend.mode] || '趋势概览';
-    if (els.adaptiveTrendSub) els.adaptiveTrendSub.textContent = trend.granularityLabel || '';
+    const metricLabel = uiState.trendMetric === 'cost' ? '费用' : (uiState.trendMetric === 'cache' ? '命中率' : 'Token');
+    const modePrefix = trend.mode === 'hourly' ? '分时消耗' : (trend.mode === 'heatmap' ? '活跃日历' : '每日消耗');
+    if (els.adaptiveTrendTitle) els.adaptiveTrendTitle.textContent = `${modePrefix} · ${metricLabel}`;
+    if (els.adaptiveTrendSub) {
+      const buckets = Array.isArray(trend?.buckets) ? trend.buckets : [];
+      let peakB = null;
+      let peakVal = 0;
+      for (const b of buckets) {
+        const v = uiState.trendMetric === 'cost'
+          ? Number(b.costUsd || 0)
+          : uiState.trendMetric === 'cache'
+            ? Number(b.cacheHitPct ?? ((b.cacheRate ?? 0) * 100))
+            : Number(b.totalTokens || 0);
+        if (v > peakVal) { peakVal = v; peakB = b; }
+      }
+      if (peakB && peakVal > 0) {
+        const pkLbl = trend.mode === 'hourly'
+          ? `${String(peakB.hour ?? peakB.label ?? '').padStart(2, '0')}:00`
+          : (peakB.date || peakB.label || '');
+        const pkValStr = uiState.trendMetric === 'cost'
+          ? formatUsd(peakVal)
+          : uiState.trendMetric === 'cache'
+            ? `${peakVal.toFixed(1)}%`
+            : formatTokens(peakVal);
+        els.adaptiveTrendSub.textContent = `峰值 ${pkLbl} · ${pkValStr}`;
+      } else {
+        els.adaptiveTrendSub.textContent = trend.granularityLabel || '';
+      }
+    }
     const sig = buildAdaptiveTrendSig(trend);
     if (!force && sig === lastAdaptiveTrendSig && els.adaptiveTrendChart?.childElementCount > 0) {
       return;
@@ -3050,9 +3130,7 @@
     const kpi = data?.kpi || {};
     const roi = data?.cacheRoi || {};
     const ins = data?.insights || {};
-    const timing = ins.timing || {};
 
-    // Row 1 Left: 3-Big / 3-Small KPI Card + Dedicated Monthly Plan ROI Footer Strip
     const totalTokensNum = Number(kpi.totalTokens || 0);
     const totalTurnsNum = Number(kpi.totalTurns || 0);
     const rangeCostUsd = Number(kpi.estimatedCostUsd || 0);
@@ -3063,272 +3141,189 @@
       const ms = Date.parse(`${e}T00:00:00Z`) - Date.parse(`${s}T00:00:00Z`);
       return Number.isFinite(ms) && ms >= 0 ? Math.max(1, Math.round(ms / 86400_000) + 1) : 1;
     })();
-    els.aKpiTokens.textContent = formatTokens(totalTokensNum);
-    if (els.aKpiTokensSub) {
-      els.aKpiTokensSub.textContent = totalTurnsNum > 0
-        ? `均 ${formatTokens(Math.round(totalTokensNum / totalTurnsNum))}/轮`
-        : '暂无调用';
+
+    // Hero Slot 1: Monthly Plan ROI front-and-center!
+    const planRoi = data?.planRoi || null;
+    const hasPlanRoi = Boolean(planRoi && planRoi.planMonthlyUsd > 0 && planRoi.thisMonthCostUsd > 0);
+    if (els.aKpiPlanRoiPill) {
+      if (hasPlanRoi) {
+        const effMult = Number(planRoi.carpoolEnabled ? planRoi.seatRoiMultiple : planRoi.roiMultiple) || 0;
+        els.aKpiPlanRoiPill.innerHTML = `${effMult.toFixed(1)}<small>×</small>`;
+      } else {
+        els.aKpiPlanRoiPill.textContent = '--';
+      }
     }
-    els.aKpiCost.textContent = formatUsd(rangeCostUsd);
+    if (els.aKpiPlanRoiText) {
+      if (hasPlanRoi) {
+        const monthCostStr = planRoi.thisMonthCostUsd >= 1000
+          ? `$${Math.round(planRoi.thisMonthCostUsd).toLocaleString('en-US')}`
+          : formatUsd(planRoi.thisMonthCostUsd);
+        const seatFee = planRoi.carpoolEnabled ? Number(planRoi.seatMonthlyUsd) : Number(planRoi.planMonthlyUsd);
+        const seatTag = planRoi.carpoolEnabled
+          ? `${planRoi.planLabel} · ${planRoi.carpoolSeats} 人拼车`
+          : planRoi.planLabel;
+        els.aKpiPlanRoiText.textContent = `等效 API 费用 ${monthCostStr} ÷ 席位 $${seatFee.toFixed(seatFee % 1 === 0 ? 0 : 1)}（${seatTag}）`;
+      } else {
+        els.aKpiPlanRoiText.textContent = '本月暂无计费消耗记录';
+      }
+    }
+    if (els.aKpiPlanRoiFill) {
+      if (hasPlanRoi) {
+        const effMult = Math.max(0.01, Number(planRoi.carpoolEnabled ? planRoi.seatRoiMultiple : planRoi.roiMultiple) || 1);
+        const seatRatioPct = Math.max(1.5, Math.min(100, (1 / effMult) * 100));
+        els.aKpiPlanRoiFill.style.width = `${seatRatioPct.toFixed(1)}%`;
+      } else {
+        els.aKpiPlanRoiFill.style.width = '0%';
+      }
+    }
+
+    // Hero Slot 2: Range Equivalent Cost
+    if (els.aKpiCostLbl) {
+      const rangeLabels = { today: '今日等效费用', '3d': '3 天等效费用', '7d': '7 天等效费用', '15d': '15 天等效费用', '30d': '30 天等效费用', month: '本月等效费用', '90d': '3 个月等效费用', all: '累计等效费用', custom: '区间等效费用' };
+      els.aKpiCostLbl.textContent = rangeLabels[uiState.range] || '区间等效费用';
+    }
+    if (els.aKpiCost) els.aKpiCost.textContent = formatUsd(rangeCostUsd);
     if (els.aKpiCostSub) {
       if (spanDays > 1 && rangeCostUsd > 0) {
         const dailyAvg = rangeCostUsd / spanDays;
-        els.aKpiCostSub.textContent = `日均 ${dailyAvg >= 1000 ? formatUsdCompactKpi(dailyAvg) : formatUsd(dailyAvg)}`;
+        els.aKpiCostSub.textContent = `日均 ${dailyAvg >= 1000 ? formatUsdCompactKpi(dailyAvg) : formatUsd(dailyAvg)} · ${totalTurnsNum.toLocaleString('en-US')} 轮`;
       } else if (totalTurnsNum > 0 && rangeCostUsd > 0) {
-        els.aKpiCostSub.textContent = `均 ${formatUsd(rangeCostUsd / totalTurnsNum)}/轮`;
+        els.aKpiCostSub.textContent = `均 ${formatUsd(rangeCostUsd / totalTurnsNum)} / 轮 · ${totalTurnsNum.toLocaleString('en-US')} 轮`;
       } else {
-        els.aKpiCostSub.textContent = '';
+        els.aKpiCostSub.textContent = `${totalTurnsNum} 轮`;
       }
     }
 
-    const planRoi = data?.planRoi || null;
-    const showPlanRoi = Boolean(planRoi && planRoi.planMonthlyUsd > 0 && planRoi.thisMonthCostUsd > 0);
-    if (els.aKpiPlanRoiBar) {
-      els.aKpiPlanRoiBar.classList.toggle('hidden', !showPlanRoi);
-      if (showPlanRoi) {
-        const monthCostCompact = planRoi.thisMonthCostUsd >= 1000
-          ? formatUsdCompactKpi(planRoi.thisMonthCostUsd)
-          : formatUsd(planRoi.thisMonthCostUsd);
-        if (els.aKpiPlanRoiText) {
-          els.aKpiPlanRoiText.textContent = planRoi.carpoolEnabled
-            ? `本月已用 ${monthCostCompact} · ${planRoi.planLabel} ${planRoi.carpoolSeats}人拼车 ($${Number(planRoi.seatMonthlyUsd).toFixed(1)}/席)`
-            : `本月已用 ${monthCostCompact} · ${planRoi.planLabel} ($${Math.round(planRoi.planMonthlyUsd)}/月)`;
-        }
-        if (els.aKpiPlanRoiPill) {
-          const effMult = planRoi.carpoolEnabled ? planRoi.seatRoiMultiple : planRoi.roiMultiple;
-          els.aKpiPlanRoiPill.textContent = `${Number(effMult || 0).toFixed(1)}x 回本`;
-        }
-      }
+    // Hero Slot 3: Tokens + Main/Subagent split (no fake full bar before data arrives)
+    if (els.aKpiTokens) els.aKpiTokens.textContent = formatTokens(totalTokensNum);
+    const split = ins.agentSplit || {};
+    const mainTok = Math.max(0, Number(split.mainTokens || 0));
+    const subTok = Math.max(0, Number(split.subagentTokens || 0));
+    const mainTurns = Math.max(0, Number(split.mainTurns ?? kpi.mainTurns ?? 0));
+    const subTurns = Math.max(0, Number(split.subagentTurns ?? kpi.subagentTurns ?? 0));
+    const tokSum = mainTok + subTok;
+    const turnSum = mainTurns + subTurns;
+    let mainPct = 0;
+    let subPct = 0;
+    if (tokSum > 0) {
+      mainPct = Math.round((mainTok / tokSum) * 100);
+      subPct = 100 - mainPct;
+    } else if (turnSum > 0) {
+      mainPct = Math.round((mainTurns / turnSum) * 100);
+      subPct = 100 - mainPct;
     }
-    if (planRoi && planRoi.planMonthlyUsd > 0) {
-      const tipRows = [];
-      if (Math.abs(rangeCostUsd - planRoi.thisMonthCostUsd) >= 0.5) {
-        tipRows.push({
-          color: '#3b82f6',
-          label: `当前区间 (${spanDays > 1 ? `${spanDays}天` : '今日'})`,
-          value: formatUsd(rangeCostUsd),
-          sensitive: true,
-        });
-      }
-      tipRows.push(
-        { color: '#8b5cf6', label: '本月 API 折算价值', value: formatUsd(planRoi.thisMonthCostUsd || 0), sensitive: true },
-        { color: '#64748b', label: `${planRoi.planLabel} 官方月费`, value: `${formatUsd(planRoi.planMonthlyUsd)} / 月` },
-        { color: '#10b981', label: '整号月回本', value: `${Number(planRoi.roiMultiple || 0).toFixed(1)}x` }
-      );
-      if (planRoi.carpoolEnabled) {
-        tipRows.push(
-          { color: '#f59e0b', label: `${planRoi.carpoolSeats}人拼车单席月费`, value: `${formatUsd(planRoi.seatMonthlyUsd)} / 月` },
-          { color: '#10b981', label: '单席月回本', value: `${Number(planRoi.seatRoiMultiple || 0).toFixed(1)}x` }
-        );
-      }
-      const roiTip = {
-        key: `planRoi:${planRoi.planTier}:${planRoi.thisMonthCostUsd}:${planRoi.carpoolSeats}:${rangeCostUsd.toFixed(1)}`,
-        title: '本月套餐回本拆解',
-        badge: planRoi.planLabel,
-        rows: tipRows,
-      };
-      if (els.aKpiCostCell) setTip(els.aKpiCostCell, roiTip);
-      if (els.aKpiPlanRoiBar) setTip(els.aKpiPlanRoiBar, roiTip);
+    if (els.agentSplitText) {
+      els.agentSplitText.textContent = (tokSum > 0 || turnSum > 0)
+        ? `主代理 ${mainPct}% · 子代理 ${subPct}%`
+        : '暂无调用';
     }
 
-    // P2: Session-level Prompt Cache Miss Streak Diagnostics Card
-    if (els.cacheMissDiagHost) {
-      const diag = data?.cacheMissDiagnostics || roi?.missDiagnostics || null;
-      const totalEp = Number(diag?.totalEpisodes || 0);
-      const ongoing = Number(diag?.ongoingCount || 0);
-      const recovered = Number(diag?.selfRecoveredCount || 0);
-      const wasted = Number(diag?.totalWastedUsd || 0);
+    // Hero Slot 4: Cache Hit Rate + Cache Miss Diagnostics (1-line when healthy, expanded card ONLY when episodes > 0!)
+    const diag = data?.cacheMissDiagnostics || roi?.missDiagnostics || null;
+    const totalEp = Number(diag?.totalEpisodes || 0);
+    const ongoing = Number(diag?.ongoingCount || 0);
+    const recovered = Number(diag?.selfRecoveredCount || 0);
+    const wasted = Number(diag?.totalWastedUsd || 0);
+    const savedUsd = Number(roi.dollarsSavedUsd ?? kpi.cacheSavedUsd ?? 0);
+    const hitPct = resolveRoiHitPct(roi, kpi);
+    const hasRangePrompt = (Number(kpi.inputTokens || 0) + Number(kpi.cacheReadTokens || 0)) > 0;
+    if (els.aKpiRoi) els.aKpiRoi.textContent = hasRangePrompt ? `${formatPct1(hitPct)}%` : '--';
+    if (els.aKpiRoiSub) {
+      if (!hasRangePrompt) {
+        els.aKpiRoiSub.textContent = '暂无输入缓存';
+      } else {
+        const missNote = totalEp > 0 ? `${totalEp} 次失命中` : '无连续失命中';
+        els.aKpiRoiSub.textContent = `省 ${formatUsdCompactKpi(savedUsd)} · ${missNote}`;
+      }
+    }
+
+    // Conditional Cache Miss Diagnostics Card vs 1-line healthy indicator
+    if (els.cacheMissDiagCard) {
+      els.cacheMissDiagCard.classList.toggle('hidden', totalEp === 0);
+    }
+    if (els.cacheHealthLine) {
+      els.cacheHealthLine.classList.toggle('hidden', totalEp > 0);
+    }
+    if (els.cacheMissDiagHost && totalEp > 0) {
       if (els.cacheMissDiagBadge) {
-        if (totalEp === 0) {
-          els.cacheMissDiagBadge.textContent = '✓ 无连续失命中';
-          els.cacheMissDiagBadge.className = 'cache-miss-pill is-ok tabular';
-        } else {
-          els.cacheMissDiagBadge.textContent = `${totalEp} 次事件 · 浪费 ${formatUsd(wasted)}`;
-          els.cacheMissDiagBadge.className = 'cache-miss-pill is-warn tabular';
-        }
+        els.cacheMissDiagBadge.textContent = `${totalEp} 次事件 · 浪费 ${formatUsd(wasted)}`;
+        els.cacheMissDiagBadge.className = 'cache-miss-pill is-warn tabular';
       }
       if (els.cacheMissDiagSub) {
-        els.cacheMissDiagSub.textContent = totalEp > 0
-          ? `进行中 ${ongoing} · 已自恢复 ${recovered} · 估算额外冷输入浪费 ${formatUsd(wasted)}`
-          : '连续 2 轮及以上冷输入（热上下文后命中率 <35%）自动追踪';
+        els.cacheMissDiagSub.textContent = `进行中 ${ongoing} · 已自恢复 ${recovered} · 估算额外冷输入浪费 ${formatUsd(wasted)}`;
       }
       els.cacheMissDiagHost.textContent = '';
       const sessions = Array.isArray(diag?.worstSessions) ? diag.worstSessions : [];
-      if (sessions.length === 0) {
-        const ok = document.createElement('div');
-        ok.className = 'cache-miss-empty';
-        ok.textContent = '✅ 当前区间未检测到连续 Prompt Cache 失命中事件，前缀缓存工作健康。';
-        els.cacheMissDiagHost.appendChild(ok);
-      } else {
-        for (const ep of sessions) {
-          const row = document.createElement('div');
-          row.className = 'cache-miss-row';
-          const main = document.createElement('div');
-          main.className = 'cache-miss-main';
-          const title = document.createElement('div');
-          title.className = 'cache-miss-title gp-sensitive';
-          title.textContent = ep.title || ep.conversationId || '未命名会话';
-          const meta = document.createElement('div');
-          meta.className = 'cache-miss-meta tabular';
-          meta.textContent = `${ep.modelDisplay || ep.model} · 连续 ${ep.streakLen} 轮 · 均命中 ${Number(ep.avgHitPct || 0).toFixed(1)}% · 峰值冷输入 ${formatTokens(ep.peakMissInputTokens || 0)}`;
-          main.append(title, meta);
+      for (const ep of sessions) {
+        const row = document.createElement('div');
+        row.className = 'cache-miss-row';
+        const main = document.createElement('div');
+        main.className = 'cache-miss-main';
+        const title = document.createElement('div');
+        title.className = 'cache-miss-title gp-sensitive';
+        title.textContent = ep.title || ep.conversationId || '未命名会话';
+        const meta = document.createElement('div');
+        meta.className = 'cache-miss-meta tabular';
+        meta.textContent = `${ep.modelDisplay || ep.model} · 连续 ${ep.streakLen} 轮 · 均命中 ${Number(ep.avgHitPct || 0).toFixed(1)}% · 峰值冷输入 ${formatTokens(ep.peakMissInputTokens || 0)}`;
+        main.append(title, meta);
 
-          const right = document.createElement('div');
-          right.className = 'cache-miss-right tabular';
-          const waste = document.createElement('span');
-          waste.className = 'cache-miss-waste gp-sensitive';
-          waste.textContent = `-${formatUsd(ep.wastedUsd || 0)}`;
-          const st = document.createElement('span');
-          st.className = `cache-miss-status${ep.selfRecovered ? ' is-recovered' : ''}`;
-          st.textContent = ep.selfRecovered ? '已自恢复' : '进行中';
-          right.append(waste, st);
+        const right = document.createElement('div');
+        right.className = 'cache-miss-right tabular';
+        const waste = document.createElement('span');
+        waste.className = 'cache-miss-waste gp-sensitive';
+        waste.textContent = `-${formatUsd(ep.wastedUsd || 0)}`;
+        const st = document.createElement('span');
+        st.className = `cache-miss-status${ep.selfRecovered ? ' is-recovered' : ''}`;
+        st.textContent = ep.selfRecovered ? '已自恢复' : '进行中';
+        right.append(waste, st);
 
-          row.append(main, right);
-          els.cacheMissDiagHost.appendChild(row);
-        }
+        row.append(main, right);
+        els.cacheMissDiagHost.appendChild(row);
       }
     }
-    const savedUsd = Number(roi.dollarsSavedUsd ?? kpi.cacheSavedUsd ?? 0);
-    const savePct = clampPct(roi.savingsPct ?? 0);
-    const hitPct = resolveRoiHitPct(roi, kpi);
-    const hasRangePrompt = (Number(kpi.inputTokens || 0) + Number(kpi.cacheReadTokens || 0)) > 0;
-    els.aKpiRoi.textContent = hasRangePrompt ? `${formatPct1(hitPct)}%` : '--';
-    if (els.aKpiRoiSub) {
-      els.aKpiRoiSub.textContent = hasRangePrompt
-        ? `省 ${formatUsdCompactKpi(savedUsd)} · ${formatPct1(savePct)}%`
-        : '暂无输入缓存';
-    }
-    setTip(els.aKpiRoiCell || els.aKpiRoi, {
-      key: `aRoiKpi:${hasRangePrompt ? 1 : 0}:${formatPct1(hitPct)}:${savedUsd.toFixed(3)}`,
-      title: '区间缓存命中率与省费拆解',
-      badge: '输入侧加权',
-      rows: [
-        { color: '#14b8a6', label: '缓存命中率', value: hasRangePrompt ? `${formatPct1(hitPct)}%` : '—' },
-        { color: '#2dd4bf', label: '缓存读取 Token', value: formatTokens(roi.cacheReadTokens ?? kpi.cacheReadTokens ?? 0), sensitive: true },
-        { color: '#64748b', label: '无缓存原价', value: formatUsd(roi.costWithoutCacheUsd || 0), sensitive: true },
-        { color: '#3b82f6', label: '实际参考费用', value: formatUsd(roi.actualCostUsd ?? kpi.estimatedCostUsd ?? 0), sensitive: true },
-        { color: '#10b981', label: '净省费用', value: `${formatUsd(savedUsd)} (${formatPct1(savePct)}%)`, sensitive: true },
-      ],
-    });
 
-    els.aKpiCalls.textContent = Number(kpi.totalTurns || 0).toLocaleString('en-US');
-    els.aKpiSessions.textContent = Number(kpi.sessionCount || 0).toLocaleString('en-US');
-    const rangeAvgTtft = Number(
-      kpi.avgTtftSec ??
-      timing.avgTtftSec ??
-      (Number(timing.ttftCalls || 0) > 0 ? Number(timing.summedTtftSec ?? timing.ttftSec ?? 0) / Number(timing.ttftCalls) : 0)
-    );
-    els.aKpiTtft.textContent = rangeAvgTtft > 0 ? `${rangeAvgTtft.toFixed(2)}s` : '--';
-
-    // M1: Main vs Subagent Split Strip
-    if (els.agentSplitStrip) {
-      const split = ins.agentSplit || {};
-      const mainTurns = Math.max(0, Number(split.mainTurns ?? kpi.mainTurns ?? 0));
-      const subTurns = Math.max(0, Number(split.subagentTurns ?? kpi.subagentTurns ?? 0));
-      const mainTok = Math.max(0, Number(split.mainTokens || 0));
-      const subTok = Math.max(0, Number(split.subagentTokens || 0));
-      const mainCost = Math.max(0, Number(split.mainCostUsd || 0));
-      const subCost = Math.max(0, Number(split.subagentCostUsd || 0));
-      const mainHasPrompt = split.mainHasPromptTokens !== undefined
-        ? Boolean(split.mainHasPromptTokens)
-        : ((Number(split.mainInputTokens || 0) + Number(split.mainCacheReadTokens || 0)) > 0);
-      const subHasPrompt = split.subagentHasPromptTokens !== undefined
-        ? Boolean(split.subagentHasPromptTokens)
-        : ((Number(split.subagentInputTokens || 0) + Number(split.subagentCacheReadTokens || 0)) > 0);
-      const mainHitTxt = mainHasPrompt
-        ? `${formatPct1(split.mainCacheHitPct != null ? clampPct(split.mainCacheHitPct) : ratioToPct(split.mainCacheHitRate || 0))}%`
-        : '—';
-      const subHitTxt = subHasPrompt
-        ? `${formatPct1(split.subagentCacheHitPct != null ? clampPct(split.subagentCacheHitPct) : ratioToPct(split.subagentCacheHitRate || 0))}%`
-        : '—';
-      const mainSaved = Number(split.mainCacheSavedUsd || 0);
-      const subSaved = Number(split.subagentCacheSavedUsd || 0);
-      const tokSum = mainTok + subTok;
-      const turnSum = mainTurns + subTurns;
-      let mainPct = 0;
-      let subPct = 0;
-      if (tokSum > 0) {
-        mainPct = Math.round((mainTok / tokSum) * 100);
-        subPct = 100 - mainPct;
-      } else if (turnSum > 0) {
-        mainPct = Math.round((mainTurns / turnSum) * 100);
-        subPct = 100 - mainPct;
-      }
-      if (els.agentSplitText) els.agentSplitText.textContent = `主代理 ${mainPct}% · 子代理 ${subPct}%`;
-      if (els.agentSplitMeta) {
-        if (tokSum > 0) {
-          els.agentSplitMeta.textContent = `主命中 ${mainHitTxt} · 子命中 ${subHitTxt} · ${formatTokens(mainTok)}/${formatTokens(subTok)}`;
-        } else {
-          els.agentSplitMeta.textContent = `${mainTurns} / ${subTurns} 轮`;
-        }
-      }
-      setTip(els.agentSplitStrip, {
-        key: `asplit:${mainTok}:${subTok}:${mainTurns}:${subTurns}:${mainHitTxt}:${subHitTxt}`,
-        title: '主代理 vs 子代理分流明细',
-        badge: `${turnSum} 轮调用`,
+    // Tooltips on Hero cards
+    if (planRoi && planRoi.planMonthlyUsd > 0 && els.aKpiPlanRoiBar) {
+      setTip(els.aKpiPlanRoiBar, {
+        key: `planRoi:${planRoi.planTier}:${planRoi.thisMonthCostUsd}:${planRoi.carpoolSeats}`,
+        title: '本月订阅回本拆解',
+        badge: planRoi.planLabel,
         rows: [
-          {
-            color: '#3b82f6',
-            label: `主代理 (${mainPct}%)`,
-            value: tokSum > 0 ? `${formatTokens(mainTok)} · ${mainTurns} 轮 · ${formatUsd(mainCost)}` : `${mainTurns} 轮`,
-            sensitive: tokSum > 0,
-          },
-          {
-            color: '#14b8a6',
-            label: '主代理缓存命中',
-            value: mainHasPrompt ? `${mainHitTxt}${mainSaved > 0 ? ` · 省 ${formatUsd(mainSaved)}` : ''}` : '—',
-            sensitive: mainSaved > 0,
-          },
-          {
-            color: '#a855f7',
-            label: `子代理 (${subPct}%)`,
-            value: tokSum > 0 ? `${formatTokens(subTok)} · ${subTurns} 轮 · ${formatUsd(subCost)}` : `${subTurns} 轮`,
-            sensitive: tokSum > 0,
-          },
-          {
-            color: '#2dd4bf',
-            label: '子代理缓存命中',
-            value: subHasPrompt ? `${subHitTxt}${subSaved > 0 ? ` · 省 ${formatUsd(subSaved)}` : ''}` : '—',
-            sensitive: subSaved > 0,
-          },
+          { color: '#25272d', label: '本月 API 等效费用', value: formatUsd(planRoi.thisMonthCostUsd || 0), sensitive: true },
+          { color: '#7d8089', label: `${planRoi.planLabel} 月费`, value: `${formatUsd(planRoi.planMonthlyUsd)} / 月` },
+          ...(planRoi.carpoolEnabled
+            ? [
+                { color: '#d4912a', label: `${planRoi.carpoolSeats} 人单席月费`, value: `${formatUsd(planRoi.seatMonthlyUsd)} / 月` },
+                { color: '#1d8048', label: '单席回本倍数', value: `${Number(planRoi.seatRoiMultiple || 0).toFixed(1)}×` },
+              ]
+            : [{ color: '#1d8048', label: '回本倍数', value: `${Number(planRoi.roiMultiple || 0).toFixed(1)}×` }]),
         ],
       });
-      if (els.agentSplitMainBar && els.agentSplitSubBar) {
-        els.agentSplitMainBar.style.width = (tokSum === 0 && turnSum === 0) ? '0%' : `${mainPct}%`;
-        els.agentSplitSubBar.style.width = (tokSum === 0 && turnSum === 0) ? '0%' : `${subPct}%`;
-      }
     }
 
-    // Row 1 Right: Tightened Adaptive Trend / Heatmap
+    // Core Charts & Tables
     renderAdaptiveTrendCard(data);
-
-    // Row 2: M2 Token Donut + M3 Timing Donut
-    renderTokenAndTimingDonuts(data);
-
-    // Row 3 Left: Tightened 12-Month Model-Stacked Bars (interactive legend!)
-    renderMonthlyStackedCard(data);
-
-    // Row 3 Right: M4 8-Week Activity Heatmap (Always visible, skipped when range-invariant data unchanged!)
-    if (els.heatmap8wSub) {
-      els.heatmap8wSub.textContent = uiState.day ? `已筛选 ${uiState.day}` : '点击日期筛选';
-    }
-    const hmSig = buildHeatmap8wSig(data);
-    if (hmSig !== lastHeatmap8wSig || !els.heatmap8wChart?.childElementCount) {
-      lastHeatmap8wSig = hmSig;
-      window.AgyCharts?.renderHeatmap8w?.(els.heatmap8wChart, ins.heatmap8w || [], uiState.day, (dayStr) => {
-        uiState.day = uiState.day === dayStr ? '' : dayStr;
-        loadAnalytics({ preserveScroll: true });
-      });
-    }
-
-    // Row 4 Left: Unified 3-in-1 Ranking Card
     renderUnifiedRanking(data);
-
-    // Row 4 Right: M5-7 Behavior Insights 3-in-1 Card
+    renderTokenAndTimingDonuts(data);
+    renderWorkspaceSessionsWall(data);
     renderBehaviorInsightsCard(data);
 
-    // Row 5 Full: M8 Workspace Session Cards Wall
-    renderWorkspaceSessionsWall(data);
+    // Long-term Trends Drawer (only heavy-draw when open or already rendered)
+    const drawer = document.getElementById('longTermTrendsDrawer');
+    if (drawer?.open) {
+      renderMonthlyStackedCard(data);
+      if (els.heatmap8wSub) {
+        els.heatmap8wSub.textContent = uiState.day ? `已筛选 ${uiState.day}` : '点击日期筛选';
+      }
+      const hmSig = buildHeatmap8wSig(data);
+      if (hmSig !== lastHeatmap8wSig || !els.heatmap8wChart?.childElementCount) {
+        lastHeatmap8wSig = hmSig;
+        window.AgyCharts?.renderHeatmap8w?.(els.heatmap8wChart, ins.heatmap8w || [], uiState.day, (dayStr) => {
+          uiState.day = uiState.day === dayStr ? '' : dayStr;
+          loadAnalytics({ preserveScroll: true });
+        });
+      }
+    }
   }
 
   function buildFallbackTrend(data) {
@@ -3370,16 +3365,17 @@
         return {
           id: m.model,
           label: m.modelDisplay || m.model,
-          sub: `${poolLbl} · 缓存 ${hasPrompt ? `${formatPct1(hitPct)}%` : '—'}`,
+          poolId: m.poolId === 'claudeGpt' ? 'claudeGpt' : 'gemini',
           tipSpec: {
             key: `urm:${m.model}:${m.totalTokens || 0}:${formatPct1(hitPct)}`,
             title: m.modelDisplay || m.model,
             badge: '点击筛选明细',
             rows: [
-              { color: '#3b82f6', label: '总 Token', value: formatTokens(m.totalTokens || 0), sensitive: true },
-              { color: '#6366f1', label: '新输入 / 输出', value: `${formatTokens(m.inputTokens || 0)} / ${formatTokens(m.outputTokens || 0)}`, sensitive: true },
-              { color: '#14b8a6', label: '缓存读取', value: hasPrompt ? `${formatTokens(m.cacheReadTokens || 0)} (${formatPct1(hitPct)}%)` : '—', sensitive: hasPrompt },
-              { color: '#10b981', label: '轮次 · 费用', value: `${turnsCnt} 轮 · ${formatUsd(costVal)}`, sensitive: true },
+              { color: m.poolId === 'claudeGpt' ? '#d4912a' : '#3d7be0', label: '额度池', value: poolLbl },
+              { color: '#25272d', label: '总 Token', value: formatTokens(m.totalTokens || 0), sensitive: true },
+              { color: '#7d8089', label: '新输入 / 输出', value: `${formatTokens(m.inputTokens || 0)} / ${formatTokens(m.outputTokens || 0)}`, sensitive: true },
+              { color: '#1d8048', label: '缓存命中', value: hasPrompt ? `${formatTokens(m.cacheReadTokens || 0)} (${formatPct1(hitPct)}%)` : '—', sensitive: hasPrompt },
+              { color: '#25272d', label: '轮次 · 费用', value: `${turnsCnt} 轮 · ${formatUsd(costVal)}`, sensitive: true },
             ],
           },
           tokens: Number(m.totalTokens || 0),
@@ -3465,18 +3461,18 @@
             title: lbl,
             badge: drillId ? '点击钻取详情' : '',
             rows: [
-              ...(s.workspace ? [{ color: '#6366f1', label: '工作区', value: s.workspace, sensitive: true }] : []),
-              ...((s.primaryModelDisplay || s.model) ? [{ color: '#8b5cf6', label: '主模型', value: s.primaryModelDisplay || s.model }] : []),
-              { color: '#3b82f6', label: '累计 Token', value: formatTokens(tokVal), sensitive: true },
-              { color: '#14b8a6', label: '缓存命中率', value: hasPrompt ? `${formatPct1(hitPct)}%` : '—' },
+              ...(s.workspace ? [{ color: '#7d8089', label: '工作区', value: s.workspace, sensitive: true }] : []),
+              ...((s.primaryModelDisplay || s.model) ? [{ color: '#25272d', label: '主模型', value: s.primaryModelDisplay || s.model }] : []),
+              { color: '#3d7be0', label: '累计 Token', value: formatTokens(tokVal), sensitive: true },
+              { color: '#1d8048', label: '缓存命中率', value: hasPrompt ? `${formatPct1(hitPct)}%` : '—' },
               ...(s.cacheReadTokens != null ? [{
-                color: '#2dd4bf',
+                color: '#7d8089',
                 label: '缓存读取',
                 value: `${formatTokens(s.cacheReadTokens || 0)}${savedVal > 0 ? ` (省 ${formatUsd(savedVal)})` : ''}`,
                 sensitive: true,
               }] : []),
-              { color: '#10b981', label: '参考费用', value: formatUsd(costVal), sensitive: true },
-              { color: '#a855f7', label: '调用轮次', value: `${callsVal} 轮` },
+              { color: '#25272d', label: '参考费用', value: formatUsd(costVal), sensitive: true },
+              { color: '#7d8089', label: '调用轮次', value: `${callsVal} 轮` },
             ],
           },
           tokens: tokVal,
@@ -3503,11 +3499,13 @@
       return getVal(b) - getVal(a);
     });
 
-    // Compute totalVal over FULL items list BEFORE .slice(0, 12)!
+    // Compute totalVal over FULL items list BEFORE slicing!
     const totalVal = isCacheRank ? 100 : items.reduce((acc, it) => acc + Math.max(0, getVal(it)), 0);
-    items = items.slice(0, 12);
+    const topCap = dim === 'models' ? 5 : 6;
+    const shownItems = items.slice(0, topCap);
+    const restItems = items.slice(topCap);
 
-    if (!items.length) {
+    if (!shownItems.length) {
       const empty = document.createElement('div');
       empty.className = 'chart-empty-state';
       empty.textContent = '当前筛选下暂无排行数据';
@@ -3515,77 +3513,79 @@
       return;
     }
 
-    const maxVal = isCacheRank ? 100 : Math.max(1e-6, ...items.map((it) => Math.max(0, getVal(it))));
+    const maxVal = isCacheRank ? 100 : Math.max(1e-6, ...shownItems.map((it) => Math.max(0, getVal(it))));
 
-    items.forEach((it, idx) => {
+    shownItems.forEach((it) => {
       const val = getVal(it);
       const fillPct = isCacheRank
         ? (it.hasPrompt ? Math.max(it.cacheHitPct > 0 ? 3 : 0, Math.min(100, it.cacheHitPct)) : 0)
-        : Math.max(3, Math.min(100, (val / maxVal) * 100));
+        : Math.max(2, Math.min(100, (val / maxVal) * 100));
       const sharePct = !isCacheRank && totalVal > 0 ? (val / totalVal) * 100 : 0;
-      const color = isCacheRank ? '#14b8a6' : RANK_COLORS[idx % RANK_COLORS.length];
 
-      // Non-clickable rows render as <div>, clickable rows as <button> with trailing › chevron!
+      // Pool identity dot ONLY (blue = Gemini, amber = Claude/GPT, neutral gray for projects/sessions)
       const isClickable = typeof it.onClick === 'function';
       const row = document.createElement(isClickable ? 'button' : 'div');
       if (isClickable) row.type = 'button';
-      row.className = `urank-row${isClickable ? ' clickable' : ''}`;
-      row.style.setProperty('--fill-pct', `${fillPct.toFixed(1)}%`);
-      row.style.setProperty('--fill-color', color);
+      row.className = `mrow tabular${isClickable ? ' clickable' : ''}`;
 
-      const left = document.createElement('div');
-      left.className = 'urank-left';
-      const dot = document.createElement('i');
-      dot.className = 'urank-dot';
-      dot.style.background = color;
-      const txtWrap = document.createElement('div');
-      txtWrap.className = 'urank-txt';
-      const nameEl = document.createElement('span');
-      nameEl.className = `urank-name${it.sensitive ? ' gp-sensitive' : ''}`;
-      nameEl.textContent = it.label;
-      txtWrap.appendChild(nameEl);
-      if (it.sub) {
-        const subEl = document.createElement('span');
-        subEl.className = `urank-sub${it.sensitive ? ' gp-sensitive' : ''}`;
-        subEl.textContent = it.sub;
-        txtWrap.appendChild(subEl);
+      const nameWrap = document.createElement('span');
+      nameWrap.className = `mrow-name${it.sensitive ? ' gp-sensitive' : ''}`;
+      if (dim === 'models') {
+        const dot = document.createElement('span');
+        dot.className = `pool-id-dot${it.poolId === 'claudeGpt' ? ' is-claude' : ' is-gemini'}`;
+        nameWrap.appendChild(dot);
       }
-      left.append(dot, txtWrap);
+      const nameTxt = document.createElement('span');
+      nameTxt.className = 'mrow-label';
+      nameTxt.textContent = it.label;
+      nameWrap.appendChild(nameTxt);
 
-      const right = document.createElement('div');
-      right.className = 'urank-right tabular';
+      const bar = document.createElement('span');
+      bar.className = 'mrow-bar';
+      const fill = document.createElement('i');
+      fill.style.width = `${fillPct.toFixed(1)}%`;
+      bar.appendChild(fill);
+
       const mainVal = document.createElement('span');
-      mainVal.className = `urank-val${metric !== 'calls' && !isCacheRank ? ' gp-sensitive' : ''}`;
+      mainVal.className = `mrow-val r${metric !== 'calls' && !isCacheRank ? ' gp-sensitive' : ''}`;
       mainVal.textContent = isCacheRank
         ? (it.hasPrompt ? `${formatPct1(it.cacheHitPct)}%` : '—')
         : metric === 'cost'
           ? formatUsd(it.cost)
           : metric === 'calls'
-            ? `${it.calls} 轮`
+            ? `${it.calls}`
             : formatTokens(it.tokens);
+
       const shareEl = document.createElement('span');
-      shareEl.className = `urank-share${isCacheRank && it.cacheReadTokens > 0 ? ' gp-sensitive' : ''}`;
+      shareEl.className = 'mrow-share r dimc';
       shareEl.textContent = isCacheRank
-        ? (it.cacheReadTokens > 0 ? `读 ${formatTokens(it.cacheReadTokens)}` : (it.hasPrompt ? '0 读' : ''))
-        : `${sharePct.toFixed(0)}%`;
-      right.append(mainVal, shareEl);
+        ? (it.cacheReadTokens > 0 ? formatTokens(it.cacheReadTokens) : '—')
+        : (sharePct > 0 && sharePct < 1 ? '<1%' : `${Math.round(sharePct)}%`);
 
-      if (isClickable) {
-        const chev = document.createElement('span');
-        chev.className = 'row-chevron';
-        chev.textContent = '›';
-        chev.setAttribute('aria-hidden', 'true');
-        right.appendChild(chev);
-        row.addEventListener('click', it.onClick);
-      }
+      if (isClickable) row.addEventListener('click', it.onClick);
+      if (it.tipSpec) setTip(row, it.tipSpec);
 
-      if (it.tipSpec) {
-        setTip(row, it.tipSpec);
-      }
-
-      row.append(left, right);
+      row.append(nameWrap, bar, mainVal, shareEl);
       host.appendChild(row);
     });
+
+    if (restItems.length > 0 && !isCacheRank) {
+      const restVal = restItems.reduce((acc, it) => acc + Math.max(0, getVal(it)), 0);
+      const restShare = totalVal > 0 ? (restVal / totalVal) * 100 : 0;
+      const restRow = document.createElement('div');
+      restRow.className = 'mrow mrow-rest tabular';
+      const rName = document.createElement('span');
+      rName.className = 'mrow-name dimc';
+      rName.textContent = `其余 ${restItems.length} 个${dim === 'models' ? '模型' : dim === 'projects' ? '项目' : '会话'}`;
+      const rVal = document.createElement('span');
+      rVal.className = 'mrow-val r dimc gp-sensitive';
+      rVal.textContent = metric === 'cost' ? formatUsd(restVal) : metric === 'calls' ? `${restVal}` : formatTokens(restVal);
+      const rShare = document.createElement('span');
+      rShare.className = 'mrow-share r dimc';
+      rShare.textContent = restShare > 0 && restShare < 1 ? '<1%' : `${Math.round(restShare)}%`;
+      restRow.append(rName, document.createElement('span'), rVal, rShare);
+      host.appendChild(restRow);
+    }
   }
 
   // =========================================================
@@ -3639,7 +3639,32 @@
     els.stepModelFilter.value = prev || '';
   }
 
+  function renderStepsPerfStrip(data) {
+    const ps = data?.perfSummary || null;
+    const timing = data?.insights?.timing || {};
+    const avgTtft = Number(ps?.avgTtftSec || data?.kpi?.avgTtftSec || timing.avgTtftSec || 0);
+    const p95Ttft = Number(ps?.p95TtftSec || 0);
+    const avgTps = Number(ps?.avgDecodeTps || timing.decodeTps || data?.live?.avgTokPerSec || 0);
+    const p50Tps = Number(ps?.p50DecodeTps || 0);
+    const totalSamples = Number(data?.stepDetailsTotal ?? ps?.ttftSamples ?? 0);
+
+    if (els.stepsPerfTtft) {
+      els.stepsPerfTtft.textContent = avgTtft > 0
+        ? (p95Ttft > 0 ? `${avgTtft.toFixed(2)}s / P95 ${p95Ttft.toFixed(1)}s` : `${avgTtft.toFixed(2)}s`)
+        : '--';
+    }
+    if (els.stepsPerfTps) {
+      els.stepsPerfTps.textContent = avgTps > 0
+        ? (p50Tps > 0 ? `${avgTps.toFixed(1)} / P50 ${p50Tps.toFixed(0)} tok/s` : `${avgTps.toFixed(1)} tok/s`)
+        : '--';
+    }
+    if (els.stepsPerfSamples) {
+      els.stepsPerfSamples.textContent = `${totalSamples.toLocaleString('en-US')} 轮`;
+    }
+  }
+
   function renderStepsTable(data) {
+    renderStepsPerfStrip(data);
     const tbody = els.stepsTableBody;
     if (!tbody) return;
     tbody.textContent = '';
@@ -3647,6 +3672,11 @@
     const rawSteps = Array.isArray(data?.stepDetails) ? data.stepDetails : [];
     const totalAvailable = Number(data?.stepDetailsTotal ?? data?.kpi?.totalTurns ?? rawSteps.length);
     hydrateStepModelDropdown(rawSteps, data?.models);
+
+    if (els.stepGroupBySessionBtn) {
+      els.stepGroupBySessionBtn.classList.toggle('active', uiState.stepGroupBySession);
+      els.stepGroupBySessionBtn.setAttribute('aria-pressed', uiState.stepGroupBySession ? 'true' : 'false');
+    }
 
     const q = uiState.stepSearch.trim().toLowerCase();
     const mdlFilter = uiState.stepModel;
@@ -3690,12 +3720,13 @@
       }
     }
 
-    for (const step of shown) {
+    const appendStepRow = (step, { hideSessionTitle = false, repeatedSession = false, ribbonColor = '' } = {}) => {
       const stepId = String(step.id || `${step.timestamp}-${step.model}`);
       const isExpanded = uiState.expandedStepId === stepId;
 
       const tr = document.createElement('tr');
-      tr.className = `step-row${isExpanded ? ' is-expanded' : ''}`;
+      tr.className = `step-row${isExpanded ? ' is-expanded' : ''}${repeatedSession ? ' is-same-sess' : ''}`;
+      if (ribbonColor) tr.style.setProperty('--sess-ribbon', ribbonColor);
 
       const timeStr = formatShortTime(step.timestamp);
       const anoms = Array.isArray(step.anomalies) ? step.anomalies : [];
@@ -3716,7 +3747,7 @@
         return badgeRow;
       };
 
-      // Time + anomaly badges (wide/medium)
+      // Narrowed Time column
       const tdTime = document.createElement('td');
       tdTime.className = 'col-time tabular';
       const timeSpan = document.createElement('div');
@@ -3729,7 +3760,7 @@
       const wideBadges = buildAnomRow();
       if (wideBadges) tdTime.appendChild(wideBadges);
 
-      // Model + title preview (+ inline time/badges in narrow 320px mode)
+      // Model + session title (omitted when grouped under session header; dimmed when consecutive repeat!)
       const stepRole = resolveStepRole(step);
       const tdModel = document.createElement('td');
       tdModel.className = 'col-model';
@@ -3738,29 +3769,22 @@
       mName.textContent = String(step.modelDisplay || step.model || '--').replace(/^models\//, '');
       setTip(mName, step.modelDisplay || step.model || '');
       tdModel.appendChild(mName);
-      if (step.convTitle || stepRole.isSub) {
+      if (!hideSessionTitle && (step.convTitle || stepRole.isSub)) {
         const cTitle = document.createElement('div');
-        cTitle.className = 'step-conv-sub gp-sensitive';
+        cTitle.className = `step-conv-sub gp-sensitive${repeatedSession ? ' is-repeat' : ''}`;
         const subText = stepRole.isSub
           ? (step.convTitle ? `${stepRole.label} · ${step.convTitle}` : stepRole.label)
           : step.convTitle;
         cTitle.textContent = subText;
         setTip(cTitle, subText);
         tdModel.appendChild(cTitle);
-      }
-      const inlineTime = document.createElement('div');
-      inlineTime.className = 'step-inline-time tabular';
-      inlineTime.textContent = `${isExpanded ? '▾' : '▸'} ${timeStr}`;
-      tdModel.appendChild(inlineTime);
-      if (anomSet.size) {
-        const narrowBadges = buildAnomRow();
-        if (narrowBadges) {
-          narrowBadges.classList.add('step-inline-time');
-          tdModel.appendChild(narrowBadges);
-        }
+      } else if (hideSessionTitle && stepRole.isSub) {
+        const cTitle = document.createElement('div');
+        cTitle.className = 'step-conv-sub';
+        cTitle.textContent = stepRole.label;
+        tdModel.appendChild(cTitle);
       }
 
-      // Tokens (+ inline cache/perf in narrow 320px mode)
       const ttftVal = Number(step.ttftSec || 0);
       const tpsVal = Number(step.decodeTps || 0);
       const stepInTok = Math.max(0, Number(step.inputTokens || 0));
@@ -3768,27 +3792,20 @@
       const stepPromptTok = stepInTok + stepCrTok;
       const stepHitPct = resolveStepCachePct(step);
       const stepSavedUsd = Number(step.cacheSavedUsd || 0);
+
       const tdTok = document.createElement('td');
       tdTok.className = 'col-num col-tok tabular';
       const tokMain = document.createElement('div');
       tokMain.className = 'gp-sensitive';
       tokMain.textContent = formatTokens(step.totalTokens || 0);
       tdTok.appendChild(tokMain);
-      const inlinePerf = document.createElement('div');
-      inlinePerf.className = `step-inline-perf${ttftVal >= 18 ? ' text-warn' : ''}`;
-      inlinePerf.textContent = [
-        stepPromptTok > 0 ? `缓存 ${formatPct1(stepHitPct)}%` : '',
-        ttftVal > 0 ? `${ttftVal.toFixed(1)}s` : '',
-        tpsVal > 0 ? `${tpsVal.toFixed(0)}t/s` : '',
-      ].filter(Boolean).join(' · ');
-      if (inlinePerf.textContent) tdTok.appendChild(inlinePerf);
 
-      // Cache Hit Rate (wide/medium)
+      // Cache column: NEUTRAL by default, ONLY highlight <50% in red!
       const tdCache = document.createElement('td');
       tdCache.className = 'col-num col-cache tabular';
       const c1 = document.createElement('div');
       c1.className = stepPromptTok > 0
-        ? (stepHitPct >= 75 ? 'cache-pill-good' : (stepPromptTok >= 10000 && stepHitPct < 50 ? 'cache-pill-warn' : ''))
+        ? (stepHitPct < 50 ? 'cache-pill-crit' : '')
         : 'step-sub-dim';
       c1.textContent = stepPromptTok > 0 ? `${formatPct1(stepHitPct)}%` : '—';
       const c2 = document.createElement('div');
@@ -3800,13 +3817,12 @@
         title: '单步缓存命中明细',
         badge: stepPromptTok > 0 ? `${formatPct1(stepHitPct)}%` : '无输入',
         rows: [
-          { color: '#14b8a6', label: '缓存读取', value: formatTokens(stepCrTok), sensitive: true },
-          { color: '#3b82f6', label: '新输入 Token', value: formatTokens(stepInTok), sensitive: true },
-          ...(stepSavedUsd > 0 ? [{ color: '#10b981', label: '单步省费', value: formatUsd(stepSavedUsd), sensitive: true }] : []),
+          { color: '#25272d', label: '缓存读取', value: formatTokens(stepCrTok), sensitive: true },
+          { color: '#7d8089', label: '新输入 Token', value: formatTokens(stepInTok), sensitive: true },
+          ...(stepSavedUsd > 0 ? [{ color: '#1d8048', label: '单步省费', value: formatUsd(stepSavedUsd), sensitive: true }] : []),
         ],
       });
 
-      // TTFT / TPS (wide/medium)
       const tdPerf = document.createElement('td');
       tdPerf.className = 'col-num col-perf tabular';
       const p1 = document.createElement('div');
@@ -3817,7 +3833,6 @@
       p2.textContent = tpsVal > 0 ? `${tpsVal.toFixed(0)} t/s` : '';
       tdPerf.append(p1, p2);
 
-      // Cost
       const tdCost = document.createElement('td');
       tdCost.className = 'col-num col-cost tabular gp-sensitive';
       tdCost.textContent = formatUsd(step.costUsd || 0);
@@ -3829,7 +3844,6 @@
       });
       tbody.appendChild(tr);
 
-      // Inline Step Diagnostic Drawer
       if (isExpanded) {
         const drawerTr = document.createElement('tr');
         drawerTr.className = 'step-drawer-row';
@@ -3838,6 +3852,56 @@
         drawerTd.appendChild(buildStepDiagnosticDrawer(step));
         drawerTr.appendChild(drawerTd);
         tbody.appendChild(drawerTr);
+      }
+    };
+
+    if (uiState.stepGroupBySession) {
+      const groups = new Map();
+      for (const step of shown) {
+        const gKey = step.rootConversationId || step.convId || step.conversationId || step.convTitle || 'unknown';
+        let g = groups.get(gKey);
+        if (!g) {
+          g = { key: gKey, title: step.convTitle || gKey.slice(0, 12), steps: [], totalTok: 0, totalCost: 0 };
+          groups.set(gKey, g);
+        }
+        g.steps.push(step);
+        g.totalTok += Number(step.totalTokens || 0);
+        g.totalCost += Number(step.costUsd || 0);
+      }
+      for (const g of groups.values()) {
+        const ribbon = hashSessionRibbonColor(g.key);
+        const hdrTr = document.createElement('tr');
+        hdrTr.className = 'step-group-header';
+        hdrTr.style.setProperty('--sess-ribbon', ribbon);
+        const hdrTd = document.createElement('td');
+        hdrTd.colSpan = 6;
+        const wrap = document.createElement('div');
+        wrap.className = 'step-group-header-inner tabular';
+        const titleEl = document.createElement('span');
+        titleEl.className = 'step-group-title gp-sensitive';
+        titleEl.textContent = g.title;
+        const metaEl = document.createElement('span');
+        metaEl.className = 'step-group-meta gp-sensitive';
+        metaEl.textContent = `${g.steps.length} 轮 · ${formatTokens(g.totalTok)} · ${formatUsd(g.totalCost)}`;
+        wrap.append(titleEl, metaEl);
+        hdrTd.appendChild(wrap);
+        hdrTr.appendChild(hdrTd);
+        tbody.appendChild(hdrTr);
+        for (const step of g.steps) {
+          appendStepRow(step, { hideSessionTitle: true, repeatedSession: false, ribbonColor: ribbon });
+        }
+      }
+    } else {
+      let prevSessKey = '';
+      for (const step of shown) {
+        const sKey = step.rootConversationId || step.convId || step.conversationId || step.convTitle || '';
+        const repeated = Boolean(sKey && sKey === prevSessKey);
+        prevSessKey = sKey;
+        appendStepRow(step, {
+          hideSessionTitle: false,
+          repeatedSession: repeated,
+          ribbonColor: hashSessionRibbonColor(sKey),
+        });
       }
     }
   }
@@ -4610,7 +4674,7 @@
       ? 'Windows'
       : (doc.platform === 'darwin' ? 'macOS' : (doc.platform || (hostPlatformState.isWindows ? 'Windows' : 'macOS')));
     const rows = [
-      ['版本', `v${doc.version || '3.5.0'} (${platformName})`],
+      ['版本', `v${doc.version || '3.6.0'} (${platformName})`],
       ['价格表版本', doc.pricingVersion || '--'],
       ['SQLite 只读状态', `正常 ${sq.openedNormal ?? 0} · 回退 ${sq.openedImmutableFallback ?? 0} · 失败 ${sq.failedDbs ?? 0}`],
       ['额度锚点状态', doc.quotaStale ? '已过期 (>12h)' : '正常'],
@@ -4990,7 +5054,7 @@
     const kpi = data?.kpi || {};
     const roi = data?.cacheRoi || {};
     const lines = [
-      `# GemiPulse v3.5.0 用量简报 (${data?.dateRange?.start || formatLocalYmd()} ~ ${data?.dateRange?.end || formatLocalYmd()})`,
+      `# GemiPulse v3.6.0 用量简报 (${data?.dateRange?.start || formatLocalYmd()} ~ ${data?.dateRange?.end || formatLocalYmd()})`,
       '',
       `- **总 Token**: ${formatTokens(kpi.totalTokens || 0)}`,
       `- **参考费用**: ${formatUsd(kpi.estimatedCostUsd || 0)}`,
@@ -5202,15 +5266,126 @@
     })();
   }
 
+  const BG_ANALYTICS_THROTTLE_MS = 30_000;
+  const BG_LIVE_THROTTLE_MS = 2_500;
+  const BG_UNFOCUSED_LIVE_THROTTLE_MS = 15_000;
+  const BG_UNFOCUSED_ANALYTICS_THROTTLE_MS = 60_000;
+  let lastBgFetchAtMs = 0;
+  let lastUserInteractAtMs = Date.now();
+  let isShellIntersecting = true;
+  let sidecarPollTimer = null;
+
+  function isPanelVisiblyMounted() {
+    if (document.hidden || document.visibilityState === 'hidden') return false;
+    if (!isShellIntersecting) return false;
+    if (window.innerWidth < 40 || window.innerHeight < 40) return false;
+    const host = els.modalShell || document.body;
+    if (host) {
+      const r = host.getBoundingClientRect();
+      if (r.width < 40 || r.height < 40) return false;
+    }
+    return true;
+  }
+
+  function isCurrentRangeIncludingToday() {
+    const todayStr = formatLocalYmd();
+    if (uiState.day && uiState.day < todayStr) return false;
+    if (uiState.range === 'custom' && uiState.to && uiState.to < todayStr) return false;
+    const drEnd = lastData?.dateRange?.end;
+    if (drEnd && drEnd < todayStr) return false;
+    return true;
+  }
+
+  function requestSilentRefresh() {
+    if (!isPanelVisiblyMounted() || uiState.activeTab === 'settings') return;
+    const el = document.activeElement;
+    if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT')) return;
+    const isHeavyTab = !uiState.sessionDrillId && (uiState.activeTab === 'analytics' || uiState.activeTab === 'steps');
+    if (isHeavyTab && !isCurrentRangeIncludingToday()) {
+      // Historical range excluding today never needs silent background reloads
+      return;
+    }
+    const now = Date.now();
+    const isActivelyFocused = Boolean(document.hasFocus?.() && now - lastUserInteractAtMs < 60_000);
+    const minInterval = isHeavyTab
+      ? (isActivelyFocused ? BG_ANALYTICS_THROTTLE_MS : BG_UNFOCUSED_ANALYTICS_THROTTLE_MS)
+      : (isActivelyFocused ? BG_LIVE_THROTTLE_MS : BG_UNFOCUSED_LIVE_THROTTLE_MS);
+    if (now - lastBgFetchAtMs < minInterval) return;
+    lastBgFetchAtMs = now;
+    loadAnalytics({ preserveScroll: true, silent: true });
+  }
+
+  function stopSidecarPollTimer() {
+    if (sidecarPollTimer) {
+      clearInterval(sidecarPollTimer);
+      sidecarPollTimer = null;
+    }
+  }
+
+  function ensureSidecarPollTimer() {
+    if (!isSidecarHost) return;
+    if (!isPanelVisiblyMounted()) {
+      stopSidecarPollTimer();
+      return;
+    }
+    if (!sidecarPollTimer) {
+      sidecarPollTimer = setInterval(() => {
+        if (!isPanelVisiblyMounted()) {
+          stopSidecarPollTimer();
+          return;
+        }
+        requestSilentRefresh();
+      }, 5000);
+    }
+  }
+
+  function wakeSidecarPanelIfVisible() {
+    lastUserInteractAtMs = Date.now();
+    if (isPanelVisiblyMounted()) {
+      ensureSidecarPollTimer();
+      const now = Date.now();
+      if (now - lastBgFetchAtMs >= 5000) {
+        lastBgFetchAtMs = now;
+        loadAnalytics({ preserveScroll: true, silent: true });
+      }
+    } else {
+      stopSidecarPollTimer();
+    }
+  }
+
   function connectEvents() {
+    const touchInteract = () => { lastUserInteractAtMs = Date.now(); };
+    window.addEventListener('pointerdown', touchInteract, { passive: true });
+    window.addEventListener('keydown', touchInteract, { passive: true });
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) stopSidecarPollTimer();
+      else wakeSidecarPanelIfVisible();
+    });
+    window.addEventListener('focus', wakeSidecarPanelIfVisible);
+    window.addEventListener('resize', () => {
+      if (!isPanelVisiblyMounted()) stopSidecarPollTimer();
+      else ensureSidecarPollTimer();
+    }, { passive: true });
+    if (typeof IntersectionObserver === 'function' && (els.modalShell || document.body)) {
+      try {
+        const io = new IntersectionObserver((entries) => {
+          const ent = entries[entries.length - 1];
+          const nextVis = Boolean(ent && ent.isIntersecting && ent.intersectionRect.width >= 40 && ent.intersectionRect.height >= 40);
+          const wasVis = isShellIntersecting;
+          isShellIntersecting = nextVis;
+          if (!nextVis) {
+            stopSidecarPollTimer();
+          } else if (!wasVis) {
+            wakeSidecarPanelIfVisible();
+          }
+        }, { threshold: 0.01 });
+        io.observe(els.modalShell || document.body);
+      } catch {}
+    }
+
     if (isSidecarHost) {
       startSidecarFocusListener();
-      setInterval(() => {
-        if (document.hidden || uiState.activeTab === 'settings') return;
-        const el = document.activeElement;
-        if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT')) return;
-        loadAnalytics({ preserveScroll: true, silent: true });
-      }, 5000);
+      ensureSidecarPollTimer();
       return;
     }
     let source = null;
@@ -5220,7 +5395,7 @@
       source = new EventSource('/api/events');
       source.addEventListener('state', () => {
         clearTimeout(sseDebounce);
-        sseDebounce = setTimeout(() => loadAnalytics({ preserveScroll: true, silent: true }), 260);
+        sseDebounce = setTimeout(() => requestSilentRefresh(), 260);
       });
       source.addEventListener('pet-settings', () => syncSettingsFromServer());
       source.onerror = () => {
@@ -5358,6 +5533,28 @@
     }
   }
 
+  if (els.liveContextCard && els.liveContextCard.tagName === 'DETAILS') {
+    els.liveContextCard.addEventListener('toggle', () => {
+      els.liveContextCard.dataset.userToggled = '1';
+    });
+  }
+
+  const longTermDrawer = document.getElementById('longTermTrendsDrawer');
+  if (longTermDrawer) {
+    longTermDrawer.addEventListener('toggle', () => {
+      if (longTermDrawer.open && lastData) {
+        requestAnimationFrame(() => {
+          renderMonthlyStackedCard(lastData, true);
+          const ins = lastData?.insights || {};
+          window.AgyCharts?.renderHeatmap8w?.(els.heatmap8wChart, ins.heatmap8w || [], uiState.day, (dayStr) => {
+            uiState.day = uiState.day === dayStr ? '' : dayStr;
+            loadAnalytics({ preserveScroll: true });
+          });
+        });
+      }
+    });
+  }
+
   if (els.monthlyMetricSeg) {
     for (const btn of els.monthlyMetricSeg.querySelectorAll('button')) {
       btn.addEventListener('click', () => {
@@ -5440,7 +5637,11 @@
     for (const btn of els.sessionSortSeg.querySelectorAll('button')) {
       btn.addEventListener('click', () => {
         uiState.sessionSort = btn.dataset.ssort || 'recent';
-        if (lastData) renderWorkspaceSessionsWall(lastData);
+        if (lastData?.insights?.sessionCardsTruncated) {
+          loadAnalytics({ preserveScroll: true });
+        } else if (lastData) {
+          renderWorkspaceSessionsWall(lastData);
+        }
       });
     }
   }
@@ -5477,6 +5678,11 @@
     loadAnalytics({ preserveScroll: true });
   });
 
+  els.stepGroupBySessionBtn?.addEventListener('click', () => {
+    uiState.stepGroupBySession = !uiState.stepGroupBySession;
+    if (lastData) renderStepsTable(lastData);
+  });
+
   if (els.stepAnomalyChips) {
     const anomalyChipTips = {
       '': '显示当前筛选范围内的全部调用轮次',
@@ -5504,7 +5710,11 @@
       btn.addEventListener('click', () => {
         uiState.loessMetric = btn.dataset.lmetric || 'ttftVsContext';
         for (const b of els.loessMetricSeg.querySelectorAll('button')) b.classList.toggle('active', b === btn);
-        if (lastData) renderLoessView(lastData);
+        if (lastData?.loess?.metrics?.[uiState.loessMetric]) {
+          renderLoessView(lastData);
+        } else {
+          loadAnalytics({ preserveScroll: true });
+        }
       });
     }
   }

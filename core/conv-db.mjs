@@ -33,6 +33,7 @@ const MAX_CACHE_SIZE = 4096;
 const convDbCache = new Map();
 const diskHydratedConvDb = new Map();
 const dbStatusByPath = new Map();
+const lastImmutableSigByPath = new Map();
 let lastDbError = null;
 let lastCacheDate = getLocalYmd();
 let convDbRevision = 1;
@@ -88,6 +89,7 @@ export function clearConvDbCache() {
   convDbCache.clear();
   diskHydratedConvDb.clear();
   dbStatusByPath.clear();
+  lastImmutableSigByPath.clear();
   lastDbError = null;
   lastCacheDate = getLocalYmd();
   convDbRevision += 1;
@@ -957,9 +959,17 @@ function readConvDbEntry(dbPath, todayOverride = null) {
   };
 
   if (!(openMode === "immutable" && walSize > 0)) {
+    lastImmutableSigByPath.delete(dbPath);
     setLruCache(dbPath, { sig, cachedDate: today, openMode, walSize, data: entry });
+    convDbRevision += 1;
+  } else {
+    const lastCall = entry.calls.length > 0 ? entry.calls[entry.calls.length - 1] : null;
+    const immContentSig = `${entry.calls.length}:${lastCall?.createdAtMs || 0}:${lastCall?.totalTokens || 0}`;
+    if (lastImmutableSigByPath.get(dbPath) !== immContentSig) {
+      lastImmutableSigByPath.set(dbPath, immContentSig);
+      convDbRevision += 1;
+    }
   }
-  convDbRevision += 1;
   return entry;
 }
 

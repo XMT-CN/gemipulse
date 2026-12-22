@@ -21,3 +21,5 @@
 - **展示参考价与 `quota_v3` 权重解耦**：展示费用走 `loadDisplayPricingTable()`（`DEFAULT < models.dev(+派生别名同步) < pricing.json`），而额度校准继续走 `loadPricingTable()`（`models.dev < DEFAULT < pricing.json`），避免官方 API 调价破坏 WLS 校准基线（2026-12-19 已落地）。
 - **MCP 面板静态打包遗漏**：修改 `ui/insights-charts.js`、`ui/modal-app.js` 或 `ui/styles.css` 后，若未跑 `npm run build:plugin`，左侧离线 MCP 面板仍会渲染旧版 bundle。
 - **零外部破坏性写操作**：Brain 诊断严格只读，绝不在诊断链路中提供静默清理/删除按钮。
+- **Quiet Precision 信息密度（2026-12-21）**：Token/耗时甜甜圈已替换为 6px 细堆叠条；工作区会话卡片墙改为紧凑单行表（默认 Top 8 + 展开，高水位 `≥75%` 标 `/compact`）；近 12 月堆叠图与 8 周热力图默认折叠在 `#longTermTrendsDrawer` 抽屉内（展开时触发重绘）。
+- **2026-12-22 品味评审与性能重构**：`GET /api/analytics` 默认 `tabScope=analytics` 不再下发 430KB `stepDetails` 与 150KB `loess`（负载降至 ~256KB），并增加按范围增量持久缓存；首屏保持左 5 列 KPI（含「本月订阅回本」Hero）+ 右 7 列 Token 分时消耗柱形图；「长期趋势与热力图」（近 12 月模型分布 + 8 周活跃热力图）紧贴 Token 柱形图下方，其下为「模型/项目/会话 + 技能/工具/命令」双栏（全墨色条+池色圆点，无嵌套滚动条）；`styles.css` 收敛时须保留 `.heatmap-*`、`.monthly-legend-item i` 与 `.em-hm-*` 样式（已设单测守卫防塌陷）。

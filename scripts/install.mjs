@@ -403,7 +403,7 @@ async function main() {
 
     const installedMeta = JSON.parse(fs.readFileSync(path.join(pluginDir, "plugin.json"), "utf8"));
     console.log("");
-    console.log(`GemiPulse v${installedMeta.version || "3.5.0"} installed successfully!`);
+    console.log(`GemiPulse v${installedMeta.version || "3.6.0"} installed successfully!`);
     console.log(`  Platform     : ${process.platform} (${process.arch})`);
     console.log(`  Node runtime : ${process.execPath} (v${process.versions.node})`);
     console.log(`  Plugin dir   : ${pluginDir}`);

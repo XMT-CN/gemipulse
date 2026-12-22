@@ -17,3 +17,4 @@
 1. **单测全绿 + 变异自检**：必跑 `npm test`（核验退出码 0 且用例数未缩水）；核心算法/状态机改动需临时注入 3–5 个假 Bug 验真无空真假绿灯后再还原。
 2. **双入口一致性**：安装态变更须执行 `bash scripts/install.sh`（或按需 `npm run build:plugin` / `bash macos/build-helper.sh`）热装到 `~/.gemini/config/plugins/gemipulse/`，确认 **Sidecar 看板、离线 MCP 面板、桌面悬浮星灵** 三处关键数字一致。
 3. **真实副作用回读**：配置/校准/导出变更必须回读落盘文件（`~/.gemini/config/gemipulse/` 或导出的 `.xlsx`/`.csv`/`.md`），不轻信内存态返回值。
+4. **实机真实点击与悬停视觉验收（`npm run verify:ui`）**：任何 UI/样式/图表/交互改动完成后，必跑 `npm run verify:ui`（热装后可加 `--installed` 直测安装态 `~/.gemini/config/plugins/gemipulse`），真实点击 4 个 Tab 及全部子 Tab/筛选器/抽屉/下钻/菜单、真实鼠标悬停核验 `#globalTooltip.is-visible`（含额度监控周套餐总额度、拼车份额、热力图、趋势图等）、核验 420px 窄栏与 1280px 宽屏浅/深色 `0` 报错，并由主模型 `read_file` 亲验关键截图后再宣布通过。

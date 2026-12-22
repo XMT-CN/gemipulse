@@ -24,22 +24,42 @@
     ['bottom', '仅底部巡逻'],
     ['notch', '刘海屏栖息'],
   ];
-  const TOGGLE_ITEMS = [
-    ['desktopPetEnabled', '桌面悬浮星灵'],
-    ['showSpeechBubble', '气泡提示'],
-    ['showPill', '状态胶囊'],
-    ['compactPill', '紧凑胶囊'],
-    ['pillAutoTightest', '⚡ 胶囊自动最紧'],
-    ['roamEnabled', '桌面漫步'],
-    ['edgePeekEnabled', '空闲自动躲边框探头'],
-    ['restReminderEnabled', '久坐护眼智能顺延 (45m)'],
-    ['alwaysOnTop', '窗口置顶'],
-    ['completionChimeEnabled', '🔔 后台完成轻星铃'],
-    ['clipboardGuardEnabled', '🛡️ 剪贴板密钥脱敏守卫'],
-    ['ghostModeEnabled', '👻 幽灵穿透锁'],
-    ['circadianGlowEnabled', '昼夜护眼光晕'],
-    ['weatherSyncEnabled', '天气小伞同步 (2h · 请求 wttr.in)'],
+  const TOGGLE_GROUPS = [
+    {
+      title: '浮窗与胶囊显示',
+      dependsOnDesktopPet: true,
+      items: [
+        ['showSpeechBubble', '气泡提示'],
+        ['showPill', '状态胶囊'],
+        ['compactPill', '紧凑胶囊'],
+        ['pillAutoTightest', '胶囊自动显示最紧池'],
+        ['alwaysOnTop', '窗口置顶'],
+        ['ghostModeEnabled', '幽灵穿透锁'],
+        ['circadianGlowEnabled', '昼夜护眼光晕'],
+      ],
+    },
+    {
+      title: '漫步与环境交互',
+      dependsOnDesktopPet: true,
+      items: [
+        ['roamEnabled', '桌面漫步'],
+        ['edgePeekEnabled', '空闲自动躲边框探头'],
+        ['weatherSyncEnabled', '天气小伞同步 (2h · wttr.in)'],
+      ],
+    },
+    {
+      title: '提醒与安全守护',
+      dependsOnDesktopPet: false,
+      items: [
+        ['restReminderEnabled', '久坐护眼智能顺延 (45m)'],
+        ['completionChimeEnabled', '后台完成提示音'],
+        ['clipboardGuardEnabled', '剪贴板密钥脱敏守卫'],
+      ],
+    },
   ];
+  const DEPENDENT_PET_KEYS = new Set(
+    TOGGLE_GROUPS.filter((g) => g.dependsOnDesktopPet).flatMap((g) => g.items.map(([k]) => k))
+  );
   const DEFAULT_TRUE_TOGGLES = new Set([
     'desktopPetEnabled',
     'showSpeechBubble',
@@ -50,9 +70,9 @@
     'circadianGlowEnabled',
   ]);
   const THEME_OPTIONS = [
-    ['light', '☀ 浅色'],
-    ['dark', '☾ 深色'],
-    ['system', '◐ 系统'],
+    ['light', '浅色'],
+    ['dark', '深色'],
+    ['system', '系统'],
   ];
   const FALLBACK_PETS = [
     {
@@ -148,13 +168,13 @@
     return window.fetch(url, opts);
   }
 
-  function makeFallbackSvg(accent = '#6366f1') {
+  function makeFallbackSvg(accent = '#3a3d44') {
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     svg.setAttribute('viewBox', '0 0 64 64');
     svg.setAttribute('class', 'skin-svg-fallback');
     const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
     path.setAttribute('d', 'M32 8 C35 23 41 29 56 32 C41 35 35 41 32 56 C29 41 23 35 8 32 C23 29 29 23 32 8 Z');
-    path.setAttribute('fill', accent || '#6366f1');
+    path.setAttribute('fill', accent || '#3a3d44');
     svg.appendChild(path);
     return svg;
   }
@@ -361,17 +381,30 @@
       }
     }
 
-    // 6. Toggle checkboxes
+    // 6. Toggle checkboxes & master-switch dependency dimming
+    const desktopOn = s.desktopPetEnabled !== false;
     for (const [key, chk] of Object.entries(controlsRefs.toggleMap || {})) {
-      if (focused === chk) continue;
-      chk.checked = DEFAULT_TRUE_TOGGLES.has(key) ? s[key] !== false : Boolean(s[key]);
+      if (focused !== chk) {
+        chk.checked = DEFAULT_TRUE_TOGGLES.has(key) ? s[key] !== false : Boolean(s[key]);
+      }
+      if (DEPENDENT_PET_KEYS.has(key)) {
+        chk.disabled = state.mcpSandbox || !desktopOn;
+        chk.closest('.studio-toggle-chip')?.classList.toggle('is-disabled', !desktopOn);
+      } else {
+        chk.disabled = state.mcpSandbox;
+      }
     }
+    for (const grpEl of controlsRefs.dependentGroups || []) {
+      grpEl.classList.toggle('is-disabled-group', !desktopOn);
+    }
+    if (controlsRefs.scaleSlider) controlsRefs.scaleSlider.disabled = state.mcpSandbox || !desktopOn;
+    if (controlsRefs.opSlider) controlsRefs.opSlider.disabled = state.mcpSandbox || !desktopOn;
 
     // 6b. Roam scope segmented switcher
     const curRoamScope = ['fullscreen', 'bottom', 'notch'].includes(s.roamScope) ? s.roamScope : 'fullscreen';
     for (const btn of rootEl.querySelectorAll('.roam-scope-btn')) {
       btn.classList.toggle('active', btn.dataset.roamScope === curRoamScope);
-      btn.disabled = state.mcpSandbox;
+      btn.disabled = state.mcpSandbox || !desktopOn;
     }
 
     // 6c. Focus timer segmented switcher
@@ -568,45 +601,92 @@
     alertSliderRow.append(alertSliderLbl, alertSlider);
     alertBox.append(alertHead, alertSliderRow);
 
-    // Behavior toggles
+    // Master Switch: Desktop Floating Pet
     const isWindowsHost = /win/i.test(String(navigator.userAgentData?.platform || navigator.platform || navigator.userAgent || ''));
-    const toggles = h('div', 'studio-toggles');
+    const desktopOn = state.settings.desktopPetEnabled !== false;
     const toggleMap = {};
-    for (const [key, label] of TOGGLE_ITEMS) {
-      const wrap = h('label', 'studio-toggle-chip');
-      const isChecked = DEFAULT_TRUE_TOGGLES.has(key)
-        ? state.settings[key] !== false
-        : Boolean(state.settings[key]);
-      const chk = Object.assign(h('input'), {
-        type: 'checkbox',
-        checked: isChecked,
-        disabled: state.mcpSandbox,
-      });
-      chk.addEventListener('change', () => {
-        queueSaveSettings({ [key]: chk.checked }, true);
-      });
-      toggleMap[key] = chk;
-      const displayLabel = key === 'desktopPetEnabled' && isWindowsHost
-        ? `${label} (Win11 独立浮窗即将上线)`
-        : label;
-      wrap.append(chk, h('span', '', displayLabel));
-      toggles.appendChild(wrap);
+    const dependentGroups = [];
+
+    const masterRow = h('label', 'studio-master-switch');
+    const masterLeft = h('div', 'studio-master-text');
+    masterLeft.append(
+      h('span', 'studio-master-title', isWindowsHost ? '桌面悬浮星灵 (Win11 独立浮窗即将上线)' : '桌面悬浮星灵'),
+      h('span', 'studio-master-sub', desktopOn ? '已开启 · 以下浮窗与漫步项实时生效' : '已关闭 · 依赖桌面浮窗的子项已自动置灰')
+    );
+    const masterChk = Object.assign(h('input'), {
+      type: 'checkbox',
+      checked: desktopOn,
+      disabled: state.mcpSandbox,
+    });
+    toggleMap.desktopPetEnabled = masterChk;
+    masterChk.addEventListener('change', () => {
+      const nextOn = masterChk.checked;
+      state.settings.desktopPetEnabled = nextOn;
+      const subEl = masterLeft.querySelector('.studio-master-sub');
+      if (subEl) {
+        subEl.textContent = nextOn ? '已开启 · 以下浮窗与漫步项实时生效' : '已关闭 · 依赖桌面浮窗的子项已自动置灰';
+      }
+      patchControlsInPlace();
+      queueSaveSettings({ desktopPetEnabled: nextOn }, true);
+    });
+    masterRow.append(masterChk, masterLeft);
+
+    // Grouped Behavior toggles
+    const groupsWrap = h('div', 'studio-toggle-groups');
+    for (const grp of TOGGLE_GROUPS) {
+      const grpBox = h('div', `studio-toggle-group${grp.dependsOnDesktopPet && !desktopOn ? ' is-disabled-group' : ''}`);
+      if (grp.dependsOnDesktopPet) dependentGroups.push(grpBox);
+      const grpHead = h('div', 'studio-group-head');
+      grpHead.appendChild(h('span', 'studio-group-title', grp.title));
+      if (grp.dependsOnDesktopPet) {
+        grpHead.appendChild(h('span', 'studio-group-note', '需开启桌面悬浮星灵'));
+      }
+      const grpGrid = h('div', 'studio-toggles');
+      for (const [key, label] of grp.items) {
+        const isDep = grp.dependsOnDesktopPet;
+        const wrap = h('label', `studio-toggle-chip${isDep && !desktopOn ? ' is-disabled' : ''}`);
+        const isChecked = DEFAULT_TRUE_TOGGLES.has(key)
+          ? state.settings[key] !== false
+          : Boolean(state.settings[key]);
+        const chk = Object.assign(h('input'), {
+          type: 'checkbox',
+          checked: isChecked,
+          disabled: state.mcpSandbox || (isDep && !desktopOn),
+        });
+        chk.addEventListener('change', () => {
+          queueSaveSettings({ [key]: chk.checked }, true);
+        });
+        toggleMap[key] = chk;
+        wrap.append(chk, h('span', '', label));
+        grpGrid.appendChild(wrap);
+      }
+      grpBox.append(grpHead, grpGrid);
+      groupsWrap.appendChild(grpBox);
     }
+
+    // Scale & Opacity dependent wrapper
+    slider.disabled = state.mcpSandbox || !desktopOn;
+    opSlider.disabled = state.mcpSandbox || !desktopOn;
+    const slidersGroup = h('div', `studio-sliders-group${!desktopOn ? ' is-disabled-group' : ''}`);
+    slidersGroup.append(scaleBox, opBox);
+    dependentGroups.push(slidersGroup);
 
     // Roam / perch scope segmented control (F09: fullscreen / bottom / notch)
     const currentRoamScope = ['fullscreen', 'bottom', 'notch'].includes(state.settings.roamScope)
       ? state.settings.roamScope
       : 'fullscreen';
-    const roamScopeRow = h('div', 'studio-theme-row');
+    const roamScopeRow = h('div', `studio-theme-row${!desktopOn ? ' is-disabled-group' : ''}`);
+    dependentGroups.push(roamScopeRow);
     roamScopeRow.appendChild(h('span', 'studio-field-lbl', '停靠 / 漫步范围'));
     const roamScopeSeg = h('div', 'theme-switcher');
     for (const [scope, label] of ROAM_SCOPE_OPTIONS) {
       const btn = Object.assign(
         h('button', `theme-switch-btn roam-scope-btn${currentRoamScope === scope ? ' active' : ''}`, label),
-        { type: 'button', disabled: state.mcpSandbox }
+        { type: 'button', disabled: state.mcpSandbox || !desktopOn }
       );
       btn.dataset.roamScope = scope;
       btn.addEventListener('click', () => {
+        if (state.settings.desktopPetEnabled === false) return;
         state.settings.roamScope = scope;
         for (const sibling of roamScopeSeg.querySelectorAll('.roam-scope-btn')) {
           sibling.classList.toggle('active', sibling.dataset.roamScope === scope);
@@ -617,9 +697,9 @@
     }
     roamScopeRow.appendChild(roamScopeSeg);
 
-    // F12: Quick focus timer controls (25m / 45m / Cancel)
+    // F12: Quick focus timer controls (25m / 45m / Cancel) — zero emoji
     const focusRow = h('div', 'studio-theme-row studio-focus-row');
-    focusRow.appendChild(h('span', 'studio-field-lbl', '🍅 心流专注计时'));
+    focusRow.appendChild(h('span', 'studio-field-lbl', '心流专注计时'));
     const focusSeg = h('div', 'theme-switcher');
     const nowMs = Date.now();
     const activeFocusMin = Number(state.settings.focusEndAtMs || 0) > nowMs ? Number(state.settings.focusMinutes || 0) : 0;
@@ -671,11 +751,12 @@
       alertValPill,
       alertSlider,
       toggleMap,
+      dependentGroups,
       phraseLbl,
       phraseTa: ta,
     };
 
-    body.append(themeRow, scaleBox, opBox, alertBox, toggles, roamScopeRow, focusRow, phraseBox);
+    body.append(themeRow, masterRow, slidersGroup, groupsWrap, roamScopeRow, alertBox, focusRow, phraseBox);
     card.append(head, body);
     return card;
   }
@@ -694,9 +775,8 @@
     const details = h('details', 'dsh-card studio-ach-card');
     details.open = true;
     const summary = h('summary', 'dsh-card-head studio-ach-summary');
-    const titleWrap = h('span', 'dsh-card-title', '🎖️ 算力结晶与成就挂件馆');
-    const subTxt = ach ? `Lv.${ach.level} · ${ach.rankTitle} (${ach.xp} XP)` : '只读历史算力派生 · 零衰减';
-    summary.append(titleWrap, h('span', 'dsh-card-sub tabular', subTxt));
+    const titleWrap = h('span', 'dsh-card-title', '算力结晶与成就挂件馆');
+    summary.append(titleWrap, h('span', 'dsh-card-sub', '只读历史算力派生 · 零衰减'));
     details.appendChild(summary);
 
     const body = h('div', 'studio-ach-body');
@@ -706,12 +786,12 @@
       return details;
     }
 
-    // XP progress bar
+    // XP progress bar (single source of truth — no duplicate Lv/XP in card header)
     const xpRow = h('div', 'studio-xp-wrap');
     const xpMeta = h('div', 'studio-xp-meta tabular');
     xpMeta.append(
       h('span', 'studio-xp-rank', `Lv.${ach.level} ${ach.rankTitle}`),
-      h('span', 'studio-xp-num', `${ach.xp} / ${ach.nextLevelXp} XP (${ach.progressPct}%)`)
+      h('span', 'studio-xp-num', `${Number(ach.xp || 0).toLocaleString('en-US')} / ${Number(ach.nextLevelXp || 0).toLocaleString('en-US')} XP (${ach.progressPct}%)`)
     );
     const barTrack = h('div', 'studio-xp-track');
     const barFill = h('div', 'studio-xp-fill');
@@ -732,7 +812,7 @@
       );
       setInstantTip(chip, prop.unlocked ? `${prop.name} · 点击${isWorn ? '摘下' : '佩戴到桌面星灵'}` : prop.description);
       chip.append(
-        h('span', 'studio-prop-icon', prop.icon),
+        h('span', 'studio-prop-dot'),
         h('span', 'studio-prop-name', prop.name),
         h('span', 'studio-prop-state', !prop.unlocked ? '未解锁' : (isWorn ? '已佩戴' : '佩戴'))
       );
@@ -754,13 +834,12 @@
     }
     body.append(propHead, propGrid);
 
-    // Compact badges showcase
+    // Compact badges showcase (clean monochrome without emoji noise)
     const badgeGrid = h('div', 'studio-badges-grid');
     for (const b of (ach.badges || [])) {
       const card = h('div', `studio-badge-item${b.unlocked ? ' is-unlocked' : ' is-locked'}`);
       setInstantTip(card, `${b.name} · ${b.detail}`);
       card.append(
-        h('span', 'studio-badge-icon', b.icon),
         h('span', 'studio-badge-name', b.name),
         h('span', 'studio-badge-detail tabular', b.detail)
       );

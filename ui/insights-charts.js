@@ -4,21 +4,21 @@
   const SVG_NS = 'http://www.w3.org/2000/svg';
 
   const DEFAULT_COLORS = [
-    '#3b82f6',
-    '#10b981',
-    '#8b5cf6',
-    '#f59e0b',
-    '#ec4899',
-    '#14b8a6',
+    '#3d7be0',
+    '#d4912a',
+    '#525763',
+    '#7d8089',
+    '#9b9fa7',
+    '#c5c7cd',
     '#64748b',
   ];
 
   const CONTEXT_SLOTS = [
-    { key: 'system', label: '系统提示词', color: '#6366f1' },
-    { key: 'injected', label: '注入上下文', color: '#a855f7' },
-    { key: 'tools', label: '工具与结果', color: '#f59e0b' },
-    { key: 'model', label: '模型回复', color: '#3b82f6' },
-    { key: 'user', label: '用户输入', color: '#10b981' },
+    { key: 'system', label: '系统提示词', color: '#25272d' },
+    { key: 'injected', label: '注入上下文', color: '#555964' },
+    { key: 'tools', label: '工具与结果', color: '#7d8089' },
+    { key: 'model', label: '模型回复', color: '#a5a8b0' },
+    { key: 'user', label: '用户输入', color: '#cfd1d6' },
   ];
 
   function svgEl(tag, attrs = {}) {
@@ -423,7 +423,7 @@
       if (zhSepIdx > 0 && zhSepIdx <= 14) {
         return { color: null, label: line.slice(0, zhSepIdx).trim(), value: line.slice(zhSepIdx + 1).trim() };
       }
-      return { color: '#6366f1', label: line, value: '' };
+      return { color: '#64748b', label: line, value: '' };
     });
     return {
       title: lines[0],
@@ -744,7 +744,7 @@
 
     const W = 100;
     const H = 26;
-    const color = opts.color || '#6366f1';
+    const color = opts.color || '#3d7be0';
     const raw = (Array.isArray(values) ? values : [])
       .map((v) => (typeof v === 'object' && v !== null ? Number(v.value ?? v.y ?? 0) : Number(v)))
       .filter((n) => Number.isFinite(n));
@@ -906,7 +906,7 @@
       totalSeg.className = 'ctx-fixed-seg ctx-slot-total';
       totalSeg.dataset.slot = 'total';
       totalSeg.style.setProperty('--seg-w', '0%');
-      totalSeg.style.setProperty('--seg-color', '#6366f1');
+      totalSeg.style.setProperty('--seg-color', 'var(--fill, #25272d)');
       track.appendChild(totalSeg);
 
       fallbackNote = document.createElement('div');
@@ -975,7 +975,7 @@
         title: '上下文总占用',
         badge: `${totalW.toFixed(1)}% 窗口`,
         rows: [
-          { color: '#6366f1', label: '已用 Token', value: formatTokensCompact(used), sensitive: true },
+          { color: '#25272d', label: '已用 Token', value: formatTokensCompact(used), sensitive: true },
           { color: '#475569', label: '窗口上限', value: formatTokensCompact(limit) },
         ],
       } : null);
@@ -1150,10 +1150,10 @@
         const h = Math.max(3, (val / maxVal) * plotH);
         const y = padT + plotH - h;
         const fill = isSelected
-          ? '#f59e0b'
+          ? 'var(--gem, #3d7be0)'
           : idx === peakIdx
-            ? (isCache ? '#2dd4bf' : (isCost ? '#f59e0b' : '#60a5fa'))
-            : (isCache ? '#14b8a6' : (isCost ? '#10b981' : '#3b82f6'));
+            ? 'var(--fill, #25272d)'
+            : 'var(--bar-muted, #dcdde1)';
         g.appendChild(
           svgEl('rect', {
             x: (cx - barW / 2).toFixed(1),
@@ -1671,7 +1671,7 @@
 
     const streakBadge = document.createElement('span');
     streakBadge.className = 'em-streak-badge tabular';
-    streakBadge.textContent = `🔥 ${streak}天连续`;
+    streakBadge.textContent = `${streak} 天连续`;
 
     const activeBadge = document.createElement('span');
     activeBadge.className = 'em-meta-pill tabular';
@@ -1941,8 +1941,19 @@
       .map(([k]) => k);
 
     const colorMap = new Map();
-    orderedKeys.forEach((k, i) => {
-      colorMap.set(k, k === 'other' ? '#64748b' : DEFAULT_COLORS[i % (DEFAULT_COLORS.length - 1)]);
+    const isClaudeKey = (k) => /claude|opus|sonnet|haiku|gpt|o1|o3|o4/i.test(String(k || ''));
+    const gemShades = ['#3d7be0', '#6096ea', '#8ab3f0', '#b1ccf6'];
+    const claShades = ['#d4912a', '#e0ab58', '#ecc487'];
+    let gIdx = 0;
+    let cIdx = 0;
+    orderedKeys.forEach((k) => {
+      if (k === 'other') {
+        colorMap.set(k, '#9b9fa7');
+      } else if (isClaudeKey(k)) {
+        colorMap.set(k, claShades[cIdx++ % claShades.length]);
+      } else {
+        colorMap.set(k, gemShades[gIdx++ % gemShades.length]);
+      }
     });
 
     const maxMonth = Math.max(
@@ -3000,7 +3011,6 @@
     clearEl(el);
     if (!el) return;
 
-    const colors = opts.colorList || DEFAULT_COLORS;
     const query = (opts.searchQuery || '').trim().toLowerCase();
     const sortBy = opts.sortBy === 'recent' ? 'recent' : 'count';
 
@@ -3023,11 +3033,12 @@
     }
 
     const maxCount = Math.max(1, ...list.map((it) => Number(it.count || 0)));
-
     const totalCount = Math.max(1, list.reduce((acc, it) => acc + Number(it.count || 0), 0));
+    const defaultCap = Number.isFinite(opts.limit) ? opts.limit : 8;
+    const isExpanded = Boolean(el.dataset.rankExpanded === '1') || Boolean(query);
+    const shown = isExpanded ? list : list.slice(0, defaultCap);
 
-    list.forEach((item, idx) => {
-      const color = colors[idx % colors.length];
+    shown.forEach((item) => {
       const row = document.createElement('button');
       row.type = 'button';
       row.className = 'rank-item';
@@ -3040,13 +3051,10 @@
 
       const left = document.createElement('div');
       left.className = 'rank-item-left';
-      const dot = document.createElement('span');
-      dot.className = 'rank-dot';
-      dot.style.background = color;
       const name = document.createElement('span');
       name.className = 'rank-name';
       name.textContent = item.name;
-      left.append(dot, name);
+      left.append(name);
 
       const right = document.createElement('div');
       right.className = 'rank-item-right tabular';
@@ -3065,7 +3073,6 @@
       barTrack.className = 'rank-bar-track';
       const barFill = document.createElement('div');
       barFill.className = 'rank-bar-fill';
-      barFill.style.background = color;
       barFill.style.width = `${Math.max(4, Math.min(100, (Number(item.count || 0) / maxCount) * 100)).toFixed(1)}%`;
       barTrack.appendChild(barFill);
       row.appendChild(barTrack);
@@ -3076,7 +3083,7 @@
         title: item.name,
         badge: opts.activeKey === item.name ? '点击取消筛选' : (typeof opts.onSelect === 'function' ? '点击筛选' : ''),
         rows: [
-          { color, label: '触发次数', value: `${Number(item.count || 0)} 次 (${sharePct.toFixed(1)}%)` },
+          { color: 'var(--fill, #25272d)', label: '触发次数', value: `${Number(item.count || 0)} 次 (${sharePct.toFixed(1)}%)` },
           ...(item.lastUsedRel ? [{ color: '#64748b', label: '最近触发', value: item.lastUsedRel }] : []),
         ],
       });
@@ -3086,6 +3093,18 @@
       });
       el.appendChild(row);
     });
+
+    if (!query && list.length > defaultCap) {
+      const moreBtn = document.createElement('button');
+      moreBtn.type = 'button';
+      moreBtn.className = 'sessions-expand-btn';
+      moreBtn.textContent = isExpanded ? '收起列表' : `展开全部 ${list.length} 项`;
+      moreBtn.addEventListener('click', () => {
+        el.dataset.rankExpanded = isExpanded ? '0' : '1';
+        renderRankList(el, items, opts);
+      });
+      el.appendChild(moreBtn);
+    }
   }
 
   function renderSessionTimeline(el, timeline = []) {

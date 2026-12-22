@@ -13,6 +13,7 @@ const [
     clearTelemetryCache,
     computeAnalytics,
     computePetState,
+    computeStepsAnalytics,
     DEFAULT_ANTIGRAVITY_DIR,
     getDefaultTimeZone,
     importSettingsBackup,
@@ -30,6 +31,7 @@ const [
   },
   { scanBrainStorage, validateBrainRevealPath },
   { computeAchievements },
+  { buildQuotaBrief, formatQuotaBriefText },
   { getFileManagerLabel, getPlatformCapabilities, revealPathInFileManager },
 ] = await Promise.all([
   importCore("telemetry.mjs"),
@@ -37,6 +39,7 @@ const [
   importCore("pet-store.mjs"),
   importCore("brain-stats.mjs"),
   importCore("achievements.mjs"),
+  importCore("brief.mjs"),
   importCore("platform.mjs"),
 ]);
 
@@ -106,8 +109,8 @@ function getWorkerPools(snapshot, nowMs, force = false) {
     !force &&
     workerPoolsMemo &&
     workerPoolsMemo.snapshotRev === snapshot._rev &&
-    Math.abs(nowMs - workerPoolsMemo.nowMs) < 1200 &&
-    wallNow - workerPoolsMemo.wallMs < 1200
+    Math.abs(nowMs - workerPoolsMemo.nowMs) < 15_000 &&
+    wallNow - workerPoolsMemo.wallMs < 15_000
   ) {
     return workerPoolsMemo.pools;
   }
@@ -200,6 +203,8 @@ function runAnalytics(args = {}) {
     tabScope: args.tabScope || undefined,
     page: args.page || 1,
     pageSize: args.pageSize || 10,
+    sessionLimit: args.sessionLimit,
+    loessMetric: args.loessMetric || undefined,
     tool: args.tool || undefined,
   };
   return computeAnalytics(query, {
@@ -308,6 +313,42 @@ async function handleToolCall(name, args = {}) {
     const data = runAnalytics(args);
     return { content: [{ type: "text", text: summarizeAnalytics(data) }], structuredContent: trimPayloadIfNeeded(data) };
   }
+  if (name === "get_steps_analytics") {
+    const isRefresh = args?.refresh === true;
+    if (isRefresh) {
+      refreshTelemetryCache();
+      invalidateWorkerMemo();
+    }
+    const nowMs = Date.now();
+    const snapshot = getWorkerSnapshot(nowMs, isRefresh);
+    const data = computeStepsAnalytics(args || {}, {
+      snapshot,
+      timeZone,
+      nowMs,
+      antigravityDir: resolvedAntigravityDir,
+    });
+    return {
+      content: [{ type: "text", text: `Steps: ${data.stepDetailsTotal || 0}` }],
+      structuredContent: trimPayloadIfNeeded(data),
+    };
+  }
+  if (name === "get_quota_brief") {
+    const isRefresh = args?.refresh === true;
+    if (isRefresh) {
+      refreshTelemetryCache();
+      invalidateWorkerMemo();
+    }
+    const nowMs = Date.now();
+    const snapshot = getWorkerSnapshot(nowMs, isRefresh);
+    const pools = getWorkerPools(snapshot, nowMs, isRefresh);
+    const state = computePetState(snapshot, pools, { configDir, nowMs });
+    const brief = buildQuotaBrief(state, { nowMs });
+    const text = args?.format === "text" ? formatQuotaBriefText(brief) : JSON.stringify(brief);
+    return {
+      content: [{ type: "text", text }],
+      structuredContent: brief,
+    };
+  }
   if (name === "parse_quota_text") {
     const parsed = parseOfficialUsageText(args?.rawText, Date.now());
     return {
@@ -410,7 +451,7 @@ async function handleToolCall(name, args = {}) {
   if (name === "backup_settings") {
     const backup = {
       ok: true,
-      version: "3.5.0",
+      version: "3.6.0",
       exportedAt: new Date().toISOString(),
       quotaConfig: loadQuotaConfig(configDir),
       petSettings: loadPetSettings(configDir),

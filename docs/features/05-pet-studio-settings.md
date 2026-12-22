@@ -21,3 +21,4 @@
 - **热装漏编二进制或 MCP Bundle**：只改 `ui/` 忘了 `npm run build:plugin`，或只改 `macos/` 忘了 `bash macos/build-helper.sh`，都会导致源码已改但运行态仍是旧版——统一走 `npm run install:local`（或 macOS `bash scripts/install.sh`）最稳。
 - **Windows 11 跨平台安装与锁文件**：源码 `plugin/mcp_config.json` 必须保持跨平台 `"command": "node"`（严禁写死 `bash`）；安装器在写入安装态副本时自动绑定校验过的 `process.execPath` 绝对路径。所有原子写须走 `core/platform.mjs` 的 `writeFileAtomicSync`（带 `EPERM`/`EBUSY` 退避重试与降级）。
 - **回环访问红线**：`core/server.mjs` 必须严格限制 `127.0.0.1`/`localhost`，严禁绑定 `0.0.0.0` 暴露本地遥测数据。
+- **2026-12-22 品味评审与 CSS 债务收敛**：`ui/` 清零全部 `#6366f1`/indigo 残留与 UI Emoji；星灵预览框放大至 `108px`（宠物图 `92×92px`）；14 个开关按 3 组逻辑收拢，总开关 `desktopPetEnabled` 关闭时自动置灰并禁用依赖子组与滑块；`ui/styles.css` 收敛至统一双主题 token 架构（6,419 → 2,974 行，`!important` 46 → 4，`html[data-theme="light"]` 40 → 4），并补充 `color-scheme` 原生控件深浅色适配。

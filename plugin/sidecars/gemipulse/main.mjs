@@ -33,6 +33,8 @@ const [
     buildExportReportPayload,
     computeAnalytics,
     computePetState,
+    computeStepsAnalytics,
+    flushPendingTelemetryParseCachesSync,
     getDefaultTimeZone,
     importSettingsBackup,
     loadTelemetrySnapshot,
@@ -48,6 +50,7 @@ const [
   { deleteUserPetPack, getPetAsset, listPets, loadPetSettings, savePetSettings, uploadPetPack },
   { scanBrainStorage, validateBrainRevealPath },
   { computeAchievements },
+  { buildQuotaBrief, formatQuotaBriefText },
   { ingestDroppedItems },
   { getPlatformCapabilities, resolveOverlayBinaryPath, revealPathInFileManager },
 ] = await Promise.all([
@@ -56,6 +59,7 @@ const [
   importCore('pet-store.mjs'),
   importCore('brain-stats.mjs'),
   importCore('achievements.mjs'),
+  importCore('brief.mjs'),
   importCore('dropzone.mjs'),
   importCore('platform.mjs'),
 ]);
@@ -68,35 +72,51 @@ const brainDir = process.env.GEMIPULSE_BRAIN_DIR || path.join(antigravityDir, 'b
 const timeZone = getDefaultTimeZone();
 
 const LOOPBACK_ORIGIN_RE = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i;
-const SSE_POLL_MS = 1500;
+const SSE_POLL_ACTIVE_MS = 2500;
+const SSE_POLL_IDLE_MS = 15000;
 const SSE_HEARTBEAT_MS = 15000;
+const SETTINGS_WATCH_MS = 10000;
 
 let snapshotMemo = null;
 let poolsMemo = null;
+let lastSsePollMeta = null;
 
 function getSnapshot(nowMs = Date.now(), force = false) {
   const wallNow = Date.now();
+  const snapTtl = lastSsePollMeta?.isActive === false ? 5000 : 2500;
   if (
     !force &&
     snapshotMemo &&
-    Math.abs(nowMs - snapshotMemo.nowMs) < 1200 &&
-    wallNow - snapshotMemo.wallMs < 1200
+    Math.abs(nowMs - snapshotMemo.nowMs) < snapTtl &&
+    wallNow - snapshotMemo.wallMs < snapTtl
   ) {
     return snapshotMemo.snapshot;
   }
   const snapshot = loadTelemetrySnapshot({ antigravityDir, configDir, timeZone, nowMs });
-  snapshotMemo = { wallMs: wallNow, nowMs, snapshot };
+  snapshotMemo = { wallMs: Date.now(), nowMs, snapshot };
   return snapshot;
+}
+
+function getFileSig(fname) {
+  try {
+    const st = fs.statSync(path.join(configDir, fname));
+    return `${st.mtimeMs}:${st.size}`;
+  } catch {
+    return '0';
+  }
 }
 
 function getPools(snapshot, nowMs = Date.now(), force = false) {
   const wallNow = Date.now();
+  const quotaCfgSig = getFileSig('quota_config.json');
+  // Throttle full computeQuotaPools recompute >= 15s across live turn/history ticks;
+  // explicit quota_config.json edits bust immediately.
   if (
     !force &&
     poolsMemo &&
-    poolsMemo.snapshotRev === snapshot._rev &&
-    Math.abs(nowMs - poolsMemo.nowMs) < 1200 &&
-    wallNow - poolsMemo.wallMs < 1200
+    poolsMemo.quotaCfgSig === quotaCfgSig &&
+    Math.abs(nowMs - poolsMemo.nowMs) < 15_000 &&
+    wallNow - poolsMemo.wallMs < 15_000
   ) {
     return poolsMemo.pools;
   }
@@ -107,13 +127,14 @@ function getPools(snapshot, nowMs = Date.now(), force = false) {
       ? { passiveGemini5hAnchor: snapshot.latestSwarmGemini5hQuota }
       : {}),
   });
-  poolsMemo = { snapshotRev: snapshot._rev, wallMs: wallNow, nowMs, pools };
+  poolsMemo = { snapshotRev: snapshot._rev, quotaCfgSig, wallMs: Date.now(), nowMs, pools };
   return pools;
 }
 
 function invalidateMemo() {
   snapshotMemo = null;
   poolsMemo = null;
+  lastSsePollMeta = null;
 }
 
 function jsonError(err, defaultStatus = 400) {
@@ -189,7 +210,7 @@ let sharedSseHeartbeatTimer = null;
 function stopSharedSseTimersIfIdle() {
   if (sseClients.size > 0) return;
   if (sharedSsePollTimer) {
-    clearInterval(sharedSsePollTimer);
+    clearTimeout(sharedSsePollTimer);
     sharedSsePollTimer = null;
   }
   if (sharedSseHeartbeatTimer) {
@@ -198,36 +219,64 @@ function stopSharedSseTimersIfIdle() {
   }
 }
 
-function ensureSharedSseTimers() {
-  if (sseClients.size === 0 || shuttingDown) return;
-  if (!sharedSsePollTimer) {
-    sharedSsePollTimer = setInterval(() => {
-      if (sseClients.size === 0 || shuttingDown) {
-        stopSharedSseTimersIfIdle();
+function scheduleNextSsePollTick() {
+  if (sseClients.size === 0 || shuttingDown) {
+    stopSharedSseTimersIfIdle();
+    return;
+  }
+  if (sharedSsePollTimer) return;
+  const delayMs = lastSsePollMeta && !lastSsePollMeta.isActive ? SSE_POLL_IDLE_MS : SSE_POLL_ACTIVE_MS;
+  sharedSsePollTimer = setTimeout(() => {
+    sharedSsePollTimer = null;
+    if (sseClients.size === 0 || shuttingDown) {
+      stopSharedSseTimersIfIdle();
+      return;
+    }
+    try {
+      const nowMs = Date.now();
+      const snapshot = getSnapshot(nowMs, false);
+      const cfgSig = `${getFileSig('quota_config.json')}|${getFileSig('pet_settings.json')}`;
+      if (
+        lastSsePollMeta &&
+        lastSsePollMeta.snapshotRev === snapshot._rev &&
+        lastSsePollMeta.cfgSig === cfgSig &&
+        nowMs - lastSsePollMeta.wallMs < SSE_POLL_IDLE_MS
+      ) {
+        scheduleNextSsePollTick();
         return;
       }
-      try {
-        const nextState = buildState(false);
-        const sig = stateSignature(nextState);
-        let frames = null;
-        for (const client of sseClients) {
-          if (client.res.writableEnded) continue;
-          if (client.lastSig !== sig) {
-            client.lastSig = sig;
-            if (!frames) frames = formatStateSseFrames(nextState);
-            try {
-              client.res.write(frames);
-            } catch {
-              // Cleaned up on socket close
-            }
+      const pools = getPools(snapshot, nowMs, false);
+      const nextState = {
+        ...computePetState(snapshot, pools, { nowMs, timeZone, configDir }),
+        petSettings: loadPetSettings(configDir),
+      };
+      const isActive = Boolean(nextState?.live?.isActive || Number(nextState?.live?.runningCount || 0) > 0);
+      lastSsePollMeta = { snapshotRev: snapshot._rev, cfgSig, isActive, wallMs: Date.now() };
+      const sig = stateSignature(nextState);
+      let frames = null;
+      for (const client of sseClients) {
+        if (client.res.writableEnded) continue;
+        if (client.lastSig !== sig) {
+          client.lastSig = sig;
+          if (!frames) frames = formatStateSseFrames(nextState);
+          try {
+            client.res.write(frames);
+          } catch {
+            // Cleaned up on socket close
           }
         }
-      } catch {
-        // Keep SSE poll loop resilient
       }
-    }, SSE_POLL_MS);
-    sharedSsePollTimer.unref?.();
-  }
+    } catch {
+      // Keep SSE poll loop resilient
+    }
+    scheduleNextSsePollTick();
+  }, delayMs);
+  sharedSsePollTimer.unref?.();
+}
+
+function ensureSharedSseTimers() {
+  if (sseClients.size === 0 || shuttingDown) return;
+  scheduleNextSsePollTick();
 
   if (!sharedSseHeartbeatTimer) {
     sharedSseHeartbeatTimer = setInterval(() => {
@@ -394,13 +443,30 @@ app.api('/api/health', () => ({
 
 app.api('/api/state', () => buildState(false), 'GET');
 
+app.api('/api/brief', (data = {}) => {
+  const forceRefresh = data.refresh === '1' || data.refresh === true;
+  const state = buildState(forceRefresh);
+  const brief = buildQuotaBrief(state, { nowMs: Date.now() });
+  if (data.format === 'text') {
+    return new Response(formatQuotaBriefText(brief), {
+      contentType: 'text/plain; charset=utf-8',
+      headers: { 'Cache-Control': 'no-store' },
+    });
+  }
+  return brief;
+}, 'GET');
+
 app.api('/api/analytics', (data = {}) => {
   const nowMs = Date.now();
   const snapshot = getSnapshot(nowMs, false);
   const pools = getPools(snapshot, nowMs, false);
+  const view = data.view || 'overview';
+  const includeSteps = data.includeSteps === '1' || data.includeSteps === true;
+  const effectiveTabScope =
+    data.tabScope || (view === 'overview' && !includeSteps ? 'analytics' : undefined);
   return computeAnalytics(
     {
-      view: data.view || 'overview',
+      view,
       model: data.model || undefined,
       session: data.session || undefined,
       range: data.range || 'today',
@@ -416,14 +482,41 @@ app.api('/api/analytics', (data = {}) => {
       q: data.q || undefined,
       sort: data.sort || undefined,
       tab: data.tab || undefined,
-      tabScope: data.tabScope || undefined,
+      tabScope: effectiveTabScope,
       page: data.page || undefined,
       pageSize: data.pageSize || undefined,
+      sessionLimit: data.sessionLimit || undefined,
+      loessMetric: data.loessMetric || undefined,
       tool: data.tool || undefined,
     },
     { snapshot, pools, timeZone, nowMs, antigravityDir },
   );
 }, 'GET');
+
+const handleStepsRoute = (data = {}) => {
+  const nowMs = Date.now();
+  const snapshot = getSnapshot(nowMs, false);
+  return computeStepsAnalytics(
+    {
+      range: data.range || 'today',
+      from: data.from || data.startDate || undefined,
+      to: data.to || data.endDate || undefined,
+      day: data.day || undefined,
+      pool: data.pool || undefined,
+      stepModel: data.stepModel || undefined,
+      clientSource: data.clientSource || undefined,
+      workspace: data.workspace || undefined,
+      skill: data.skill || undefined,
+      command: data.command || undefined,
+      tool: data.tool || undefined,
+      include: data.include || 'steps',
+      loessMetric: data.loessMetric || undefined,
+    },
+    { snapshot, timeZone, nowMs, antigravityDir },
+  );
+};
+app.api('/api/analytics/steps', handleStepsRoute, 'GET');
+app.api('/api/steps', handleStepsRoute, 'GET');
 
 app.api('/api/brain-stats', (data = {}) => {
   try {
@@ -536,7 +629,7 @@ app.api('/api/settings/backup', () => {
   try {
     return {
       ok: true,
-      version: '3.5.0',
+      version: '3.6.0',
       exportedAt: new Date().toISOString(),
       quotaConfig: loadQuotaConfig(configDir),
       petSettings: loadPetSettings(configDir),
@@ -1049,6 +1142,7 @@ function handleShutdown(exitCode = 0) {
   }
   closeAllSseClients();
   resolveAllFocusWaiters({ ok: true, seq: focusSeq, shutdown: true });
+  try { flushPendingTelemetryParseCachesSync(); } catch {}
   stopOverlayProcess();
   const forceExitTimer = setTimeout(() => {
     process.exit(exitCode);
@@ -1109,5 +1203,5 @@ settingsWatchTimer = setInterval(() => {
     broadcastPetSettings(settings);
     broadcastState(buildState(false));
   }
-}, 2000);
+}, SETTINGS_WATCH_MS);
 settingsWatchTimer.unref?.();

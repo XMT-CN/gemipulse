@@ -78,6 +78,19 @@ const TOOLS = [
     _meta: { ui: { resourceUri: APP_URI, visibility: ["model", "app"] } },
   },
   {
+    name: "get_quota_brief",
+    title: "获取极简额度决策摘要",
+    description: "返回 <100 Token 的 Agent 决策摘要：5h/7d 剩余额度与重置倒计时、拼车配额占比、当前上下文水位与缓存过期风险、以及单一确定性建议动作（ok/compact_soon/throttle_model/switch_pool/calibrate）。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        format: { type: "string", enum: ["json", "text"], description: "返回格式：json（默认，约 75 tokens）或 text（单行纯文本，约 35 tokens）" },
+        refresh: { type: "boolean", description: "设为 true 强制刷新本地缓存" },
+      },
+    },
+    _meta: { ui: { visibility: ["model", "app"] } },
+  },
+  {
     name: "calibrate_quota",
     title: "校准本地额度",
     description: "切换实际用量模式（usage）、配置套餐档位（ultra/ultra5x/pro）或保存额度校准锚点（calibrated）到 quota_config.json。",
@@ -346,7 +359,7 @@ function handleRequest(req) {
     return {
       protocolVersion: typeof params.protocolVersion === "string" ? params.protocolVersion : "2025-03-26",
       capabilities: { tools: {}, resources: {} },
-      serverInfo: { name: "gemipulse", version: "3.5.0" },
+      serverInfo: { name: "gemipulse", version: "3.6.0" },
     };
   }
   if (method === "ping") return {};

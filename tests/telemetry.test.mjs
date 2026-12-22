@@ -15,6 +15,10 @@ import {
   ensureMigratedConfigDir,
 } from "../core/config-dir.mjs";
 import {
+  buildQuotaBrief,
+  formatQuotaBriefText,
+} from "../core/brief.mjs";
+import {
   scanBrainStorage,
   validateBrainRevealPath,
 } from "../core/brain-stats.mjs";
@@ -2339,7 +2343,7 @@ test("MCP server get_pet_studio and save_pet_settings support read-write desktop
 
     // v3.3 MCP schema & pure GemiPulse branding assertions
     const initRes = await rpc(6, "initialize", { protocolVersion: "2025-03-26" });
-    assert.equal(initRes.result?.serverInfo?.version, "3.5.0");
+    assert.equal(initRes.result?.serverInfo?.version, "3.6.0");
     const openTool = (listRes.result?.tools || []).find((t) => t.name === "open_usage_dashboard");
     assert.equal(openTool?.title, "GemiPulse");
     assert.equal(openTool?._meta?.["com.google.antigravity/ui"]?.entrypoints?.[0]?.title, "GemiPulse");
@@ -2422,8 +2426,8 @@ test("v3.2: zero legacy brand strings and version 3.2.0 across metadata, skills,
     fs.readFileSync(path.join(PROJECT_ROOT, "pets", "gemini-ichimaru-pixel", "pet.json"), "utf8")
   );
 
-  assert.equal(pkg.version, "3.5.0");
-  assert.equal(pluginJson.version, "3.5.0");
+  assert.equal(pkg.version, "3.6.0");
+  assert.equal(pluginJson.version, "3.6.0");
   assert.equal(pluginJson.displayName, "GemiPulse");
   assert.equal(sidecarJson.display_name, "GemiPulse");
   assert.equal(sidecarJson.ui_config.views[0].title, "GemiPulse");
@@ -3160,7 +3164,7 @@ test("v3.2.3/v3.4.1: gemini-4-hydrogen-tiered-high 0.5x rates and MCP stdio work
 
     const initRes = await sendRpc(1, "initialize", { protocolVersion: "2025-03-26" });
     assert.equal(initRes.result.serverInfo.name, "gemipulse");
-    assert.equal(initRes.result.serverInfo.version, "3.5.0");
+    assert.equal(initRes.result.serverInfo.version, "3.6.0");
 
     const call1 = await sendRpc(2, "tools/call", { name: "get_usage_analytics", arguments: { range: "all" } });
     assert.equal(call1.result.structuredContent.kpi.estimatedCostUsd, 1);
@@ -3899,7 +3903,7 @@ test("v3.3.0: telemetry, HTTP routes (/brain-stats, /reveal-path, /doctor, /quot
     assert.ok(anomalousStep.anomalies.includes("low_cache"));
     assert.ok(anomalousStep.anomalies.includes("high_cost"));
     assert.ok(ovAll.loess && ovAll.loess.metrics.ttftVsContext.models.length >= 1);
-    assert.equal(ovAll.doctor.version, "3.5.0");
+    assert.equal(ovAll.doctor.version, "3.6.0");
     assert.equal(ovAll.doctor.pricingVersion, PRICING_VERSION);
 
     // clientSource filter isolates IDE vs App turns
@@ -3947,7 +3951,7 @@ test("v3.3.0: telemetry, HTTP routes (/brain-stats, /reveal-path, /doctor, /quot
 
     const doctorRes = await fetch(`${server.url}/api/doctor`).then((r) => r.json());
     assert.equal(doctorRes.ok, true);
-    assert.equal(doctorRes.version, "3.5.0");
+    assert.equal(doctorRes.version, "3.6.0");
     assert.equal(doctorRes.pricingVersion, PRICING_VERSION);
 
     const parseRes = await fetch(`${server.url}/api/quota/parse`, {
@@ -3984,7 +3988,7 @@ test("v3.3.0: telemetry, HTTP routes (/brain-stats, /reveal-path, /doctor, /quot
     });
     const backup = await fetch(`${server.url}/api/settings/backup`).then((r) => r.json());
     assert.equal(backup.ok, true);
-    assert.equal(backup.version, "3.5.0");
+    assert.equal(backup.version, "3.6.0");
     assert.equal(backup.petSettings.opacity, 0.7);
     assert.equal(backup.petSettings.privacyBlur, true);
 
@@ -4039,7 +4043,7 @@ test("v3.3.0: telemetry, HTTP routes (/brain-stats, /reveal-path, /doctor, /quot
       });
 
     const mcpInit = await mcpRpc(1, "initialize", { protocolVersion: "2025-03-26" });
-    assert.equal(mcpInit.result.serverInfo.version, "3.5.0");
+    assert.equal(mcpInit.result.serverInfo.version, "3.6.0");
     const mcpList = await mcpRpc(2, "tools/list");
     const mcpNames = new Set((mcpList.result?.tools || []).map((t) => t.name));
     for (const expectedTool of [
@@ -4059,7 +4063,7 @@ test("v3.3.0: telemetry, HTTP routes (/brain-stats, /reveal-path, /doctor, /quot
     });
     assert.equal(mcpParse.result.structuredContent.ok, true);
     const mcpDoctor = await mcpRpc(4, "tools/call", { name: "get_doctor", arguments: {} });
-    assert.equal(mcpDoctor.result.structuredContent.version, "3.5.0");
+    assert.equal(mcpDoctor.result.structuredContent.version, "3.6.0");
     const mcpRevealBlocked = await mcpRpc(5, "tools/call", {
       name: "reveal_brain_path",
       arguments: { path: "/etc/hosts" },
@@ -4480,7 +4484,7 @@ test("v3.3.1: MCP HOST_ADAPT_CSS light-mode cascade fix, Markdown project tokens
   assert.ok(!/(^|\n)\[data-theme="light"\]\s*\{/.test(css), "no bare (0,1,0) light root block left to lose against :root");
   const prebuilt = fs.readFileSync(path.join(PROJECT_ROOT, "plugin", "mcp", "dashboard.html"), "utf8");
   assert.ok(prebuilt.includes(':root[data-theme-mode="system"] {'), "prebuilt dashboard.html rebuilt with cascade fix");
-  assert.ok(prebuilt.includes("version: '3.5.0'"), "prebuilt dashboard.html carries v3.5.0 appInfo");
+  assert.ok(prebuilt.includes("version: '3.6.0'"), "prebuilt dashboard.html carries v3.6.0 appInfo");
 
   // 2. Markdown export reads projectRankings tokens/costUsd (was always em-dash).
   const md = buildMarkdownReport(
@@ -4689,8 +4693,8 @@ test("v3.3.1: UI/CSS/JS skin switching, ultra5x calibration, 4-edge peek, and Sw
 
   // 3. ui/styles.css & ui/pet.css guards
   assert.ok(
-    /\.skin-preview\s+\.pet-custom-img\s*\{[^}]*max-width:\s*56px;[^}]*max-height:\s*56px;/s.test(stylesCss),
-    "styles.css must constrain .skin-preview .pet-custom-img to 56x56 inside 68px preview"
+    /\.skin-preview\s+\.pet-custom-img\s*\{[^}]*max-width:\s*92px;[^}]*max-height:\s*92px;/s.test(stylesCss),
+    "styles.css must constrain .skin-preview .pet-custom-img to 92x92 inside 108px preview"
   );
   assert.ok(
     stylesCss.includes('html[data-theme="light"] .skin-preview .pet-custom-img'),
@@ -12979,6 +12983,538 @@ test("v3.5.0: Windows 11 compatibility — platform helpers, atomic EPERM retry,
     fs.rmSync(fakeHome, { recursive: true, force: true });
   }
 });
+
+test("Agent-readable <100-token brief (buildQuotaBrief, formatQuotaBriefText, GET /api/brief) & Quiet Precision UI guard", async () => {
+  const nowMs = Date.parse("2026-12-21T12:10:00Z");
+  const baseState = {
+    activePoolId: "gemini",
+    possibleAccountSwitchOrReset: false,
+    contextPct: 8.0,
+    cacheHitRate: 0.937,
+    live: {
+      contextPct: 8.0,
+      lastTurnCacheHitRate: 0.937,
+      sessionCostUsd: 0.27,
+      sessionTurns: 11,
+      lastStepMs: nowMs - 30_000,
+    },
+    today: { costUsd: 95.67, turns: 1316 },
+    pools: [
+      {
+        id: "gemini",
+        sourceMode: "calibrated",
+        fiveHour: { remainingPct: 97.5, resetInSec: 14400, paceDeltaPct: 17.2 },
+        weekly: { remainingPct: 83.4, resetInSec: 468000 },
+        carpool: { enabled: true, localSharePct: 8.2, warnThresholdPct: 33.3 },
+      },
+      {
+        id: "claudeGpt",
+        sourceMode: "calibrated",
+        fiveHour: { remainingPct: 100, resetInSec: 18000 },
+        weekly: { remainingPct: 100, resetInSec: 604800 },
+      },
+    ],
+  };
+
+  // 1. Normal healthy state -> ok, <320 bytes (<100 tokens)
+  const bOk = buildQuotaBrief(baseState, { nowMs, cacheMissCount: 3 });
+  assert.equal(bOk.pool, "gemini");
+  assert.equal(bOk.p5h.rem, 97.5);
+  assert.equal(bOk.p5h.rst, "4h00m");
+  assert.equal(bOk.p5h.pace, "+17%");
+  assert.equal(bOk.p7d.me, 8.2);
+  assert.equal(bOk.p7d.cap, 33.3);
+  assert.equal(bOk.alt.claudeGpt.rem5h, 100);
+  assert.equal(bOk.cur.cacheRisk, "low");
+  assert.equal(bOk.action, "ok");
+  assert.deepEqual(bOk.hints, []);
+  const jsonBytes = Buffer.byteLength(JSON.stringify(bOk), "utf8");
+  assert.ok(jsonBytes < 320, `brief JSON too large: ${jsonBytes} bytes`);
+  const txt = formatQuotaBriefText(bOk);
+  assert.ok(txt.includes("gemini 5h:97.5%(4h00m,+17%)"));
+  assert.ok(txt.includes("act:ok"));
+  assert.ok(txt.length < 160, `brief text too long: ${txt.length} chars`);
+
+  // 2. High context -> compact_soon + expiring cache TTL hint
+  const bCompact = buildQuotaBrief(
+    {
+      ...baseState,
+      contextPct: 86.2,
+      live: { ...baseState.live, contextPct: 86.2, lastStepMs: nowMs - 280_000 },
+    },
+    { nowMs }
+  );
+  assert.equal(bCompact.action, "compact_soon");
+  assert.equal(bCompact.cur.cacheRisk, "expiring");
+  assert.deepEqual(bCompact.hints, ["ctx_86pct", "cache_ttl"]);
+
+  // 3. Tight active pool + healthy alt pool -> switch_pool
+  const bSwitch = buildQuotaBrief(
+    {
+      ...baseState,
+      pools: [
+        {
+          ...baseState.pools[0],
+          fiveHour: { remainingPct: 12.0, resetInSec: 3600 },
+        },
+        baseState.pools[1],
+      ],
+    },
+    { nowMs }
+  );
+  assert.equal(bSwitch.action, "switch_pool");
+
+  // 4. Both pools tight -> throttle_model
+  const bThrottle = buildQuotaBrief(
+    {
+      ...baseState,
+      pools: [
+        { ...baseState.pools[0], fiveHour: { remainingPct: 10.0, resetInSec: 3600 } },
+        { ...baseState.pools[1], fiveHour: { remainingPct: 15.0, resetInSec: 3600 } },
+      ],
+    },
+    { nowMs }
+  );
+  assert.equal(bThrottle.action, "throttle_model");
+
+  // 5. Account switch / stale -> calibrate
+  const bCal = buildQuotaBrief({ ...baseState, possibleAccountSwitchOrReset: true }, { nowMs });
+  assert.equal(bCal.action, "calibrate");
+  assert.deepEqual(bCal.hints, ["recalibrate"]);
+
+  // 6. HTTP /api/brief (JSON + text) end-to-end
+  const fx = createTempFixture();
+  try {
+    const srv = await startServer({
+      port: 0,
+      host: "127.0.0.1",
+      antigravityDir: fx.antigravityDir,
+      dbPath: fx.dbPath,
+      brainDir: fx.brainDir,
+      configDir: fx.configDir,
+      uiDir: path.join(PROJECT_ROOT, "ui"),
+      petsDir: path.join(PROJECT_ROOT, "pets"),
+    });
+    try {
+      const rJson = await fetch(`http://127.0.0.1:${srv.port}/api/brief`);
+      assert.equal(rJson.status, 200);
+      const j = await rJson.json();
+      assert.ok(typeof j.action === "string");
+      assert.ok(Buffer.byteLength(JSON.stringify(j), "utf8") < 360);
+
+      const rTxt = await fetch(`http://127.0.0.1:${srv.port}/api/brief?format=text`);
+      assert.equal(rTxt.status, 200);
+      const t = await rTxt.text();
+      assert.match(t, /act:(ok|compact_soon|throttle_model|switch_pool|calibrate)/);
+    } finally {
+      await srv.close();
+    }
+  } finally {
+    fx.cleanup();
+  }
+
+  // 7. Quiet Precision UI regression guard: no WLS/RMSE user-facing subtitle & longTermTrendsDrawer collapsed by default
+  const modalHtml = fs.readFileSync(path.join(PROJECT_ROOT, "ui", "modal.html"), "utf8");
+  assert.ok(modalHtml.includes('id="longTermTrendsDrawer"'), "longTermTrendsDrawer must exist");
+  assert.equal(modalHtml.includes('id="longTermTrendsDrawer" class="analytics-drawer" open'), false, "longTermTrendsDrawer must be collapsed by default");
+  assert.ok(modalHtml.indexOf('id="liveQuotaCard"') < modalHtml.indexOf('id="liveBentoGrid"'), "Hero Quota card must precede KPI strip in live tab");
+});
+
+test("Taste review redesign: carpool forecast, split /api/analytics/steps, stable pool/todo brief & UI/CSS guards", async () => {
+  const { buildRunningSessions, computeStepsAnalytics, clearTelemetryCache } = await import("../core/telemetry.mjs");
+
+  // 1. carpool.forecast: tight / exceeded / ok calculations
+  const fx = createTempFixture();
+  try {
+    const nowMs = Date.UTC(2026, 11, 22, 6, 0, 0);
+    const resetAt = new Date(nowMs + 4 * 86_400_000).toISOString(); // 4d remaining -> 3d elapsed
+    const fiveResetAt = new Date(nowMs + 4 * 3600_000).toISOString();
+    calibrateQuota(
+      {
+        poolId: "gemini",
+        mode: "calibrated",
+        planTier: "ultra",
+        fiveHour: { remainingPct: 90, resetAt: fiveResetAt },
+        weekly: { remainingPct: 50, resetAt },
+      },
+      { configDir: fx.configDir, nowMs: nowMs - 60_000, detectAccount: false }
+    );
+    calibrateQuota(
+      {
+        poolId: "claudeGpt",
+        mode: "calibrated",
+        planTier: "ultra",
+        fiveHour: { remainingPct: 100, resetAt: fiveResetAt },
+        weekly: { remainingPct: 100, resetAt },
+      },
+      { configDir: fx.configDir, nowMs: nowMs - 60_000, detectAccount: false }
+    );
+    const cfgPath = path.join(fx.configDir, "quota_config.json");
+    const cfgObj = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
+    cfgObj.carpool = { enabled: true, seats: 3, warnThresholdPct: 33.3 };
+    fs.writeFileSync(cfgPath, JSON.stringify(cfgObj));
+
+    // 1a. Tight: ~25% used in 3d -> rate ~8.3%/d -> remaining ~8.3% takes ~1d < 4d reset -> early > 24h
+    const tightTurns = [
+      { model: "gemini-4-neon-high", createdAtMs: nowMs - 3600_000, inputTokens: 8_000_000, outputTokens: 12_000_000, cacheReadTokens: 0, totalTokens: 20_000_000 },
+    ];
+    const poolsTight = computeQuotaPools(tightTurns, { configDir: fx.configDir, nowMs, detectAccount: false });
+    const gemTight = poolsTight.find((p) => p.id === "gemini");
+    assert.equal(gemTight.carpool.forecast.status, "tight");
+    assert.ok(gemTight.carpool.forecast.earlyHours > 24, `expected earlyHours > 24, got ${gemTight.carpool.forecast.earlyHours}`);
+    assert.ok(gemTight.carpool.forecast.earlyCompact, "tight forecast must expose earlyCompact");
+
+    // 1b. Exceeded: >33.3% cap
+    const overTurns = [
+      { model: "gemini-4-neon-high", createdAtMs: nowMs - 3600_000, inputTokens: 20_000_000, outputTokens: 30_000_000, cacheReadTokens: 0, totalTokens: 50_000_000 },
+    ];
+    const poolsOver = computeQuotaPools(overTurns, { configDir: fx.configDir, nowMs, detectAccount: false });
+    const gemOver = poolsOver.find((p) => p.id === "gemini");
+    assert.equal(gemOver.carpool.forecast.status, "exceeded");
+    assert.ok(gemOver.carpool.forecast.overPct > 5);
+
+    // 1c. OK: ~5% used in 3d -> rate ~1.7%/d -> remaining ~28% takes >16d > 4d reset
+    const okTurns = [
+      { model: "gemini-4-neon-high", createdAtMs: nowMs - 3600_000, inputTokens: 1_500_000, outputTokens: 2_500_000, cacheReadTokens: 0, totalTokens: 4_000_000 },
+    ];
+    const poolsOk = computeQuotaPools(okTurns, { configDir: fx.configDir, nowMs, detectAccount: false });
+    const gemOk = poolsOk.find((p) => p.id === "gemini");
+    assert.equal(gemOk.carpool.forecast.status, "ok");
+    assert.equal(gemOk.carpool.forecast.earlyHours, 0);
+
+    // 2. buildRunningSessions: priority sorting (compact > 200k > cold_cache > normal)
+    const snapMock = {
+      conversations: new Map([
+        ["conv-normal", { conversationId: "conv-normal", title: "Normal Session", status: "CASCADE_RUN_STATUS_RUNNING", lastModifiedMs: nowMs - 20_000, lastStepMs: nowMs - 20_000 }],
+        ["conv-compact", { conversationId: "conv-compact", title: "NX06 Big Prompt", status: "CASCADE_RUN_STATUS_RUNNING", lastModifiedMs: nowMs - 60_000, lastStepMs: nowMs - 60_000 }],
+        ["conv-200k", { conversationId: "conv-200k", title: "Long Ctx Task", status: "CASCADE_RUN_STATUS_RUNNING", lastModifiedMs: nowMs - 10_000, lastStepMs: nowMs - 10_000 }],
+      ]),
+      allTurns: [
+        { conversationId: "conv-normal", rootConversationId: "conv-normal", model: "gemini-4-neon-medium", createdAtMs: nowMs - 20_000, inputTokens: 40_000, outputTokens: 1000, cacheReadTokens: 35_000, totalTokens: 76_000, costUsd: 0.12 },
+        { conversationId: "conv-compact", rootConversationId: "conv-compact", model: "gemini-4-neon-high", createdAtMs: nowMs - 60_000, inputTokens: 20_000, outputTokens: 2000, cacheReadTokens: 820_000, totalTokens: 842_000, costUsd: 1.5 },
+        { conversationId: "conv-200k", rootConversationId: "conv-200k", model: "gemini-4-neon-high", createdAtMs: nowMs - 10_000, inputTokens: 30_000, outputTokens: 1500, cacheReadTokens: 230_000, totalTokens: 261_500, costUsd: 0.8 },
+      ],
+    };
+    const { runningSessions: running, poolActiveCounts } = buildRunningSessions(snapMock, nowMs, fx.antigravityDir);
+    assert.equal(running.length, 3);
+    assert.equal(poolActiveCounts.gemini, 3);
+    assert.equal(running[0].conversationId, "conv-compact");
+    assert.equal(running[0].advice.code, "compact");
+    assert.equal(running[1].conversationId, "conv-200k");
+    assert.equal(running[1].advice.code, "long_ctx");
+    assert.equal(running[2].conversationId, "conv-normal");
+    assert.equal(running[2].advice, null);
+
+    // 3. /api/brief: stable pool by running counts, non-zero cur.usd, share & todo within <340 bytes
+    const brief = buildQuotaBrief(
+      {
+        activePoolId: "claudeGpt",
+        live: {
+          contextPct: 62,
+          lastTurnCacheHitRate: 0.96,
+          sessionCostUsd: 2.74,
+          sessionTurns: 18,
+          lastStepMs: nowMs - 15_000,
+          poolActiveCounts: { gemini: 3, claudeGpt: 1 },
+          runningSessions: running,
+        },
+        today: { costUsd: 48.2, turns: 420 },
+        pools: [gemTight, poolsTight.find((p) => p.id === "claudeGpt")],
+      },
+      { nowMs }
+    );
+    assert.equal(brief.pool, "gemini", "stable pool must pick gemini when gemini has more running sessions");
+    assert.equal(brief.cur.usd, 2.74, "cur.usd must reflect real session cost");
+    assert.ok(brief.share && brief.share.early, "share must expose early exhaustion");
+    assert.ok(Array.isArray(brief.todo) && brief.todo[0][0] === "NX06" && brief.todo[0][1] === "compact");
+    const briefBytes = Buffer.byteLength(JSON.stringify(brief), "utf8");
+    assert.ok(briefBytes < 400, `enriched brief JSON must stay <400 bytes (<100 tokens), got ${briefBytes}`);
+
+    // 4. HTTP split endpoints: /api/analytics omits stepDetails/loess; /api/analytics/steps returns them + perfSummary
+    clearTelemetryCache();
+    const srv = await startServer({
+      port: 0,
+      host: "127.0.0.1",
+      antigravityDir: fx.antigravityDir,
+      dbPath: fx.dbPath,
+      brainDir: fx.brainDir,
+      configDir: fx.configDir,
+      uiDir: path.join(PROJECT_ROOT, "ui"),
+      petsDir: path.join(PROJECT_ROOT, "pets"),
+    });
+    try {
+      const rOverview = await fetch(`http://127.0.0.1:${srv.port}/api/analytics?range=7d`);
+      assert.equal(rOverview.status, 200);
+      const overview = await rOverview.json();
+      assert.equal(overview.stepDetails, null, "overview /api/analytics must omit stepDetails by default");
+      assert.equal(overview.loess, null, "overview /api/analytics must omit loess by default");
+
+      const rSteps = await fetch(`http://127.0.0.1:${srv.port}/api/analytics/steps?range=7d&include=all`);
+      assert.equal(rSteps.status, 200);
+      const stepsPayload = await rSteps.json();
+      assert.ok(Array.isArray(stepsPayload.stepDetails), "/api/analytics/steps must return stepDetails array");
+      assert.ok(stepsPayload.loess && typeof stepsPayload.loess === "object", "/api/analytics/steps?include=all must return loess");
+      assert.ok(stepsPayload.perfSummary && typeof stepsPayload.perfSummary === "object", "/api/analytics/steps must return perfSummary");
+
+      // Direct computeStepsAnalytics incremental cache hit check
+      const s1 = computeStepsAnalytics({ range: "7d", include: "steps" }, { antigravityDir: fx.antigravityDir, dbPath: fx.dbPath, brainDir: fx.brainDir, configDir: fx.configDir });
+      const s2 = computeStepsAnalytics({ range: "7d", include: "steps" }, { antigravityDir: fx.antigravityDir, dbPath: fx.dbPath, brainDir: fx.brainDir, configDir: fx.configDir });
+      assert.equal(s1.stepDetailsTotal, s2.stepDetailsTotal);
+    } finally {
+      await srv.close();
+    }
+
+    // 5. UI / CSS / Pet Studio taste-review regression guards
+    const stylesCss = fs.readFileSync(path.join(PROJECT_ROOT, "ui", "styles.css"), "utf8");
+    const modalHtml = fs.readFileSync(path.join(PROJECT_ROOT, "ui", "modal.html"), "utf8");
+    const petStudioJs = fs.readFileSync(path.join(PROJECT_ROOT, "ui", "pet-studio.js"), "utf8");
+    const petCss = fs.readFileSync(path.join(PROJECT_ROOT, "ui", "pet.css"), "utf8");
+
+    assert.ok(/\.tab-pane\s*>\s*\*\s*\{\s*flex-shrink:\s*0;/.test(stylesCss), "styles.css must set .tab-pane > * { flex-shrink: 0; } to prevent 420px sidebar clipping");
+    for (const [name, txt] of [["styles.css", stylesCss], ["pet.css", petCss], ["pet-studio.js", petStudioJs], ["modal.html", modalHtml]]) {
+      assert.equal(/#(6366f1|818cf8|4f46e5)\b/i.test(txt), false, `${name} must contain ZERO indigo hex (#6366f1/#818cf8/#4f46e5)`);
+    }
+    assert.equal(/[\u{1F300}-\u{1FAFF}\u2600-\u27BF]/u.test(modalHtml), false, "modal.html must contain zero emoji");
+    assert.ok(modalHtml.includes('id="liveVerdict"'), "Live tab must render decision verdict bar");
+    assert.ok(modalHtml.includes('id="stepGroupBySessionBtn"'), "Steps tab must include group-by-session toggle");
+    assert.ok(modalHtml.includes('id="stepsPerfStrip"'), "Steps tab must host TTFT/TPS diagnostic strip");
+    assert.ok(
+      modalHtml.indexOf('id="adaptiveTrendChart"') < modalHtml.indexOf('id="longTermTrendsDrawer"') &&
+        modalHtml.indexOf('id="longTermTrendsDrawer"') < modalHtml.indexOf('id="rankingListHost"') &&
+        modalHtml.indexOf('id="rankingListHost"') < modalHtml.indexOf('id="sessionsSection"') &&
+        modalHtml.indexOf('id="behaviorRankList"') < modalHtml.indexOf('id="sessionsSection"'),
+      "Analytics order must place longTermTrendsDrawer directly below adaptiveTrendChart, followed by Models/Skills above sessionsSection"
+    );
+    assert.ok(
+      /\.heatmap-grid\s*\{[^}]*grid-template-rows:\s*repeat\(7,\s*15px\);/s.test(stylesCss) &&
+        stylesCss.includes(".heatmap-cell {") &&
+        stylesCss.includes(".monthly-legend-item i {") &&
+        stylesCss.includes(".em-hm-cols {") &&
+        stylesCss.includes(".global-tooltip.is-visible"),
+      "styles.css must define complete 8-week heatmap, 12-month legend dot, emerald calendar heatmap, and .global-tooltip.is-visible CSS"
+    );
+    assert.ok(petStudioJs.includes("is-disabled-group"), "pet-studio.js must dim/disable dependent groups when desktopPetEnabled is off");
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test("Perf R1–R5: O(logN) prefix-sum Golden parity, async parse-cache flush, single-metric LOESS, sessionLimit slimming & UI throttle guards", async () => {
+  const { measureSpanQuotaCostUsd, measureSpanQuotaCostUsdLinearForTest } = await import("../core/quota.mjs");
+  const { computeMultiModelLoess } = await import("../core/loess.mjs");
+  const { computeStepsAnalytics, flushTelemetryParseCacheAsync } = await import("../core/telemetry.mjs");
+
+  // 1. R1 Golden parity across unsorted turns, boundary equality, inclusiveFrom=false/true & minTurnMs
+  const syntheticTurns = [
+    { model: "gemini-4-neon-high", createdAtMs: 3000, inputTokens: 100_000, outputTokens: 20_000, cacheReadTokens: 0 },
+    { model: "gemini-4-neon-high", createdAtMs: 1000, inputTokens: 50_000, outputTokens: 10_000, cacheReadTokens: 0 },
+    { model: "gemini-4-neon-high", createdAtMs: 2000, inputTokens: 80_000, outputTokens: 15_000, cacheReadTokens: 50_000 },
+    { model: "gemini-4-neon-high", createdAtMs: 2000, inputTokens: 40_000, outputTokens: 5_000, cacheReadTokens: 0 },
+    { model: "gemini-4-carbon-high", createdAtMs: 5000, inputTokens: 200_000, outputTokens: 40_000, cacheReadTokens: 100_000 },
+    { model: "gemini-4-neon-medium", createdAtMs: 4000, inputTokens: 60_000, outputTokens: 12_000, cacheReadTokens: 0 },
+  ];
+  const pt = loadPricingTable();
+  const bounds = [0, 1000, 1500, 2000, 3000, 4000, 5000, 6000];
+  for (const fromMs of bounds) {
+    for (const toMs of bounds) {
+      for (const inclusiveFrom of [false, true]) {
+        for (const minTurnMs of [0, 1000, 2000, 3500]) {
+          const fast = measureSpanQuotaCostUsd(syntheticTurns, fromMs, toMs, pt, inclusiveFrom, "gemini", minTurnMs);
+          const slow = measureSpanQuotaCostUsdLinearForTest(syntheticTurns, fromMs, toMs, pt, inclusiveFrom, "gemini", minTurnMs);
+          assert.ok(
+            Math.abs(fast - slow) <= 0.00011,
+            `prefix-sum mismatch from=${fromMs} to=${toMs} incl=${inclusiveFrom} min=${minTurnMs}: fast=${fast} slow=${slow}`
+          );
+        }
+      }
+    }
+  }
+
+  // 2. R4 single-metric LOESS computes only requested metric & cuts payload
+  const loessTurns = Array.from({ length: 24 }, (_, i) => ({
+    model: "gemini-4-neon-medium",
+    inputTokens: 10_000 + i * 5000,
+    cacheReadTokens: 80_000,
+    outputTokens: 600,
+    ttftSec: 2 + i * 0.2,
+    streamingSec: 3.5,
+    costUsd: 0.05 + i * 0.01,
+    priced: true,
+  }));
+  const singleLoess = computeMultiModelLoess(loessTurns, { metric: "ttftVsContext" });
+  assert.deepEqual(Object.keys(singleLoess.metrics), ["ttftVsContext"], "single-metric LOESS must only return requested metric");
+  assert.ok(singleLoess.metrics.ttftVsContext.models.length >= 1);
+
+  // 3. R5 sessionLimit slices sessionCards while preserving sessionCardsTotal & sessionCardsTruncated
+  const fx = createTempFixture();
+  try {
+    const nowMs = Date.now();
+    const multiSnap = {
+      antigravityDir: fx.antigravityDir,
+      timeZone: "Asia/Shanghai",
+      conversations: new Map([
+        ["c1", { conversationId: "c1", title: "Session 1", workspace: "ws-a", lastModifiedMs: nowMs - 1000, turns: [] }],
+        ["c2", { conversationId: "c2", title: "Session 2", workspace: "ws-b", lastModifiedMs: nowMs - 2000, turns: [] }],
+        ["c3", { conversationId: "c3", title: "Session 3", workspace: "ws-a", lastModifiedMs: nowMs - 3000, turns: [] }],
+      ]),
+      allTurns: [
+        { conversationId: "c1", rootConversationId: "c1", conversationTitle: "Session 1", workspace: "ws-a", model: "gemini-4-neon-medium", createdAtMs: nowMs - 1000, localDate: "2026-12-22", inputTokens: 1000, outputTokens: 200, cacheReadTokens: 5000, totalTokens: 6200, costUsd: 0.5, tools: [], skills: [], commands: [] },
+        { conversationId: "c2", rootConversationId: "c2", conversationTitle: "Session 2", workspace: "ws-b", model: "gemini-4-neon-medium", createdAtMs: nowMs - 2000, localDate: "2026-12-22", inputTokens: 1000, outputTokens: 200, cacheReadTokens: 5000, totalTokens: 6200, costUsd: 1.5, tools: [], skills: [], commands: [] },
+        { conversationId: "c3", rootConversationId: "c3", conversationTitle: "Session 3", workspace: "ws-a", model: "gemini-4-neon-medium", createdAtMs: nowMs - 3000, localDate: "2026-12-22", inputTokens: 1000, outputTokens: 200, cacheReadTokens: 5000, totalTokens: 6200, costUsd: 0.9, tools: [], skills: [], commands: [] },
+      ],
+      _rev: 999999,
+      _memo: new Map(),
+    };
+    const slimDirect = computeAnalytics(
+      { view: "overview", range: "all", tabScope: "analytics", sort: "cost", sessionLimit: 1 },
+      { snapshot: multiSnap, pools: [], nowMs, configDir: fx.configDir, antigravityDir: fx.antigravityDir }
+    );
+    assert.equal(slimDirect.insights.sessionCards.length, 1, "sessionLimit=1 must slice 3 sessions down to 1");
+    assert.equal(slimDirect.insights.sessionCardsTotal, 3, "sessionCardsTotal must preserve total count (3)");
+    assert.equal(slimDirect.insights.sessionCardsTruncated, true, "sessionCardsTruncated must be true");
+    assert.equal(slimDirect.insights.sessionCards[0].conversationId, "c2", "sort=cost must return highest-cost session first");
+
+    const srv = await startServer({
+      port: 0,
+      host: "127.0.0.1",
+      antigravityDir: fx.antigravityDir,
+      dbPath: fx.dbPath,
+      brainDir: fx.brainDir,
+      configDir: fx.configDir,
+      uiDir: path.join(PROJECT_ROOT, "ui"),
+      petsDir: path.join(PROJECT_ROOT, "pets"),
+    });
+    try {
+      const rLoess = await fetch(`http://127.0.0.1:${srv.port}/api/analytics/steps?range=30d&include=loess&loessMetric=tpsVsContext`);
+      assert.equal(rLoess.status, 200);
+      const loessRes = await rLoess.json();
+      assert.deepEqual(Object.keys(loessRes.loess?.metrics || {}), ["tpsVsContext"]);
+    } finally {
+      await srv.close();
+    }
+
+    // 4. R2/R3/R4 regression source guards
+    const telemetrySrc = fs.readFileSync(path.join(PROJECT_ROOT, "core", "telemetry.mjs"), "utf8");
+    const modalJs = fs.readFileSync(path.join(PROJECT_ROOT, "ui", "modal-app.js"), "utf8");
+    const sidecarSrc = fs.readFileSync(path.join(PROJECT_ROOT, "plugin", "sidecars", "gemipulse", "main.mjs"), "utf8");
+    assert.ok(typeof flushTelemetryParseCacheAsync === "function", "flushTelemetryParseCacheAsync must be exported");
+    assert.ok(telemetrySrc.includes("DISK_PARSE_CACHE_FLUSH_MS = 600_000"), "disk parse cache cooldown must be >= 10m");
+    assert.ok(telemetrySrc.includes("diskFlushSerialChain"), "disk parse cache async flush must serialize via promise chain");
+    assert.ok(telemetrySrc.includes("zlib.gzip("), "disk parse cache async flush must use non-blocking zlib.gzip");
+    assert.ok(modalJs.includes("BG_ANALYTICS_THROTTLE_MS = 30_000"), "frontend silent analytics refresh must be throttled >= 30s");
+    assert.ok(modalJs.includes("isPanelVisiblyMounted"), "frontend must stop polling when hidden/collapsed");
+    assert.ok(modalJs.includes("isCurrentRangeIncludingToday"), "frontend must skip silent refresh for ranges excluding today");
+    assert.ok(sidecarSrc.includes("lastSsePollMeta") && sidecarSrc.includes("SSE_POLL_IDLE_MS = 15000"), "sidecar SSE poll must short-circuit & back off to 15s when idle");
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test("Perf P2: convFusedTurnsCache preserves Fork blobHash dedup & reuses unchanged conv turns across snapshot rebuilds", async () => {
+  const fx = createTempFixture();
+  try {
+    const convDir = path.join(fx.antigravityDir, "conversations");
+    fs.mkdirSync(convDir, { recursive: true });
+
+    const parentId = "p2-parent-conv-0001";
+    const forkId = "p2-fork-conv-0002";
+    const siblingId = "p2-sibling-conv-0003";
+
+    const blobA = encodeGenMeta({
+      uuid: "p2-gm-a",
+      model: "gemini-4-neon",
+      inputTokens: 1000,
+      outputTokens: 200,
+      cacheReadTokens: 2000,
+    });
+    const blobB = encodeGenMeta({
+      uuid: "p2-gm-b",
+      model: "gemini-4-neon",
+      inputTokens: 1500,
+      outputTokens: 300,
+      cacheReadTokens: 4000,
+    });
+    const blobC = encodeGenMeta({
+      uuid: "p2-gm-c",
+      model: "gemini-4-hydrogen",
+      inputTokens: 800,
+      outputTokens: 100,
+      cacheReadTokens: 500,
+    });
+    const blobD = encodeGenMeta({
+      uuid: "p2-gm-d",
+      model: "gemini-4-carbon",
+      inputTokens: 900,
+      outputTokens: 150,
+      cacheReadTokens: 600,
+    });
+
+    const t0Sec = Math.floor(Date.parse("2026-11-23T08:00:00Z") / 1000);
+    const t1Sec = Math.floor(Date.parse("2026-11-23T08:05:00Z") / 1000);
+    const t2Sec = Math.floor(Date.parse("2026-11-23T08:10:00Z") / 1000);
+    const t3Sec = Math.floor(Date.parse("2026-11-23T08:15:00Z") / 1000);
+
+    const writeDb = (convId, blobs, stepSecs) => {
+      const dbPath = path.join(convDir, `${convId}.db`);
+      const db = new DatabaseSync(dbPath);
+      db.exec(`
+        CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+        CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB);
+      `);
+      const insGm = db.prepare("INSERT INTO gen_metadata (idx, data) VALUES (?, ?)");
+      const insStep = db.prepare("INSERT INTO steps (idx, step_type, metadata) VALUES (?, ?, ?)");
+      blobs.forEach((b, i) => insGm.run(i, b));
+      stepSecs.forEach((sec, i) => insStep.run(i, 15, encodeStep15Timestamp(1, sec)));
+      db.close();
+      return dbPath;
+    };
+
+    writeDb(parentId, [blobA, blobB], [t0Sec, t1Sec]);
+    await new Promise((r) => setTimeout(r, 25));
+    writeDb(forkId, [blobA, blobB, blobC], [t0Sec, t1Sec, t2Sec]);
+    await new Promise((r) => setTimeout(r, 25));
+    writeDb(siblingId, [blobD], [t3Sec]);
+
+    createSummariesDb(fx.dbPath, [
+      { conversation_id: parentId, title: "Parent", last_modified_time: "2026-11-23 08:05:00+00:00" },
+      { conversation_id: forkId, title: "Fork", last_modified_time: "2026-11-23 08:10:00+00:00" },
+      { conversation_id: siblingId, title: "Sibling", last_modified_time: "2026-11-23 08:15:00+00:00" },
+    ]);
+
+    const opts = {
+      antigravityDir: fx.antigravityDir,
+      configDir: fx.configDir,
+      timeZone: "Asia/Shanghai",
+      nowMs: Date.parse("2026-11-23T12:00:00Z"),
+    };
+
+    // Cold pass populates convFusedTurnsCache for parent & sibling (fork bypasses cache)
+    clearTelemetryCache();
+    const snap1 = loadTelemetrySnapshot(opts);
+    assert.equal(snap1.conversations.get(parentId).turns.length, 2);
+    assert.equal(snap1.conversations.get(forkId).turns.length, 1, "cold pass must dedup fork's cloned blobs");
+    assert.equal(snap1.conversations.get(siblingId).turns.length, 1);
+    assert.equal(snap1.allTurns.length, 4);
+
+    // Warm rebuild with snapshotMemoCache cleared (simulating 1 sibling DB change):
+    // parent hits convFusedTurnsCache, MUST still populate seenBlobHashes so fork STILL dedups!
+    refreshTelemetryCache();
+    const snap2 = loadTelemetrySnapshot(opts);
+    assert.equal(snap2.conversations.get(parentId).turns, snap1.conversations.get(parentId).turns, "unchanged parent turns array must be reused by reference");
+    assert.equal(snap2.conversations.get(siblingId).turns, snap1.conversations.get(siblingId).turns, "unchanged sibling turns array must be reused by reference");
+    assert.equal(snap2.conversations.get(forkId).turns.length, 1, "warm cached pass MUST still dedup fork's cloned blobs");
+    assert.equal(snap2.allTurns.length, 4);
+
+    // Source guards for core/server.mjs adaptive idle SSE & conv-db immutable rev guard
+    const serverSrc = fs.readFileSync(path.join(PROJECT_ROOT, "core", "server.mjs"), "utf8");
+    const convDbSrc = fs.readFileSync(path.join(PROJECT_ROOT, "core", "conv-db.mjs"), "utf8");
+    assert.ok(serverSrc.includes("sseIdlePollMs") && serverSrc.includes("scheduleNextSsePollTick"), "core/server.mjs must use adaptive idle SSE backoff");
+    assert.ok(convDbSrc.includes("lastImmutableSigByPath"), "core/conv-db.mjs must guard immutable WAL rev bumps");
+  } finally {
+    fx.cleanup();
+  }
+});
+
 
 
 

@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { scanBrainStorage, validateBrainRevealPath } from "./brain-stats.mjs";
 import { computeAchievements } from "./achievements.mjs";
+import { buildQuotaBrief, formatQuotaBriefText } from "./brief.mjs";
 import { ingestDroppedItems } from "./dropzone.mjs";
 import {
   getPlatformCapabilities,
@@ -32,6 +33,7 @@ import {
   buildExportReportPayload,
   computeAnalytics,
   computePetState,
+  computeStepsAnalytics,
   importSettingsBackup,
   loadTelemetrySnapshot,
   refreshTelemetryCache,
@@ -226,7 +228,12 @@ export function createAppServer(options = {}) {
   const petsDir = options.petsDir || DEFAULT_PETS_DIR;
   const timeZone = options.timeZone;
   const getNowMs = typeof options.getNowMs === "function" ? options.getNowMs : () => Date.now();
-  const ssePollMs = Number.isFinite(options.ssePollMs) ? options.ssePollMs : 2000;
+  const ssePollMs = Number.isFinite(options.ssePollMs) ? options.ssePollMs : 2500;
+  const sseIdlePollMs = Number.isFinite(options.sseIdlePollMs)
+    ? options.sseIdlePollMs
+    : Number.isFinite(options.ssePollMs)
+      ? options.ssePollMs
+      : 15000;
   const sseHeartbeatMs = Number.isFinite(options.sseHeartbeatMs) ? options.sseHeartbeatMs : 15000;
 
   const startedAtMs = Date.now();
@@ -257,11 +264,12 @@ export function createAppServer(options = {}) {
 
   function getSnapshot(nowMs, force = false) {
     const wallNow = Date.now();
+    const snapTtl = lastSsePollMeta && !lastSsePollMeta.isActive ? 5000 : 2500;
     if (
       !force &&
       snapshotMemo &&
-      Math.abs(nowMs - snapshotMemo.nowMs) < 1200 &&
-      wallNow - snapshotMemo.wallMs < 1200
+      Math.abs(nowMs - snapshotMemo.nowMs) < snapTtl &&
+      wallNow - snapshotMemo.wallMs < snapTtl
     ) {
       return snapshotMemo.snapshot;
     }
@@ -273,18 +281,30 @@ export function createAppServer(options = {}) {
       timeZone,
       nowMs,
     });
-    snapshotMemo = { wallMs: wallNow, nowMs, snapshot };
+    snapshotMemo = { wallMs: Date.now(), nowMs, snapshot };
     return snapshot;
+  }
+
+  function getFileSig(fname) {
+    try {
+      const st = fs.statSync(path.join(configDir, fname));
+      return `${st.mtimeMs}:${st.size}`;
+    } catch {
+      return "0";
+    }
   }
 
   function getPools(snapshot, nowMs, force = false) {
     const wallNow = Date.now();
+    const quotaCfgSig = getFileSig("quota_config.json");
+    // Throttle full computeQuotaPools recompute >= 15s across live turn/history ticks;
+    // explicit quota_config.json edits (calibration / account switch / carpool edit) bust immediately.
     if (
       !force &&
       poolsMemo &&
-      poolsMemo.snapshotRev === snapshot._rev &&
-      Math.abs(nowMs - poolsMemo.nowMs) < 1200 &&
-      wallNow - poolsMemo.wallMs < 1200
+      poolsMemo.quotaCfgSig === quotaCfgSig &&
+      Math.abs(nowMs - poolsMemo.nowMs) < 15_000 &&
+      wallNow - poolsMemo.wallMs < 15_000
     ) {
       return poolsMemo.pools;
     }
@@ -296,13 +316,16 @@ export function createAppServer(options = {}) {
         : {}),
       ...(appStoragePath ? { appStoragePath } : {}),
     });
-    poolsMemo = { snapshotRev: snapshot._rev, wallMs: wallNow, nowMs, pools };
+    poolsMemo = { snapshotRev: snapshot._rev, quotaCfgSig, wallMs: Date.now(), nowMs, pools };
     return pools;
   }
+
+  let lastSsePollMeta = null;
 
   function invalidateMemo() {
     snapshotMemo = null;
     poolsMemo = null;
+    lastSsePollMeta = null;
   }
 
   function buildState(force = false) {
@@ -326,10 +349,15 @@ export function createAppServer(options = {}) {
     const nowMs = getNowMs();
     const snapshot = getSnapshot(nowMs, false);
     const pools = getPools(snapshot, nowMs, false);
+    const view = searchParams.get("view") || "overview";
+    const explicitTabScope = searchParams.get("tabScope") || undefined;
+    const includeSteps = searchParams.get("includeSteps") === "1";
+    const effectiveTabScope =
+      explicitTabScope || (view === "overview" && !includeSteps ? "analytics" : undefined);
 
     return computeAnalytics(
       {
-        view: searchParams.get("view") || "overview",
+        view,
         model: searchParams.get("model") || undefined,
         session: searchParams.get("session") || undefined,
         range: searchParams.get("range") || "today",
@@ -345,9 +373,11 @@ export function createAppServer(options = {}) {
         q: searchParams.get("q") || undefined,
         sort: searchParams.get("sort") || undefined,
         tab: searchParams.get("tab") || undefined,
-        tabScope: searchParams.get("tabScope") || undefined,
+        tabScope: effectiveTabScope,
         page: searchParams.get("page") || undefined,
         pageSize: searchParams.get("pageSize") || undefined,
+        sessionLimit: searchParams.get("sessionLimit") || undefined,
+        loessMetric: searchParams.get("loessMetric") || undefined,
         tool: searchParams.get("tool") || undefined,
       },
       {
@@ -360,10 +390,38 @@ export function createAppServer(options = {}) {
     );
   }
 
+  function buildStepsAnalytics(searchParams) {
+    const nowMs = getNowMs();
+    const snapshot = getSnapshot(nowMs, false);
+    return computeStepsAnalytics(
+      {
+        range: searchParams.get("range") || "today",
+        from: searchParams.get("from") || undefined,
+        to: searchParams.get("to") || undefined,
+        day: searchParams.get("day") || undefined,
+        workspace: searchParams.get("workspace") || undefined,
+        pool: searchParams.get("pool") || undefined,
+        stepModel: searchParams.get("stepModel") || undefined,
+        clientSource: searchParams.get("clientSource") || undefined,
+        skill: searchParams.get("skill") || undefined,
+        command: searchParams.get("command") || undefined,
+        tool: searchParams.get("tool") || undefined,
+        include: searchParams.get("include") || "steps",
+        loessMetric: searchParams.get("loessMetric") || undefined,
+      },
+      {
+        snapshot,
+        timeZone,
+        nowMs,
+        antigravityDir,
+      }
+    );
+  }
+
   function stopSharedSseTimersIfIdle() {
     if (sseClients.size > 0) return;
     if (sharedPollTimer) {
-      clearInterval(sharedPollTimer);
+      clearTimeout(sharedPollTimer);
       sharedPollTimer = null;
     }
     if (sharedHeartbeatTimer) {
@@ -372,36 +430,67 @@ export function createAppServer(options = {}) {
     }
   }
 
-  function ensureSharedSseTimers() {
-    if (sseClients.size === 0) return;
-    if (!sharedPollTimer) {
-      sharedPollTimer = setInterval(() => {
-        if (sseClients.size === 0) {
-          stopSharedSseTimersIfIdle();
+  function scheduleNextSsePollTick() {
+    if (sseClients.size === 0) {
+      stopSharedSseTimersIfIdle();
+      return;
+    }
+    if (sharedPollTimer) return;
+    const delayMs = lastSsePollMeta && !lastSsePollMeta.isActive ? sseIdlePollMs : ssePollMs;
+    sharedPollTimer = setTimeout(() => {
+      sharedPollTimer = null;
+      if (sseClients.size === 0) {
+        stopSharedSseTimersIfIdle();
+        return;
+      }
+      try {
+        const nowMs = getNowMs();
+        const wallNow = Date.now();
+        const snapshot = getSnapshot(nowMs, false);
+        const cfgSig = `${getFileSig("quota_config.json")}|${getFileSig("pet_settings.json")}`;
+        if (
+          lastSsePollMeta &&
+          lastSsePollMeta.snapshotRev === snapshot._rev &&
+          lastSsePollMeta.cfgSig === cfgSig &&
+          Math.abs(nowMs - lastSsePollMeta.nowMs) < sseIdlePollMs &&
+          wallNow - lastSsePollMeta.wallMs < sseIdlePollMs
+        ) {
+          scheduleNextSsePollTick();
           return;
         }
-        try {
-          const nextState = buildState(false);
-          const sig = stateSignature(nextState);
-          let frames = null;
-          for (const client of sseClients) {
-            if (client.res.writableEnded) continue;
-            if (client.lastSig !== sig) {
-              client.lastSig = sig;
-              if (!frames) frames = formatStateSseFrames(nextState);
-              try {
-                client.res.write(frames);
-              } catch {
-                // Closed connection cleaned up on close event
-              }
+        const pools = getPools(snapshot, nowMs, false);
+        const petSettings = loadPetSettings(configDir);
+        const nextState = {
+          ...computePetState(snapshot, pools, { nowMs, timeZone, configDir, petSettings }),
+          petSettings,
+        };
+        const isActive = Boolean(nextState?.live?.isActive || Number(nextState?.live?.runningCount || 0) > 0);
+        lastSsePollMeta = { snapshotRev: snapshot._rev, cfgSig, isActive, nowMs, wallMs: Date.now() };
+        const sig = stateSignature(nextState);
+        let frames = null;
+        for (const client of sseClients) {
+          if (client.res.writableEnded) continue;
+          if (client.lastSig !== sig) {
+            client.lastSig = sig;
+            if (!frames) frames = formatStateSseFrames(nextState);
+            try {
+              client.res.write(frames);
+            } catch {
+              // Closed connection cleaned up on close event
             }
           }
-        } catch {
-          // Keep shared SSE loop resilient against transient FS reads
         }
-      }, ssePollMs);
-      sharedPollTimer.unref?.();
-    }
+      } catch {
+        // Keep shared SSE loop resilient against transient FS reads
+      }
+      scheduleNextSsePollTick();
+    }, delayMs);
+    sharedPollTimer.unref?.();
+  }
+
+  function ensureSharedSseTimers() {
+    if (sseClients.size === 0) return;
+    scheduleNextSsePollTick();
 
     if (!sharedHeartbeatTimer) {
       sharedHeartbeatTimer = setInterval(() => {
@@ -780,8 +869,31 @@ export function createAppServer(options = {}) {
         return;
       }
 
+      if (method === "GET" && pathname === "/api/brief") {
+        const forceRefresh = url.searchParams.get("refresh") === "1";
+        const state = buildState(forceRefresh);
+        const brief = buildQuotaBrief(state, { nowMs: getNowMs() });
+        if (url.searchParams.get("format") === "text") {
+          const text = formatQuotaBriefText(brief);
+          res.writeHead(200, {
+            "Content-Type": "text/plain; charset=utf-8",
+            "Cache-Control": "no-store",
+            "Access-Control-Allow-Origin": "*",
+          });
+          res.end(text);
+          return;
+        }
+        sendJson(req, res, 200, brief);
+        return;
+      }
+
       if (method === "GET" && pathname === "/api/analytics") {
         sendJson(req, res, 200, buildAnalytics(url.searchParams));
+        return;
+      }
+
+      if (method === "GET" && (pathname === "/api/analytics/steps" || pathname === "/api/steps")) {
+        sendJson(req, res, 200, buildStepsAnalytics(url.searchParams));
         return;
       }
 
@@ -913,14 +1025,7 @@ export function createAppServer(options = {}) {
         try {
           const nowMs = getNowMs();
           const snapshot = getSnapshot(nowMs, false);
-          const pools = computeQuotaPools(snapshot.allTurns, {
-            configDir,
-            nowMs,
-            ...(snapshot.latestSwarmGemini5hQuota
-              ? { passiveGemini5hAnchor: snapshot.latestSwarmGemini5hQuota }
-              : {}),
-            ...(appStoragePath ? { appStoragePath } : {}),
-          });
+          const pools = getPools(snapshot, nowMs, false);
           const analytics = computeAnalytics(
             {
               view: "overview",
@@ -955,7 +1060,7 @@ export function createAppServer(options = {}) {
       if (method === "GET" && pathname === "/api/settings/backup") {
         sendJson(req, res, 200, {
           ok: true,
-          version: "3.5.0",
+          version: "3.6.0",
           exportedAt: new Date(getNowMs()).toISOString(),
           quotaConfig: loadQuotaConfig(
             configDir,

@@ -504,10 +504,18 @@ export function computeMultiModelLoess(turns = [], options = {}) {
     minVal: 0,
   };
 
-  const ttftMap = new Map();
-  const tpsMap = new Map();
-  const costMap = new Map();
-  const cacheMap = new Map();
+  const requestedMetric = ["ttftVsContext", "tpsVsContext", "costVsContext", "cacheHitVsContext"].includes(options.metric)
+    ? options.metric
+    : null;
+  const wantTtft = !requestedMetric || requestedMetric === "ttftVsContext";
+  const wantTps = !requestedMetric || requestedMetric === "tpsVsContext";
+  const wantCost = !requestedMetric || requestedMetric === "costVsContext";
+  const wantCache = !requestedMetric || requestedMetric === "cacheHitVsContext";
+
+  const ttftMap = wantTtft ? new Map() : null;
+  const tpsMap = wantTps ? new Map() : null;
+  const costMap = wantCost ? new Map() : null;
+  const cacheMap = wantCache ? new Map() : null;
   let totalValidTurns = 0;
 
   const ensureBucket = (map, info) => {
@@ -532,48 +540,54 @@ export function computeMultiModelLoess(turns = [], options = {}) {
     const info = resolveModelInfo(t.model || "unknown");
     let turnHadMetric = false;
 
-    const ttft = Number(t.ttftSec);
-    if (Number.isFinite(ttft) && ttft > 0) {
-      ensureBucket(ttftMap, info).points.push({ x: contextTokens, y: ttft });
-      turnHadMetric = true;
+    if (wantTtft) {
+      const ttft = Number(t.ttftSec);
+      if (Number.isFinite(ttft) && ttft > 0) {
+        ensureBucket(ttftMap, info).points.push({ x: contextTokens, y: ttft });
+        turnHadMetric = true;
+      }
     }
 
-    const explicitTps = Number(t.decodeTps);
-    const hasStreamSec = t.streamingSec !== undefined && t.streamingSec !== null;
-    const hasOutTok = t.outputTokens !== undefined && t.outputTokens !== null;
-    const streamSec = Number(t.streamingSec);
-    const outTok = Number(t.outputTokens);
-    const tps =
-      Number.isFinite(explicitTps) && explicitTps > 0
-        ? explicitTps
-        : Number.isFinite(streamSec) && streamSec > 0 && Number.isFinite(outTok) && outTok > 0
-          ? outTok / streamSec
-          : null;
-    const passesCleanGate =
-      (!hasStreamSec || (Number.isFinite(streamSec) && streamSec >= DECODE_TPS_PRIMARY_GATE.minStreamingSec)) &&
-      (!hasOutTok || (Number.isFinite(outTok) && outTok >= DECODE_TPS_PRIMARY_GATE.minOutputTokens));
-    if (
-      tps !== null &&
-      Number.isFinite(tps) &&
-      tps >= DECODE_TPS_MIN &&
-      tps <= DECODE_TPS_MAX &&
-      passesCleanGate
-    ) {
-      const point =
-        Number.isFinite(streamSec) && streamSec > 0
-          ? { x: contextTokens, y: tps, w: streamSec }
-          : { x: contextTokens, y: tps };
-      ensureBucket(tpsMap, info).points.push(point);
-      turnHadMetric = true;
+    if (wantTps) {
+      const explicitTps = Number(t.decodeTps);
+      const hasStreamSec = t.streamingSec !== undefined && t.streamingSec !== null;
+      const hasOutTok = t.outputTokens !== undefined && t.outputTokens !== null;
+      const streamSec = Number(t.streamingSec);
+      const outTok = Number(t.outputTokens);
+      const tps =
+        Number.isFinite(explicitTps) && explicitTps > 0
+          ? explicitTps
+          : Number.isFinite(streamSec) && streamSec > 0 && Number.isFinite(outTok) && outTok > 0
+            ? outTok / streamSec
+            : null;
+      const passesCleanGate =
+        (!hasStreamSec || (Number.isFinite(streamSec) && streamSec >= DECODE_TPS_PRIMARY_GATE.minStreamingSec)) &&
+        (!hasOutTok || (Number.isFinite(outTok) && outTok >= DECODE_TPS_PRIMARY_GATE.minOutputTokens));
+      if (
+        tps !== null &&
+        Number.isFinite(tps) &&
+        tps >= DECODE_TPS_MIN &&
+        tps <= DECODE_TPS_MAX &&
+        passesCleanGate
+      ) {
+        const point =
+          Number.isFinite(streamSec) && streamSec > 0
+            ? { x: contextTokens, y: tps, w: streamSec }
+            : { x: contextTokens, y: tps };
+        ensureBucket(tpsMap, info).points.push(point);
+        turnHadMetric = true;
+      }
     }
 
-    const costUsd = Number(t.costUsd);
-    if (Number.isFinite(costUsd) && costUsd >= 0 && (costUsd > 0 || t.priced === true)) {
-      ensureBucket(costMap, info).points.push({ x: contextTokens, y: costUsd });
-      turnHadMetric = true;
+    if (wantCost) {
+      const costUsd = Number(t.costUsd);
+      if (Number.isFinite(costUsd) && costUsd >= 0 && (costUsd > 0 || t.priced === true)) {
+        ensureBucket(costMap, info).points.push({ x: contextTokens, y: costUsd });
+        turnHadMetric = true;
+      }
     }
 
-    if (Number.isFinite(promptTokens) && promptTokens > 0) {
+    if (wantCache && Number.isFinite(promptTokens) && promptTokens > 0) {
       const cacheRead = Math.max(0, Number(t.cacheReadTokens) || 0);
       const hitPct = Math.min(100, Math.max(0, (cacheRead / promptTokens) * 100));
       ensureBucket(cacheMap, info).points.push({ x: promptTokens, y: hitPct });
@@ -583,27 +597,36 @@ export function computeMultiModelLoess(turns = [], options = {}) {
     if (turnHadMetric) totalValidTurns += 1;
   }
 
+  const metrics = {};
+  if (wantTtft) {
+    metrics.ttftVsContext = {
+      models: buildMetricModels(ttftMap, minPoints, maxModels, loessOptions, maxScatterPoints),
+    };
+  }
+  if (wantTps) {
+    metrics.tpsVsContext = {
+      models: buildMetricModels(tpsMap, minPoints, maxModels, loessOptions, maxScatterPoints),
+    };
+  }
+  if (wantCost) {
+    metrics.costVsContext = {
+      models: buildMetricModels(costMap, minPoints, maxModels, loessOptions, maxScatterPoints),
+    };
+  }
+  if (wantCache) {
+    metrics.cacheHitVsContext = {
+      models: buildMetricModels(
+        cacheMap,
+        minPoints,
+        maxModels,
+        { ...loessOptions, minVal: 0, maxVal: 100 },
+        maxScatterPoints
+      ),
+    };
+  }
+
   return {
-    metrics: {
-      ttftVsContext: {
-        models: buildMetricModels(ttftMap, minPoints, maxModels, loessOptions, maxScatterPoints),
-      },
-      tpsVsContext: {
-        models: buildMetricModels(tpsMap, minPoints, maxModels, loessOptions, maxScatterPoints),
-      },
-      costVsContext: {
-        models: buildMetricModels(costMap, minPoints, maxModels, loessOptions, maxScatterPoints),
-      },
-      cacheHitVsContext: {
-        models: buildMetricModels(
-          cacheMap,
-          minPoints,
-          maxModels,
-          { ...loessOptions, minVal: 0, maxVal: 100 },
-          maxScatterPoints
-        ),
-      },
-    },
+    metrics,
     totalValidTurns,
   };
 }

@@ -1,6 +1,6 @@
 {
   "name": "gemipulse",
-  "version": "3.5.0",
+  "version": "3.6.0",
   "private": false,
   "license": "MIT",
   "type": "module",
@@ -8,6 +8,7 @@
   "scripts": {
     "start": "node --no-warnings core/server.mjs",
     "test": "node --no-warnings --test tests/telemetry.test.mjs",
+    "verify:ui": "node --no-warnings scripts/verify-ui-e2e.mjs",
     "build:app": "bash macos/build-app.sh",
     "build:plugin": "node --no-warnings plugin/mcp/app-bundle-builder.mjs --write",
     "install:local": "node --no-warnings scripts/install.mjs",
